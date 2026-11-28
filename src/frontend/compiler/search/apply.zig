@@ -76,7 +76,7 @@ pub fn applyWithSession(
         const rule_idx: usize = @intCast(rule_id);
         const rule = context.env.rules.items[rule_idx];
         if (options.premises) |premises| {
-            if (premises.len != rule.hyps.len) continue;
+            if (premises.len > rule.hyps.len) continue;
         }
         // Out of budget: list what the probes so far found.
         if (options.budget) |budget| budget.spendCandidate() catch break;

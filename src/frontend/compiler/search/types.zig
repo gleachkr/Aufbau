@@ -311,8 +311,9 @@ pub const ApplyOptions = struct {
     /// and when it runs out the remaining rules are not probed.
     budget: ?*GlobalBudget = null,
     /// The refs written on an open goal (`? [l1, ?, l5]`), when there are
-    /// any: only rules with that many premises are probed, and each fact
-    /// cited constrains the rule's bindings as the checker's ref would.
+    /// any: they are the first premises, so only rules with at least that
+    /// many are probed, and the rest are open. Each fact cited constrains
+    /// the rule's bindings as the checker's ref would.
     premises: ?[]const ProofScript.Ref = null,
 };
 

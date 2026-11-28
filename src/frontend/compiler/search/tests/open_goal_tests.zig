@@ -164,7 +164,7 @@ test "a partly unknown premise is not closed by a fact that happens to match" {
     try expectTitles(suggestions.items, &.{ "Apply mp [l1_1, l1_2]", "Admit with sorry!" });
 }
 
-test "references written on an open goal are the rule's premises" {
+test "references written on an open goal are the rule's first premises" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     {
@@ -182,6 +182,27 @@ test "references written on an open goal are the rule's premises" {
             suggestions.items[0].replacement,
         );
         try expectAnalyzes(detach, try applied(arena.allocator(), proof_src, suggestions.items[0]));
+    }
+    {
+        // A shorter list leaves the premises past it open, as `?` would.
+        const proof_src =
+            \\t
+            \\---
+            \\l1: $ q $ by ? [#1]
+        ;
+        const suggestions = try actionsAt(&arena, detach, proof_src, "by ?");
+        try expectTitles(suggestions.items, &.{ "Apply mp [#1, #2]", "Admit with sorry!" });
+        try expectAnalyzes(detach, try applied(arena.allocator(), proof_src, suggestions.items[0]));
+    }
+    {
+        // A longer list than the rule has premises offers nothing.
+        const proof_src =
+            \\t
+            \\---
+            \\l1: $ q $ by ? [#1, #2, #2]
+        ;
+        const suggestions = try actionsAt(&arena, detach, proof_src, "by ?");
+        try expectTitles(suggestions.items, &.{"Admit with sorry!"});
     }
     {
         // `p` is no implication: `mp` does not take it first.

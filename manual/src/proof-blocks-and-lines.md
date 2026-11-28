@@ -131,8 +131,10 @@ In the editor, a `?` offers to apply each rule whose conclusion matches its
 goal. A premise that the goal and the references fix completely is cited
 when a hypothesis or an earlier line states it. Every other premise stays
 open: as a new `?` line above, or as `?` in place when the open goal fills a
-reference slot. References written on the `?` become the rule's premises, in
-order, so they choose what the goal leaves open. A line whose statement has
+reference slot. References written on the `?` become the rule's first
+premises, in order, so they choose what the goal leaves open; premises past
+the last one stay open, so `? [l1]` offers rules with any number of premises
+that take `l1` first. A line whose statement has
 no holes can also be admitted with `sorry!`.
 
 A rule variable the goal leaves open is written with its sort's hole token,

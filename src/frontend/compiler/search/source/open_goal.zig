@@ -8,9 +8,10 @@
 //! it, with the premise as their statement; inline they become `?` in place.
 //! A premise still partly unknown is never closed: which fact it should cite
 //! is a choice, not something the goal decides. References written on the
-//! `?` (`? [l1, ?]`) make that choice: they are the rule's premises in order,
-//! and the rule is probed with the facts they cite, so it must accept them
-//! and what they fix can complete the others (`ApplyOptions.premises`).
+//! `?` (`? [l1, ?]`) make that choice: they are the rule's first premises in
+//! order, any past them open, and the rule is probed with the facts they
+//! cite, so it must accept them and what they fix can complete the others
+//! (`ApplyOptions.premises`).
 //!
 //! A rule variable the goal leaves open is a fresh named unknown (`?a`)
 //! when its sort has an `@unknown` prefix, so the premises that mention it
@@ -150,8 +151,9 @@ fn plan(
 ) !?Planned {
     const rule = &site.context.env.rules.items[candidate.rule_id];
     const premises = rule.hyps;
-    // The probe ran only rules with as many premises as are written, checked
-    // the facts they cite and folded those into the bindings.
+    // The probe ran only rules with at least as many premises as are
+    // written, checked the facts they cite and folded those into the
+    // bindings.
     const written = site.marker.refs;
     const theorem = &candidate.theorem;
     const bindings = if (names) |used|
@@ -179,7 +181,7 @@ fn plan(
     for (premises, candidate.unresolved_hyps, 0..) |premise, unresolved, idx| {
         if (idx != 0) try refs.appendSlice(allocator, ", ");
         // A ref written on the `?` stays as written, unless it is a `?`.
-        if (written.len != 0) {
+        if (idx < written.len) {
             const ref = written[idx];
             if (ref != .application or
                 !ProofScript.isOpenGoalRuleName(ref.application.rule_name))

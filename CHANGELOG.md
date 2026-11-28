@@ -5,6 +5,12 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ## [Unreleased]
 
+### Changed
+
+- References written on `?` are the rule's first premises, so a shorter list
+  leaves the rest open: `? [l1]` offers `or_elim` with `l1` as its
+  disjunction. A list had to name every premise before.
+
 ### Fixed
 
 - The code action on `?` no longer offers a rule whose premise would need a

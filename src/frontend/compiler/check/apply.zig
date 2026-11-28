@@ -333,8 +333,9 @@ fn unrecoverable(err: anyerror) bool {
 }
 
 /// Whether rule `rule_id` can conclude the line, and with which bindings,
-/// without its premises proved. `premise_refs` is empty, or holds one ref
-/// per premise, as written on an open goal (`? [l1, ?, l5]`). Each premise
+/// without its premises proved. `premise_refs` holds the refs written on an
+/// open goal (`? [l1, ?, l5]`), one per premise from the first; premises
+/// past the last are open, as if each were a `?`. Each premise
 /// whose ref cites a hypothesis or earlier line is checked like a ref of the
 /// full application, so its fact constrains the bindings as it would there;
 /// the others stay open.
@@ -1558,7 +1559,7 @@ const CitedPremises = struct {
         premise_refs: []const Ref,
     ) !CitedPremises {
         if (premise_refs.len == 0) return .{};
-        std.debug.assert(premise_refs.len == rule.hyps.len);
+        std.debug.assert(premise_refs.len <= rule.hyps.len);
         const known = try allocator.alloc(?KnownRef, premise_refs.len);
         defer allocator.free(known);
         var count: usize = 0;
