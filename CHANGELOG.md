@@ -13,6 +13,9 @@ This file records notable user-facing changes to Aufbau. The project follows
 - The manual's first-order prelude lets `ex_intro`'s context mention the
   bound variable, as ∃-introduction allows. `∃ y (¬ P y)` now follows from
   `¬ P y`, and `auto?` finds such steps.
+- The code action on `?` offers a rule whose context mentions the bound
+  variable when the rule's `@freshen` renames it away, as the line check
+  does. `all_intro` is offered on `¬ ∃ y (¬ P y) ⊢ ∀ y P y`.
 
 ## [0.0.20] - 2026-11-27
 

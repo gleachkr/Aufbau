@@ -796,7 +796,7 @@ noinline fn finishCandidate(
         );
         defer allocator.free(optional_bindings);
 
-        try validateOptionalBindingsForProbe(
+        validateOptionalBindingsForProbe(
             self,
             env,
             theorem,
@@ -806,7 +806,34 @@ noinline fn finishCandidate(
             line,
             rule,
             optional_bindings,
-        );
+        ) catch |err| {
+            // A violation the rule's @freshen declarations repair does not
+            // stop the full application, so it does not stop the probe. The
+            // premises keep the bindings as inferred; the line check makes
+            // the repair.
+            if (err != error.DepViolation) return err;
+            for (optional_bindings) |binding| if (binding == null) return err;
+            const concrete = try Inference.requireConcreteBindings(
+                allocator,
+                optional_bindings,
+            );
+            defer allocator.free(concrete);
+            var steps: std.ArrayListUnmanaged(AlphaRewrite.FreshenResult) = .empty;
+            defer steps.deinit(allocator);
+            _ = try validateOrFreshen(
+                self,
+                context,
+                application,
+                line,
+                rule_id,
+                theorem,
+                theorem_vars,
+                line_assertion,
+                inference_refs,
+                concrete,
+                &steps,
+            );
+        };
         restoreDiagnostic(self, null);
 
         const filled_bindings = try OpenTerms.fillOptionalBindingsForProbe(
@@ -939,188 +966,21 @@ noinline fn finishCandidate(
         return err;
     } else try node.infer(partial_bindings);
 
-    var resolved_bindings = bindings;
     var freshen_steps: std.ArrayListUnmanaged(AlphaRewrite.FreshenResult) = .empty;
     defer freshen_steps.deinit(allocator);
-    Inference.validateResolvedBindingsWithDebug(
+    const resolved_bindings = try validateOrFreshen(
         self,
-        self.debug,
-        env,
-        theorem,
-        parser,
-        theorem_vars,
-        assertion,
+        context,
+        application,
         line,
-        rule,
-        resolved_bindings,
-    ) catch |err| {
-        if (err != error.DepViolation) return err;
-        const rule_freshen = context.freshen_bindings.get(rule_id) orelse
-            return err;
-        var dep_detail = (try Inference.firstDepViolation(
-            env,
-            theorem,
-            rule.args,
-            rule.arg_names,
-            resolved_bindings,
-        )) orelse return err;
-        // Repair blocked targets one at a time: each pass alpha-renames the
-        // single argument named by the current violation, then re-checks.
-        // One application can need several passes — e.g. ex_elim with the
-        // eigenvariable bound in both the side context and the conclusion.
-        // Each successful pass removes its (target, blocker) violation and
-        // never adds one, so the loop is bounded by the declared targets;
-        // the cap is a backstop.
-        while (true) {
-            var dep_text_bufs: Inference.DepViolationTextBufs = .{};
-            Inference.attachDepViolationBindingTexts(
-                &dep_text_bufs,
-                env,
-                theorem,
-                parser,
-                theorem_vars,
-                &dep_detail,
-                resolved_bindings[dep_detail.first_arg_idx],
-                resolved_bindings[dep_detail.second_arg_idx],
-            );
-            var freshen_report: AlphaRewrite.FreshenAttemptReport = .{};
-            const step = AlphaRewrite.tryFreshenBindings(
-                allocator,
-                parser,
-                env,
-                registry,
-                theorem,
-                theorem_vars,
-                context.sort_vars,
-                rule,
-                try resolveLineAssertionForBindings(
-                    self,
-                    allocator,
-                    parser,
-                    theorem,
-                    env,
-                    registry,
-                    assertion,
-                    line,
-                    rule,
-                    line_assertion,
-                    resolved_bindings,
-                ),
-                ref_exprs,
-                resolved_bindings,
-                rule_freshen,
-                dep_detail,
-                checked,
-                diag_scratch,
-                self.debug,
-                &freshen_report,
-            ) catch |fresh_err| {
-                var diag = CompilerDiag.withPhase(.{
-                    .kind = .generic,
-                    .err = CompilerDiag.narrowDiagnosticError(fresh_err),
-                    .theorem_name = assertion.name,
-                    .line_label = line.label,
-                    .rule_name = application.rule_name,
-                    .span = application.ruleApplicationSpan(),
-                    .detail = .{ .dep_violation = dep_detail },
-                }, .theorem_application);
-                addFreshenAttemptNotes(
-                    allocator,
-                    &diag,
-                    theorem,
-                    env,
-                    parser,
-                    theorem_vars,
-                    rule,
-                    freshen_report,
-                );
-                self.setProof(diag);
-                return fresh_err;
-            } orelse {
-                if (freshen_steps.items.len == 0) return err;
-                // Earlier passes made progress, but this violation has no
-                // matching @freshen declaration to repair it.
-                var diag = CompilerDiag.withPhase(.{
-                    .kind = .generic,
-                    .err = error.AlphaRewriteSearchFailed,
-                    .theorem_name = assertion.name,
-                    .line_label = line.label,
-                    .rule_name = application.rule_name,
-                    .span = application.ruleApplicationSpan(),
-                    .detail = .{ .dep_violation = dep_detail },
-                }, .theorem_application);
-                addFreshenAttemptNotes(
-                    allocator,
-                    &diag,
-                    theorem,
-                    env,
-                    parser,
-                    theorem_vars,
-                    rule,
-                    freshen_report,
-                );
-                self.setProof(diag);
-                return error.AlphaRewriteSearchFailed;
-            };
-            try freshen_steps.append(allocator, step);
-            resolved_bindings = step.bindings;
-            dep_detail = (try Inference.firstDepViolation(
-                env,
-                theorem,
-                rule.args,
-                rule.arg_names,
-                resolved_bindings,
-            )) orelse break;
-            if (freshen_steps.items.len > rule_freshen.len) {
-                var remaining_text_bufs: Inference.DepViolationTextBufs = .{};
-                Inference.attachDepViolationBindingTexts(
-                    &remaining_text_bufs,
-                    env,
-                    theorem,
-                    parser,
-                    theorem_vars,
-                    &dep_detail,
-                    resolved_bindings[dep_detail.first_arg_idx],
-                    resolved_bindings[dep_detail.second_arg_idx],
-                );
-                var diag = CompilerDiag.withPhase(.{
-                    .kind = .generic,
-                    .err = error.AlphaRewriteSearchFailed,
-                    .theorem_name = assertion.name,
-                    .line_label = line.label,
-                    .rule_name = application.rule_name,
-                    .span = application.ruleApplicationSpan(),
-                    .detail = .{ .dep_violation = dep_detail },
-                }, .theorem_application);
-                addFreshenAttemptNotes(
-                    allocator,
-                    &diag,
-                    theorem,
-                    env,
-                    parser,
-                    theorem_vars,
-                    rule,
-                    freshen_report,
-                );
-                self.setProof(diag);
-                return error.AlphaRewriteSearchFailed;
-            }
-        }
-        restoreDiagnostic(self, null);
-        try Inference.validateResolvedBindingsWithDebug(
-            self,
-            self.debug,
-            env,
-            theorem,
-            parser,
-            theorem_vars,
-            assertion,
-            line,
-            rule,
-            resolved_bindings,
-        );
-    };
-    restoreDiagnostic(self, null);
+        rule_id,
+        theorem,
+        theorem_vars,
+        line_assertion,
+        ref_exprs,
+        bindings,
+        &freshen_steps,
+    );
 
     if (freshen_steps.items.len != 0) {
         const freshened_line = try resolveLineAssertionForBindings(
@@ -1371,6 +1231,214 @@ noinline fn finishCandidate(
     diag_scratch.discard(concl_mark);
 
     return .{ .full_application = line_idx };
+}
+
+/// Validates `bindings` as `rule_id`'s arguments. A dependency violation
+/// the rule's @freshen declarations cover is repaired one target at a time,
+/// each step appended to `steps`. Returns the repaired bindings, which are
+/// `bindings` itself when no repair was needed.
+fn validateOrFreshen(
+    self: *CompilerContext,
+    context: *const RuleApplyContext,
+    application: RuleApplication,
+    line: ApplicationLine,
+    rule_id: u32,
+    theorem: *TheoremContext,
+    theorem_vars: *NameExprMap,
+    line_assertion: LineAssertion,
+    ref_exprs: []const ExprId,
+    bindings: []const ExprId,
+    steps: *std.ArrayListUnmanaged(AlphaRewrite.FreshenResult),
+) anyerror![]const ExprId {
+    const allocator = context.allocator;
+    const parser = context.parser;
+    const env = context.env;
+    const registry = context.registry;
+    const assertion = context.assertion;
+    const checked = context.checked;
+    const diag_scratch = context.diag_scratch;
+    const rule = &env.rules.items[rule_id];
+    var resolved_bindings = bindings;
+    Inference.validateResolvedBindingsWithDebug(
+        self,
+        self.debug,
+        env,
+        theorem,
+        parser,
+        theorem_vars,
+        assertion,
+        line,
+        rule,
+        resolved_bindings,
+    ) catch |err| {
+        if (err != error.DepViolation) return err;
+        const rule_freshen = context.freshen_bindings.get(rule_id) orelse
+            return err;
+        var dep_detail = (try Inference.firstDepViolation(
+            env,
+            theorem,
+            rule.args,
+            rule.arg_names,
+            resolved_bindings,
+        )) orelse return err;
+        // Repair blocked targets one at a time: each pass alpha-renames the
+        // single argument named by the current violation, then re-checks.
+        // One application can need several passes — e.g. ex_elim with the
+        // eigenvariable bound in both the side context and the conclusion.
+        // Each successful pass removes its (target, blocker) violation and
+        // never adds one, so the loop is bounded by the declared targets;
+        // the cap is a backstop.
+        while (true) {
+            var dep_text_bufs: Inference.DepViolationTextBufs = .{};
+            Inference.attachDepViolationBindingTexts(
+                &dep_text_bufs,
+                env,
+                theorem,
+                parser,
+                theorem_vars,
+                &dep_detail,
+                resolved_bindings[dep_detail.first_arg_idx],
+                resolved_bindings[dep_detail.second_arg_idx],
+            );
+            var freshen_report: AlphaRewrite.FreshenAttemptReport = .{};
+            const step = AlphaRewrite.tryFreshenBindings(
+                allocator,
+                parser,
+                env,
+                registry,
+                theorem,
+                theorem_vars,
+                context.sort_vars,
+                rule,
+                try resolveLineAssertionForBindings(
+                    self,
+                    allocator,
+                    parser,
+                    theorem,
+                    env,
+                    registry,
+                    assertion,
+                    line,
+                    rule,
+                    line_assertion,
+                    resolved_bindings,
+                ),
+                ref_exprs,
+                resolved_bindings,
+                rule_freshen,
+                dep_detail,
+                checked,
+                diag_scratch,
+                self.debug,
+                &freshen_report,
+            ) catch |fresh_err| {
+                var diag = CompilerDiag.withPhase(.{
+                    .kind = .generic,
+                    .err = CompilerDiag.narrowDiagnosticError(fresh_err),
+                    .theorem_name = assertion.name,
+                    .line_label = line.label,
+                    .rule_name = application.rule_name,
+                    .span = application.ruleApplicationSpan(),
+                    .detail = .{ .dep_violation = dep_detail },
+                }, .theorem_application);
+                addFreshenAttemptNotes(
+                    allocator,
+                    &diag,
+                    theorem,
+                    env,
+                    parser,
+                    theorem_vars,
+                    rule,
+                    freshen_report,
+                );
+                self.setProof(diag);
+                return fresh_err;
+            } orelse {
+                if (steps.items.len == 0) return err;
+                // Earlier passes made progress, but this violation has no
+                // matching @freshen declaration to repair it.
+                var diag = CompilerDiag.withPhase(.{
+                    .kind = .generic,
+                    .err = error.AlphaRewriteSearchFailed,
+                    .theorem_name = assertion.name,
+                    .line_label = line.label,
+                    .rule_name = application.rule_name,
+                    .span = application.ruleApplicationSpan(),
+                    .detail = .{ .dep_violation = dep_detail },
+                }, .theorem_application);
+                addFreshenAttemptNotes(
+                    allocator,
+                    &diag,
+                    theorem,
+                    env,
+                    parser,
+                    theorem_vars,
+                    rule,
+                    freshen_report,
+                );
+                self.setProof(diag);
+                return error.AlphaRewriteSearchFailed;
+            };
+            try steps.append(allocator, step);
+            resolved_bindings = step.bindings;
+            dep_detail = (try Inference.firstDepViolation(
+                env,
+                theorem,
+                rule.args,
+                rule.arg_names,
+                resolved_bindings,
+            )) orelse break;
+            if (steps.items.len > rule_freshen.len) {
+                var remaining_text_bufs: Inference.DepViolationTextBufs = .{};
+                Inference.attachDepViolationBindingTexts(
+                    &remaining_text_bufs,
+                    env,
+                    theorem,
+                    parser,
+                    theorem_vars,
+                    &dep_detail,
+                    resolved_bindings[dep_detail.first_arg_idx],
+                    resolved_bindings[dep_detail.second_arg_idx],
+                );
+                var diag = CompilerDiag.withPhase(.{
+                    .kind = .generic,
+                    .err = error.AlphaRewriteSearchFailed,
+                    .theorem_name = assertion.name,
+                    .line_label = line.label,
+                    .rule_name = application.rule_name,
+                    .span = application.ruleApplicationSpan(),
+                    .detail = .{ .dep_violation = dep_detail },
+                }, .theorem_application);
+                addFreshenAttemptNotes(
+                    allocator,
+                    &diag,
+                    theorem,
+                    env,
+                    parser,
+                    theorem_vars,
+                    rule,
+                    freshen_report,
+                );
+                self.setProof(diag);
+                return error.AlphaRewriteSearchFailed;
+            }
+        }
+        restoreDiagnostic(self, null);
+        try Inference.validateResolvedBindingsWithDebug(
+            self,
+            self.debug,
+            env,
+            theorem,
+            parser,
+            theorem_vars,
+            assertion,
+            line,
+            rule,
+            resolved_bindings,
+        );
+    };
+    restoreDiagnostic(self, null);
+    return resolved_bindings;
 }
 
 /// The binders to supply from a withheld application's `values` (#374)

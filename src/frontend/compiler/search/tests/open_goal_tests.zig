@@ -608,3 +608,48 @@ test "a rule whose open premise needs a hole for a bound variable is not offered
         "Admit with sorry!",
     });
 }
+
+test "a rule whose dependency violation @freshen repairs is offered" {
+    // `gen` may not mention `x` in `a`, even bound; the check renames the
+    // bound `a` in `A. a P a` away, so the offer must not decline it.
+    const mm0 = comptime theory(
+        \\delimiter $ ( ) $;
+        \\--| @vars z w
+        \\sort obj;
+        \\term iff (a b: wff): wff; infixr iff: $<->$ prec 20;
+        \\term all {x: obj} (p: wff x): wff; prefix all: $A.$ prec 41;
+        \\term P (t: obj): wff; prefix P: $P$ prec 50;
+        \\term sb (t: obj) {x: obj} (p: wff x): wff;
+        \\--| @relation wff iff iff_refl iff_trans iff_sym iff_mp
+        \\axiom iff_refl (a: wff): $ a <-> a $;
+        \\axiom iff_trans (a b c: wff): $ a <-> b $ > $ b <-> c $ > $ a <-> c $;
+        \\axiom iff_sym (a b: wff): $ a <-> b $ > $ b <-> a $;
+        \\axiom iff_mp (a b: wff): $ a <-> b $ > $ a $ > $ b $;
+        \\--| @congr
+        \\axiom imp_congr (a b c d: wff): $ a <-> b $ > $ c <-> d $ > $ (a -> c) <-> (b -> d) $;
+        \\--| @congr
+        \\axiom all_congr {x: obj} (p q: wff x): $ p <-> q $ > $ A. x p <-> A. x q $;
+        \\--| @rewrite
+        \\axiom sb_P (t: obj) {x: obj}: $ sb t x (P x) <-> P t $;
+        \\--| @rewrite
+        \\axiom sb_P_free {x: obj} (t: obj x) (a: obj): $ sb t x (P a) <-> P a $;
+        \\--| @alpha x y
+        \\axiom all_alpha {x y: obj} (p: wff x): $ A. x p <-> A. y (sb y x p) $;
+        \\--| @freshen a x
+        \\axiom gen (a: wff) {x: obj} (p: wff x): $ a -> p $ > $ a -> A. x p $;
+        \\theorem t {a b: obj}: $ A. a P a -> P b $ > $ A. a P a -> A. a P b $;
+    );
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ A. a P a -> A. a P b $ by ? [#1]
+        \\
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const suggestions = try actionsAt(&arena, mm0, proof_src, "by ?");
+    try expectTitles(suggestions.items, &.{ "Apply gen [#1]", "Admit with sorry!" });
+    try expectAnalyzes(mm0, try applied(arena.allocator(), proof_src, suggestions.items[0]));
+    const bare = try actionsAt(&arena, mm0, "t\n---\nl1: $ A. a P a -> A. a P b $ by ?\n", "by ?");
+    try expectTitles(bare.items, &.{ "Apply gen [#1]", "Apply mp [l1_1, l1_2]", "Admit with sorry!" });
+}
