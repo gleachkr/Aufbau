@@ -3,7 +3,7 @@
 This file records notable user-facing changes to Aufbau. The project follows
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.0.20] - 2026-11-27
 
 ### Added
 
@@ -115,90 +115,48 @@ This file records notable user-facing changes to Aufbau. The project follows
   fixing one proof re-checks that proof alone, and costs what any other
   keystroke does: near the top of Lean0's `lean-tg`, 3.9 s before and
   0.23 s now.
-- An edit in a large library costs less to check. The language server no
-  longer copies the theory's rewrite and annotation tables before each
-  declaration, no longer parses every proof again to look for `auto?`,
-  `exact?` and `conversion?` when none is written, no longer reads every
-  proof file through for `include` when none is written, and no longer
-  parses or sets up a proof whose result it already has. A keystroke in
-  the last file of a 126 MB library took 0.75 s and now takes 0.24 s.
-- A rule completion, or the code action on `?`, `auto?`, `exact?` or
-  `conversion?`, no longer checks the lemmas before the cursor again. A
-  rule completion in the last file of a 126 MB library took 25 s after an
-  edit and 21 s without one, and now takes 4.3 s and 0.8 s.
-- In a large library, the first hover, completion, code action or
-  go-to-definition after an edit no longer indexes every proof: the language
-  server indexes the proof a request looks into. In the last file of a
-  126 MB library, a hover after an edit took 3.8 s and now takes 0.3 s, and
-  the server's memory fell from 11.6 to 0.9 GiB. References and rename index
-  only the proofs that could mention the name, and list their results in
-  file order. Highlights read only the file asked about: for a rule used
-  45,000 times they took 31 s there and now take 0.2 s, and a rename took
-  31 s and now takes 3.4 s.
-- Code actions and rule completions read only the proof under the cursor
-  to find what to act on, not the whole proof text. A code action in the
-  last file of a 126 MB library took 0.6 s after an edit and 0.3 s without
-  one, and now takes 0.3 s and 0.05 s.
-- The language server checks a library's proofs once for all the open files
-  whose imports begin the same way. Before, a comment ahead of a file's
-  imports was enough to check every imported proof again for that file.
-  Opening eleven files of a 126 MB library took about 235 s and now takes
-  48 s, 34 s of it one file's first check. Nor does editing a comment between
-  the statements of a `.mm0` file check any proof again.
-- The unpack code action checks only the proof it rewrites, not every proof
-  of the file and its imports twice, and is offered whether or not another
-  proof or statement has an error. In the last file of a 126 MB library it
-  took 59 s and now takes 0.6 s.
-- `abc lsp` answers requests while it checks a file: the check stops for
-  them after the proof it is at, and goes on from there. In the last file of
-  a 126 MB library, the first hover, outline or code action after opening it
-  took 38 s and now takes 0.7 s, and the first completion 40 s, now 1.5 s. A
-  hover on a hole, or "Fill in the holes", on a proof not checked yet checks
-  that proof alone: such a hover took 40 s there and now takes 1.2 s. Requests
-  lengthen the first check: a hover every second takes it from 36 s to 47 s.
-- A request no longer reads and joins a file's imports again when none of them
-  has changed, nor does a check that a request stopped. In the last file of a
-  126 MB library, a second hover took 51 ms and now takes 0.3 ms.
-- `abc lsp` checks the proofs of the open files first and publishes their
-  diagnostics, then checks the libraries they import. A library's
-  diagnostics stay as they were until its proofs are checked again. Opening
-  the last file of a 126 MB library showed its diagnostics after 37 s, and
-  now after 1.5 s; the whole check takes 0.5 s longer. With a client that
-  shows work-done progress, a check that runs longer than a second reports
-  the file it is in and how much of the proof text it has done.
-- `abc lsp` checks a holey line's filled form only when code actions are
-  asked for on that line, not for every holey line on every check. The
-  first check of the last file of a 126 MB library takes 29.7 s instead of
-  36.7 s. "Fill in the holes" there now checks its proof once the check has
-  ended, as it already did while the check was running.
-- Code actions and rule completion no longer parse the lines of every other
-  proof on the way to the one under the cursor. In the last file of a
-  126 MB library, "Fill in the holes" took 0.52 s and now takes 0.29 s, and
-  an unpack while the file is first checked took 1.1 s and now takes 0.9 s,
-  with 0.4 GiB less memory at its peak.
-- `abc lsp` keeps less for each open file. The parses behind its
-  navigation index are freed once it is built, and a proof's lines are
-  parsed again when a request looks into that proof: the index of the last
-  file of a 126 MB library takes 116 MiB instead of 394 MiB (785 MiB when
-  built before the file was first checked), and the first request after an
-  edit there, which rebuilds the index, takes about 0.15 s longer. Open
-  files that import the same library share one copy of each of its files.
-  With eleven files of that library open and hovered, the server holds
-  2.1 GiB instead of 5.0 GiB.
-- An `auto?`, `exact?` or `conversion?` left in a proof no longer makes
-  each edit parse every proof of the file and its libraries to find the
-  markers: a proof already checked whose text spells none is passed over.
-  In the last file of a 126 MB library, an edit with a marker in the file
-  took 0.54 s, against 0.28 s without one, and now takes 0.29 s, with
-  0.4 GiB less memory. Nor is each marker's position found by reading its
-  file from the start: an edit in a 15 MB file with 400 markers took
-  0.51 s and now takes 0.09 s.
+- `abc lsp` keeps up with a large library. On the last file of a 126 MB
+  library (Lean0's TG part), 0.0.19 held 7 GiB once it had published
+  diagnostics, took 17 s to check each edit, and ran out of memory on
+  every outline request after about 250 s with a 20 GB limit. Now that
+  file's own diagnostics
+  appear after 1.1 s and the whole check, its imports included, takes
+  29 s; a keystroke there is checked in 0.33 s, and the first hover,
+  outline or code action after opening it takes 0.8 s, the first
+  completion 1.2 s. What changed:
+  - Each theorem's and lemma's memory is freed once it is checked, as a
+    compile does.
+  - The open files' proofs are checked first and their diagnostics
+    published, then the libraries they import. With a client that shows
+    work-done progress, a check that runs longer than a second reports the
+    file it is in and how much of the proof text it has done.
+  - Requests are answered while a check runs: the check stops after the
+    proof it is at and goes on from there. A hover on a hole, or "Fill in
+    the holes", on a proof not checked yet checks that proof alone.
+  - The server checks once typing pauses, stops a check that newer text
+    has made stale, and does not run a request the editor has cancelled.
+  - An edit checks again only the proofs whose result it could change, and
+    a library's proofs are checked once for all the open files whose
+    imports begin the same way. Editing a comment between the statements
+    of a `.mm0` file checks no proof again.
+  - A request indexes only the proof it looks into. References and rename
+    index only the proofs that could mention the name and list their
+    results in file order; highlights read only the file asked about.
+  - Code actions and rule completion read only the proof under the cursor
+    and no longer check the lemmas before it again. The unpack action
+    checks only the proof it rewrites, and is offered whether or not
+    another proof has an error. A holey line's filled form is checked only
+    when code actions are asked for on that line.
+  - Open files that import the same library share one copy of each of its
+    files, and the parses behind the navigation index are freed once it is
+    built.
+  - A file whose diagnostics pass the most the server publishes (256 errors
+    or 32 warnings) no longer has a proof checked again at every key.
+  - An `auto?`, `exact?` or `conversion?` left in a proof no longer makes
+    each edit parse every proof of the file and its libraries to find it.
 
 ### Fixed
 
-- A named unknown whose forced shape held a substitution with open parts
-  (`[a / x] ?r`) made its line fail: the substitution was written into the
-  line as visible structure. Such a part is now written as a hole.
 - A line that states a member beside a context hole (`_ctx , p ⊢ …`) checks
   when the rule lists that member in another position, or repeats it. The
   same holds for a named unknown the proof has given such a shape.
@@ -226,32 +184,6 @@ This file records notable user-facing changes to Aufbau. The project follows
   so one bad line late in a large library could exhaust memory and report
   "ran out of memory" in an unrelated theorem. That pass now frees each
   theorem's and lemma's memory as a compile does.
-- The language server kept every proof's memory while it checked a file,
-  so opening a file at the end of a large library could exhaust memory
-  before any diagnostics appeared. Its checks now free each theorem's and
-  lemma's memory as a compile does: opening the last file of a 126 MB
-  library ran out of memory at 40 GB and now peaks at 3.9 GB.
-- In a large library, the language server's first outline, hover or
-  go-to-definition request on a file took minutes, and an edit re-checked
-  most of the proofs again. For the last file of a 126 MB library, the
-  first outline took 295 s and now takes 4 s, and an edit that leaves the
-  proofs' results unchanged took 29 s and now takes under a second. Undoing
-  an edit that changed a proof's result re-checks the proofs after it.
-- Typing quickly in a large library queued one full check per keystroke,
-  and a code action the editor had already cancelled still ran, so the
-  diagnostics fell further behind with each key. `abc lsp` now checks once
-  the keystrokes pause, stops a check that newer text has made stale, and
-  answers a request the editor has cancelled without running it. Typing ten
-  keys in the last file of a 126 MB library, with a code action requested
-  and cancelled at each key as Neovim does, the diagnostics now arrive
-  1.4 s after the last key instead of 69 s.
-- `abc lsp` checked a proof again at every key once the file's diagnostics
-  passed 256 errors or 32 warnings, the most it publishes: such a proof's
-  check was not kept. After renaming a rule that 4,000 proofs of a 126 MB
-  library cite, each key took 15 s to check, and now takes 0.4 s. A request
-  no longer stops a check right after a proof whose check cannot be kept
-  (one citing a rule declared later), which with steady requests kept the
-  check from getting past it.
 - `auto?` and `exact?` free each step's records when the step returns: one
   Cardano goal fell from 1.1 GiB to 30 MiB.
 - The search budget charges the work of matching large contexts, so a
@@ -2617,6 +2549,7 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 See the [0.0.1 release notes](RELEASE_NOTES.md) for further details.
 
+[0.0.20]: https://github.com/gleachkr/Aufbau/compare/v0.0.19...v0.0.20
 [0.0.19]: https://github.com/gleachkr/Aufbau/compare/v0.0.18...v0.0.19
 [0.0.18]: https://github.com/gleachkr/Aufbau/compare/v0.0.17...v0.0.18
 [0.0.17]: https://github.com/gleachkr/Aufbau/compare/v0.0.16...v0.0.17

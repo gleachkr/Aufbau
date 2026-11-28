@@ -1,3 +1,102 @@
+# Aufbau 0.0.20
+
+Aufbau 0.0.20 adds better support for partial proofs. A `?` stands
+for a missing inference, and named unknowns (`?a`) stand for missing formulas, 
+solved by unification from the rest of the proof. `apply?` is
+removed: the code action on `?` replaces it. The language server, the
+compiler and the search also handle large libraries much better.
+
+## Highlights
+
+### Open goals
+
+A line written `by ?`, or a `?` in place of a premise, takes its goal as
+given, so the rest of the proof checks against it. `?` may cite the facts
+it will use (`? [l1, #2]`). The editor shows each open goal as a warning
+naming its goal, with hole tokens for the parts the line does not fix.
+
+A code action on `?` lists every rule whose conclusion matches the goal,
+ranked by how much the cited facts close. Applying one cites the
+hypotheses and earlier lines that state a premise exactly and leaves each
+other premise as a new `?`, with the cursor on the first. Rule completion
+writes a rule with one `?` per premise (`mp [?, ?]`).
+
+A proof with an open goal does not compile: `abc compile` lists every open
+goal and how many remain, and, unlike `sorry!`, writes no MMB.
+
+### Named unknowns
+
+`--| @unknown ?` on a sort makes `?a`, `?h` and other tokens with that
+prefix holes that keep their identity across the lines of a proof. A name
+is solved from what the proof forces: the lines' statements and premises,
+explicit bindings, and the theorem's conclusion. The solver works modulo
+`@rewrite` normal forms and definitions, reads the equations of `@view`,
+`@recover`, `@abstract` and `@fresh` rules, and never guesses a value it
+is not forced to take. A name forced only in part is checked with that
+part written in, so `?f`, later split by an ∧-elimination giving `P u`, is
+checked as `P u ∧ _`.
+
+The editor hovers each name with its value, or its shape so far; an open
+goal's report shows what later lines fix of its names; and a line that
+fails while it holds undetermined names says so. When the lines give a
+name values that disagree, the error names the first line by which they
+do. The wasm compile result lists each theorem's names and their values
+in `unknowns`, and each note carries its `kind` and fields as data.
+
+Anonymous holes (`_wff`) are now solved the same way, so a line that cites
+a hole's line, or the theorem's conclusion, can fix the hole before its
+own line is checked.
+
+### Large libraries
+
+On the last file of the 126 MB library, 0.0.19's language server held
+7 GiB once it had published diagnostics, took 17 s to check each edit,
+and ran out of memory on every outline request after about 250 s with a
+20 GB limit. Now that file's own diagnostics appear after 1.1 s and the
+whole check, its imports included, takes 29 s, about what `abc compile`
+takes. A keystroke is checked in 0.33 s, and the first hover, outline or
+code action after opening the file takes 0.8 s, the first completion
+1.2 s.
+
+The server frees each theorem's memory once it is checked, checks the
+open files first and reports progress, answers requests while a check
+runs, checks once typing pauses, and checks again after an edit only the
+proofs whose results could change. Requests and code actions read only
+the proofs they need. A theorem whose proof fails now stays in scope, so
+later proofs that cite it are still checked, and breaking or fixing one
+proof re-checks only that proof.
+
+`abc compile` frees each theorem's memory once its records are written:
+[Lean0](https://github.com/gleachkr/Lean0/)'s whole TG library (about 5,300 
+lemmas), which ran out of memory at 55 GB, compiles in 3.9 GiB. Comparing 
+expressions through definitions no longer searches over unfoldings; Lean0's 
+block-heavy `model-fold` part, which took 507 s and 34.6 GB, checks in under 5 
+s.
+
+`auto?` and `exact?` free each step's records when the step returns (one
+Cardano goal fell from 1.1 GiB to 30 MiB), and the search budget charges
+the work of matching large contexts, so a default miss there ends in under
+3 s instead of 5. On the search benchmarks the same proofs are found as in
+0.0.19; the breadth benchmark runs in 9.5 s instead of 13.9 s.
+
+## Compatibility
+
+Every test theory from 0.0.19 compiles or fails as before, and every
+binary it compiles verifies; proofs are the same size overall. `apply?` is
+gone; write `?` and use its code action. An `@relation` or `@acui`
+annotation that names an undeclared law or relation is now an error
+(`UndeclaredAnnotationLaw`), and a `.mm0` statement led by `local`, `pub`,
+`input` or `output` is rejected, as mm0-c rejects it. Language-server
+completions report rules as Constant and terms and definitions as
+Constructor.
+
+The MMB format is unchanged. The proof syntax gains `?` and named
+unknowns.
+
+Aufbau remains pre-1.0 software; APIs and proof syntax may still change.
+
+---
+
 # Aufbau 0.0.19
 
 Aufbau 0.0.19 replaces the proof search behind `auto?` and `exact?` with a
