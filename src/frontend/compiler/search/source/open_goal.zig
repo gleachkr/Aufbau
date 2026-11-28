@@ -15,7 +15,9 @@
 //!
 //! A rule variable the goal leaves open is a fresh named unknown (`?a`)
 //! when its sort has an `@unknown` prefix, so the premises that mention it
-//! share it by name; a named unknown in the goal keeps its name. Any other
+//! share it by name; a named unknown in the goal keeps its name. A share of
+//! an idempotent context split counts as open unless the split is forced
+//! (`openShares`). Any other
 //! part still unknown is written with its sort's `@hole` token; a rule that
 //! would need a hole in a sort without one, or where a term takes a bound
 //! variable, is not offered. A
@@ -36,6 +38,9 @@ const ProofLine = ProofScript.ProofLine;
 const RuleApplication = ProofScript.RuleApplication;
 const ApplyCandidate = types.ApplyCandidate;
 const RuleDecl = @import("../../../env.zig").RuleDecl;
+const Rules = @import("../../../rules.zig");
+const TemplateExpr = Rules.TemplateExpr;
+const AcuiBag = @import("../../../acui_bag.zig");
 const GlobalEnv = @import("../../../env.zig").GlobalEnv;
 const TrustedParser = @FieldType(@import("../../../parse_recovery.zig").MM0Parser, "core");
 const Context = types.Context;
@@ -183,9 +188,7 @@ fn plan(
         // A ref written on the `?` stays as written, unless it is a `?`.
         if (idx < written.len) {
             const ref = written[idx];
-            if (ref != .application or
-                !ProofScript.isOpenGoalRuleName(ref.application.rule_name))
-            {
+            if (!isOpenRef(ref)) {
                 try refs.appendSlice(allocator, refText(site.proof_src, ref));
                 continue;
             }
@@ -294,9 +297,12 @@ fn nameOpenBinders(
     const bindings = try allocator.dupe(?ExprId, candidate.bindings);
     if (parser.sort_unknown_prefixes.count() == 0) return bindings;
     var minted = std.ArrayListUnmanaged([]const u8).empty;
+    const shares = try openShares(allocator, site, rule, candidate);
     for (rule.args, rule.arg_names, 0..) |arg, arg_name, idx| {
         if (idx >= bindings.len or arg.bound) continue;
-        if (bindings[idx]) |bound| if (!isAnonymousHole(&candidate.theorem, bound)) continue;
+        if (bindings[idx]) |bound| {
+            if (!shares[idx] and !isAnonymousHole(&candidate.theorem, bound)) continue;
+        }
         const prefix = parser.sort_unknown_prefixes.get(arg.sort_name) orelse continue;
         const base = arg_name orelse continue;
         const name = (try freshUnknown(allocator, parser, prefix, base, used, minted.items)) orelse continue;
@@ -304,6 +310,105 @@ fn nameOpenBinders(
         bindings[idx] = try candidate.theorem.addNamedLineHolePlaceholder(arg.sort_name, name);
     }
     return bindings;
+}
+
+/// For each rule variable, whether it is a share of a context the goal does
+/// not fix: a member of an idempotent bag in the conclusion, beside a member
+/// that is not empty, that no premise the `?` cites mentions and the
+/// conclusion mentions nowhere else. Such a share may take its siblings'
+/// members as well as the rest of the goal's, whatever the probe bound it to.
+fn openShares(
+    allocator: std.mem.Allocator,
+    site: Site,
+    rule: *const RuleDecl,
+    candidate: *const ApplyCandidate,
+) ![]const bool {
+    const Walk = struct {
+        site: Site,
+        rule: *const RuleDecl,
+        candidate: *const ApplyCandidate,
+        open: []bool,
+
+        fn visit(self: *@This(), template: TemplateExpr) void {
+            const app = switch (template) {
+                .binder => return,
+                .app => |app| app,
+            };
+            const combiner = AcuiBag.Combiner.of(self.site.context.registry, self.site.context.env, app.term_id) orelse
+                return for (app.args) |arg| self.visit(arg);
+            if (!combiner.law.isIdempotent()) return for (app.args) |arg| self.visit(arg);
+            const bag = combiner.flattenTemplate(template) orelse return;
+            const members = bag.slice();
+            for (members, 0..) |member, idx| {
+                const binder = switch (member) {
+                    .binder => |binder| binder,
+                    .app => {
+                        self.visit(member);
+                        continue;
+                    },
+                };
+                if (self.cited(binder) or self.elsewhere(binder, members)) continue;
+                for (members, 0..) |other, other_idx| {
+                    if (other_idx != idx and !self.empty(combiner, other)) {
+                        self.open[binder] = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        /// Whether a premise the `?` cites mentions `binder`.
+        fn cited(self: *const @This(), binder: usize) bool {
+            const written = self.site.marker.refs;
+            for (written, self.rule.hyps[0..written.len]) |ref, premise| {
+                if (!isOpenRef(ref) and Rules.templateMentionsBinder(premise, binder)) return true;
+            }
+            return false;
+        }
+
+        /// Whether the conclusion mentions `binder` outside `members`, where
+        /// the goal fixes it.
+        fn elsewhere(self: *const @This(), binder: usize, members: []const TemplateExpr) bool {
+            var in_bag: usize = 0;
+            for (members) |member| in_bag += mentionCount(member, binder);
+            return mentionCount(self.rule.concl, binder) > in_bag;
+        }
+
+        /// Whether `member` adds no member: the unit, or a variable bound
+        /// to it.
+        fn empty(self: *const @This(), combiner: AcuiBag.Combiner, member: TemplateExpr) bool {
+            return switch (member) {
+                .binder => |binder| {
+                    const bindings = self.candidate.bindings;
+                    const bound = (if (binder < bindings.len) bindings[binder] else null) orelse return false;
+                    return combiner.isUnit(&self.candidate.theorem, bound);
+                },
+                .app => |app| combiner.unit != null and app.term_id == combiner.unit.?,
+            };
+        }
+    };
+    const open = try allocator.alloc(bool, rule.args.len);
+    @memset(open, false);
+    var walk: Walk = .{ .site = site, .rule = rule, .candidate = candidate, .open = open };
+    walk.visit(rule.concl);
+    return open;
+}
+
+/// How often `template` mentions binder `idx`.
+fn mentionCount(template: TemplateExpr, idx: usize) usize {
+    return switch (template) {
+        .binder => |b| @intFromBool(b == idx),
+        .app => |app| blk: {
+            var count: usize = 0;
+            for (app.args) |arg| count += mentionCount(arg, idx);
+            break :blk count;
+        },
+    };
+}
+
+/// Whether `ref` is a `?`: a premise still to prove.
+fn isOpenRef(ref: Ref) bool {
+    return ref == .application and ProofScript.isOpenGoalRuleName(ref.application.rule_name);
 }
 
 /// Whether `expr` has a hole where its term takes a bound variable, which

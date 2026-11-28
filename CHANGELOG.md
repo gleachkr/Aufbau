@@ -10,6 +10,10 @@ This file records notable user-facing changes to Aufbau. The project follows
 - References written on `?` are the rule's first premises, so a shorter list
   leaves the rest open: `? [l1]` offers `or_elim` with `l1` as its
   disjunction. A list had to name every premise before.
+- The code action on `?` writes a context the goal does not fix as a named
+  unknown. When `,` is idempotent, `ex_elim`'s case context may also hold
+  the major premise's members, so `? [ma]` now writes `?Γh , ¬ P y ⊢ …`
+  instead of picking the smallest context.
 
 ### Fixed
 

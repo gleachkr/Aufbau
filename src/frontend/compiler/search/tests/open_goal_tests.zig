@@ -366,6 +366,68 @@ test "the facts written on an open goal fix a rule's context split" {
     }
 }
 
+test "a context share the cited facts leave free is a named unknown" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mm0 = try std.mem.replaceOwned(u8, arena.allocator(), "delimiter $ ( ) , $;\n" ++ sequent_rules ++
+        \\axiom or_elim (G H K: ctx) (p q r: wff):
+        \\  $ G |- p \/ q $ > $ H , p |- r $ > $ K , q |- r $ > $ G , H , K |- r $;
+        \\axiom keep (G H: ctx) (p: wff): $ G |- p $ > $ H |- p $ > $ G , H |- (H |- p) $;
+        \\theorem t (p q r: wff): $ p \/ q |- p \/ q $ > $ _ |- p \/ q $ > $ _ , p \/ q |- r $;
+        \\
+    , "sort ctx;", "--| @unknown ?Γ\nsort ctx;");
+    {
+        // `#1` fixes `G`, but `H` and `K` may each take `p \/ q` or not:
+        // the goal leaves them open, whatever the probe bound them to.
+        const proof_src =
+            \\t
+            \\---
+            \\l1: $ _ , p \/ q |- r $ by ? [#1]
+        ;
+        const suggestions = try actionsAt(&arena, mm0, proof_src, "by ?");
+        try expectTitles(suggestions.items, &.{ "Apply or_elim [#1, l1_1, l1_2]", "Admit with sorry!" });
+        try std.testing.expectEqualStrings(
+            \\l1_1: $ ?ΓH , p |- r $ by ?
+            \\l1_2: $ ?ΓK , q |- r $ by ?
+            \\l1: $ _ , p \/ q |- r $ by or_elim [#1, l1_1, l1_2]
+        , suggestions.items[0].replacement);
+        try expectAnalyzes(mm0, try applied(arena.allocator(), proof_src, suggestions.items[0]));
+    }
+    {
+        // With nothing beside them, `_ , H , K = _` forces both to `_`.
+        const proof_src =
+            \\t
+            \\---
+            \\l1: $ _ |- r $ by ? [#2]
+        ;
+        const suggestions = try actionsAt(&arena, mm0, proof_src, "by ?");
+        try expectTitles(suggestions.items, &.{ "Apply or_elim [#2, l1_1, l1_2]", "Admit with sorry!" });
+        try std.testing.expectEqualStrings(
+            \\l1_1: $ _ , p |- r $ by ?
+            \\l1_2: $ _ , q |- r $ by ?
+            \\l1: $ _ |- r $ by or_elim [#2, l1_1, l1_2]
+        , suggestions.items[0].replacement);
+    }
+    {
+        // `H` stands outside the bag too, where the goal fixes it as `r`;
+        // `G` may be `q` or `q , r`.
+        const proof_src =
+            \\t
+            \\---
+            \\l1: $ q , r |- (r |- q) $ by ?
+        ;
+        const suggestions = try actionsAt(&arena, mm0, proof_src, "by ?");
+        const action = for (suggestions.items) |item| {
+            if (std.mem.startsWith(u8, item.title, "Apply keep")) break item;
+        } else return error.MissingKeep;
+        try std.testing.expectEqualStrings(
+            \\l1_1: $ ?ΓG |- q $ by ?
+            \\l1_2: $ r |- q $ by ?
+            \\l1: $ q , r |- (r |- q) $ by keep [l1_1, l1_2]
+        , action.replacement);
+    }
+}
+
 test "a premise with a fresh variable is written with its name" {
     // `x` is not in the goal: `@fresh` picks it from the `@vars` pool. The
     // line citing `all x p` names it, or the checker would pick another.

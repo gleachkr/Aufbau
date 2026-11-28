@@ -673,7 +673,12 @@ with an `@unknown` prefix, becomes a new name: the prefix and the rule's
 name for the variable (`?a`), numbered (`?a1`, …) when a statement or
 binding of the proof uses that name already. The premises that mention it share it, and a context premise
 keeps the context's other members (`p ∨ q , ?p ⊢ r`, where a hole token
-would stand for the whole context). A rule whose premise would need a hole
+would stand for the whole context). A variable that is a member of an
+idempotent bag in the conclusion, beside a member that is not empty, is
+named too, whatever the probe bound it to, unless a premise the `?` cites
+or another part of the conclusion mentions it: it may take its siblings'
+members as well as the rest of the goal's, so the goal does not fix it
+(`openShares`). A rule whose premise would need a hole
 where a term takes a bound variable (`∃ _obj ?p`) is not offered: no hole
 token can stand there. The edit ends with the cursor on the
 first `?` it added: a command (`aufbau.showOpenGoal`) that the server runs
