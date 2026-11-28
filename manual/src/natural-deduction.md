@@ -289,10 +289,9 @@ axiom all_elim {x: obj} (g: ctx x) (t: obj x) (p: wff x):
 
 --| Existential introduction: a formula proved of a particular term `t`
 --| holds of something.
---| @view {x: obj} (g: ctx) (t: obj x) (p: wff x) (q: wff): $ g ⊢ q $ > $ g ⊢ ∃ x p $
+--| @view {x: obj} (g: ctx x) (t: obj x) (p: wff x) (q: wff): $ g ⊢ q $ > $ g ⊢ ∃ x p $
 --| @recover t q p x
---| @freshen g x
-axiom ex_intro {x: obj} (g: ctx) (t: obj x) (p: wff x):
+axiom ex_intro {x: obj} (g: ctx x) (t: obj x) (p: wff x):
   $ g ⊢ [x := t] p $ > $ g ⊢ ∃ x p $;
 
 --| @freshen h x

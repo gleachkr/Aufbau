@@ -16,7 +16,7 @@ into which a substitution was made.
 Consider ∃-introduction:
 
 ```mm0
-axiom ex_intro {x: obj} (g: ctx) (t: obj x) (p: wff x):
+axiom ex_intro {x: obj} (g: ctx x) (t: obj x) (p: wff x):
   $ g ⊢ [x := t] p $ > $ g ⊢ ∃ x p $;
 ```
 
@@ -28,7 +28,7 @@ unknown, gets `P t`, and reads `t := y` off the cited `P y`:
 
 ```aufbau-proof prelude=nd-base,nd-rules,fol-base,fol-rules
 @@mm0
-axiom ex_intro_raw {x: obj} (g: ctx) (t: obj x) (p: wff x):
+axiom ex_intro_raw {x: obj} (g: ctx x) (t: obj x) (p: wff x):
   $ g ⊢ [x := t] p $ > $ g ⊢ ∃ x p $;
 @@auf
 lemma exists_wit {x y: obj}: $ P y ⊢ ∃ x (P x) $
@@ -43,7 +43,7 @@ is, and nothing in the line determines `t`:
 
 ```aufbau-proof prelude=nd-base,nd-rules,fol-base,fol-rules
 @@mm0
-axiom ex_intro_raw {x: obj} (g: ctx) (t: obj x) (p: wff x):
+axiom ex_intro_raw {x: obj} (g: ctx x) (t: obj x) (p: wff x):
   $ g ⊢ [x := t] p $ > $ g ⊢ ∃ x p $;
 @@auf
 lemma exists_vac {x y: obj}: $ P y ⊢ ∃ x (P y) $
@@ -70,10 +70,9 @@ A `@view` annotation gives the compiler an alternative signature that
 matches the form used in proof lines:
 
 ```mm0
---| @view {x: obj} (g: ctx) (t: obj x) (p: wff x) (q: wff): $ g ⊢ q $ > $ g ⊢ ∃ x p $
+--| @view {x: obj} (g: ctx x) (t: obj x) (p: wff x) (q: wff): $ g ⊢ q $ > $ g ⊢ ∃ x p $
 --| @recover t q p x
---| @freshen g x
-axiom ex_intro {x: obj} (g: ctx) (t: obj x) (p: wff x):
+axiom ex_intro {x: obj} (g: ctx x) (t: obj x) (p: wff x):
   $ g ⊢ [x := t] p $ > $ g ⊢ ∃ x p $;
 ```
 

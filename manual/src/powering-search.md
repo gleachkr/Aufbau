@@ -49,9 +49,9 @@ A metavariable is one of two kinds.
 In the `ex_intro` axiom:
 
 ```mm0
---| @view {x: obj} (g: ctx) (t: obj x) (p: wff x) (q: wff): $ g ⊢ q $ > $ g ⊢ ∃ x p $
+--| @view {x: obj} (g: ctx x) (t: obj x) (p: wff x) (q: wff): $ g ⊢ q $ > $ g ⊢ ∃ x p $
 --| @recover t q p x
-axiom ex_intro {x: obj} (g: ctx) (t: obj x) (p: wff x):
+axiom ex_intro {x: obj} (g: ctx x) (t: obj x) (p: wff x):
   $ g ⊢ [x := t] p $ > $ g ⊢ ∃ x p $;
 ```
 

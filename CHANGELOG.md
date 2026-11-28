@@ -3,6 +3,17 @@
 This file records notable user-facing changes to Aufbau. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- The code action on `?` no longer offers a rule whose premise would need a
+  hole where a bound variable goes. It used to write lines such as
+  `∃ _obj ?p`, which do not parse.
+- The manual's first-order prelude lets `ex_intro`'s context mention the
+  bound variable, as ∃-introduction allows. `∃ y (¬ P y)` now follows from
+  `¬ P y`, and `auto?` finds such steps.
+
 ## [0.0.20] - 2026-11-27
 
 ### Added

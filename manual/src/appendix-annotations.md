@@ -14,11 +14,11 @@ when the declaration's name is hovered, and in completion lists. Backticks
 mark code spans; other markdown is shown as written.
 
 ```text
---| Existential introduction: a formula proved of a particular term
---| `t` holds of something.
+--| Universal introduction. The eigenvariable `x` must not occur free in
+--| the context `g`.
 --| @freshen g x
-axiom ex_intro {x: obj} (g: ctx) (t: obj x) (p: wff x):
-  $ g ⊢ [x := t] p $ > $ g ⊢ ∃ x p $;
+axiom all_intro (g: ctx) {x: obj} (p: wff x):
+  $ g ⊢ p $ > $ g ⊢ ∀ x p $;
 ```
 
 This is the same doc-comment convention as mm0-rs, so tools that read MM0
