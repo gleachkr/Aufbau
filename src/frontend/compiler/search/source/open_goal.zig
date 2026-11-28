@@ -16,7 +16,8 @@
 //! when its sort has an `@unknown` prefix, so the premises that mention it
 //! share it by name; a named unknown in the goal keeps its name. Any other
 //! part still unknown is written with its sort's `@hole` token; a rule that
-//! would need a hole in a sort without one is not offered. A
+//! would need a hole in a sort without one, or where a term takes a bound
+//! variable, is not offered. A
 //! `@fresh` variable a stated premise mentions is written as a binding
 //! (`freshPins`).
 
@@ -34,6 +35,7 @@ const ProofLine = ProofScript.ProofLine;
 const RuleApplication = ProofScript.RuleApplication;
 const ApplyCandidate = types.ApplyCandidate;
 const RuleDecl = @import("../../../env.zig").RuleDecl;
+const GlobalEnv = @import("../../../env.zig").GlobalEnv;
 const TrustedParser = @FieldType(@import("../../../parse_recovery.zig").MM0Parser, "core");
 const Context = types.Context;
 const Goal = types.Goal;
@@ -210,6 +212,7 @@ fn plan(
             bindings,
             .{ .placeholder_factory = .{ .makeFn = mintHintHole } },
         ) orelse return null);
+        if (holeInBoundSlot(theorem, site.context.env, statement)) return null;
         const text = (try OpenGoals.formatStatement(
             allocator,
             theorem,
@@ -299,6 +302,24 @@ fn nameOpenBinders(
         bindings[idx] = try candidate.theorem.addNamedLineHolePlaceholder(arg.sort_name, name);
     }
     return bindings;
+}
+
+/// Whether `expr` has a hole where its term takes a bound variable, which
+/// no hole token can fill (`∃ _obj p` does not parse).
+fn holeInBoundSlot(theorem: *const TheoremContext, env: *const GlobalEnv, expr: ExprId) bool {
+    return theorem.exprAny(expr, env, struct {
+        fn pred(globals: *const GlobalEnv, self: *const TheoremContext, id: ExprId) bool {
+            const app = switch (self.interner.node(id).*) {
+                .app => |app| app,
+                .variable, .placeholder => return false,
+            };
+            const args = globals.terms.items[app.term_id].args;
+            for (app.args, args) |arg, info| {
+                if (info.bound and self.isPlaceholder(arg)) return true;
+            }
+            return false;
+        }
+    }.pred);
 }
 
 fn isAnonymousHole(theorem: *const TheoremContext, expr: ExprId) bool {

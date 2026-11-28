@@ -582,3 +582,29 @@ test "a variable named where the goal has an anonymous hole has its name in ever
         \\
     , action.replacement);
 }
+
+test "a rule whose open premise needs a hole for a bound variable is not offered" {
+    // Nothing fixes `exe`'s bound `x`, and `E. _obj _wff` would not parse.
+    const mm0 = comptime theory(
+        \\--| @hole _obj
+        \\sort obj;
+        \\term ex {x: obj} (p: wff x): wff; prefix ex: $E.$ prec 41;
+        \\axiom exe {x: obj} (p: wff x) (c: wff): $ E. x p $ > $ c $ > $ c $;
+        \\axiom idr (a: wff): $ a $ > $ a $;
+        \\theorem t (q: wff): $ q $ > $ q $;
+    );
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ q $ by ?
+        \\
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const suggestions = try actionsAt(&arena, mm0, proof_src, "by ?");
+    try expectTitles(suggestions.items, &.{
+        "Apply idr [#1]",
+        "Apply mp [l1_1, l1_2]",
+        "Admit with sorry!",
+    });
+}

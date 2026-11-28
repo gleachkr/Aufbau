@@ -673,7 +673,9 @@ with an `@unknown` prefix, becomes a new name: the prefix and the rule's
 name for the variable (`?a`), numbered (`?a1`, …) when a statement or
 binding of the proof uses that name already. The premises that mention it share it, and a context premise
 keeps the context's other members (`p ∨ q , ?p ⊢ r`, where a hole token
-would stand for the whole context). The edit ends with the cursor on the
+would stand for the whole context). A rule whose premise would need a hole
+where a term takes a bound variable (`∃ _obj ?p`) is not offered: no hole
+token can stand there. The edit ends with the cursor on the
 first `?` it added: a command (`aufbau.showOpenGoal`) that the server runs
 as `window/showDocument` for clients that support it, and that the web
 editors run themselves.

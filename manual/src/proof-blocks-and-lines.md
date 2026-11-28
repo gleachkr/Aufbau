@@ -140,7 +140,8 @@ or, when the sort has an `@unknown` prefix, as a new named unknown: the
 prefix and the rule's name for the variable (`?a`), numbered when the proof
 uses that name already. Every premise that mentions the variable then
 shows the same name, so filling it in on one line fills it on the others.
-After the edit the cursor is on the first `?` the action added, ready for
+A rule is not offered when a premise would need a hole where a bound
+variable goes, since no hole can stand there. After the edit the cursor is on the first `?` the action added, ready for
 the next rule.
 
 Completing a rule name writes one `?` per premise, as in `mp [?, ?]`, so
