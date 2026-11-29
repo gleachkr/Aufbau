@@ -320,10 +320,10 @@ fn nameOpenBinders(
 }
 
 /// For each rule variable, whether it is a share of a context the goal does
-/// not fix: a member of an idempotent bag in the conclusion, beside a member
-/// that is not empty, that no premise the `?` cites mentions and the
-/// conclusion mentions nowhere else. Such a share may take its siblings'
-/// members as well as the rest of the goal's, whatever the probe bound it to.
+/// not fix: a member of an idempotent bag in the conclusion that no premise
+/// the `?` cites mentions and the conclusion mentions nowhere else, unless
+/// the split is forced. Such a share may take any of the bag's members,
+/// whatever the probe bound it or its sibling shares to.
 fn openShares(
     allocator: std.mem.Allocator,
     site: Site,
@@ -346,22 +346,40 @@ fn openShares(
             if (!combiner.law.isIdempotent()) return for (app.args) |arg| self.visit(arg);
             const bag = combiner.flattenTemplate(template) orelse return;
             const members = bag.slice();
-            for (members, 0..) |member, idx| {
-                const binder = switch (member) {
-                    .binder => |binder| binder,
-                    .app => {
-                        self.visit(member);
-                        continue;
-                    },
-                };
-                if (self.cited(binder) or self.elsewhere(binder, members)) continue;
-                for (members, 0..) |other, other_idx| {
-                    if (other_idx != idx and !self.empty(combiner, other)) {
-                        self.open[binder] = true;
-                        break;
-                    }
-                }
+            // Whether a fixed member adds a member, whether a share does
+            // (by the probe's guess), and whether there are two shares.
+            var fixed_filled = false;
+            var share_filled = false;
+            var first_share: ?usize = null;
+            var several = false;
+            for (members) |member| {
+                if (member == .app) self.visit(member);
+                const filled = !self.empty(combiner, member);
+                if (self.share(member, members)) |binder| {
+                    share_filled = share_filled or filled;
+                    if (first_share) |first| {
+                        several = several or first != binder;
+                    } else first_share = binder;
+                } else fixed_filled = fixed_filled or filled;
             }
+            // A lone share beside empty members is the whole bag, and with
+            // nothing in the bag every share is empty; otherwise each share
+            // may take any of the bag's members.
+            if (!fixed_filled and !(several and share_filled)) return;
+            for (members) |member| {
+                if (self.share(member, members)) |binder| self.open[binder] = true;
+            }
+        }
+
+        /// The variable `member` is, when it is a share: no premise the `?`
+        /// cites mentions it and the conclusion mentions it nowhere else.
+        fn share(self: *const @This(), member: TemplateExpr, members: []const TemplateExpr) ?usize {
+            const binder = switch (member) {
+                .binder => |binder| binder,
+                .app => return null,
+            };
+            if (self.cited(binder) or self.elsewhere(binder, members)) return null;
+            return binder;
         }
 
         /// Whether a premise the `?` cites mentions `binder`.

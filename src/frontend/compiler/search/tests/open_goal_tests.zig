@@ -454,7 +454,7 @@ test "a premise with a context share the goal leaves open cites no fact" {
     // `_ , H , K` is `?ΓA`, which nothing fixes. The probe binds `H` to some
     // value, `_` here, which makes the case premise read `_ , p |- r`, what
     // `#2` states. But `H` may take members of `?ΓA` too: which fact the
-    // premise cites is a choice.
+    // premise cites is a choice. So may `K`, whatever the probe bound it to.
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const mm0 = try std.mem.replaceOwned(u8, arena.allocator(), "delimiter $ ( ) , $;\n" ++ sequent_rules ++
@@ -474,10 +474,38 @@ test "a premise with a context share the goal leaves open cites no fact" {
     try expectTitles(suggestions.items, &.{"Apply or_elim [#1, l1_1, l1_2]"});
     try std.testing.expectEqualStrings(
         \\l1_1: $ ?ΓH , p |- r $ by ?
-        \\l1_2: $ ?ΓA , q |- r $ by ?
+        \\l1_2: $ ?ΓK , q |- r $ by ?
         \\l1: $ ?ΓA |- r $ by or_elim [#1, l1_1, l1_2]
         \\
     , suggestions.items[0].replacement);
+}
+
+test "two context shares the goal leaves free are both open, whatever the probe bound them to" {
+    // `#1` fixes `G`, so `H , K` holds `p \/ q`. With `H` bound to `_`, `K`
+    // would have to hold it all, and its premise would cite `#3`; but `H`
+    // may hold `p \/ q` instead, which leaves `K` free.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mm0 = try std.mem.replaceOwned(u8, arena.allocator(), "delimiter $ ( ) , $;\n" ++ sequent_rules ++
+        \\axiom or_elim (G H K: ctx) (p q r: wff):
+        \\  $ G |- p \/ q $ > $ H , p |- r $ > $ K , q |- r $ > $ G , H , K |- r $;
+        \\theorem t (p q r: wff):
+        \\  $ _ |- p \/ q $ > $ _ , p |- r $ > $ p \/ q , q |- r $ > $ _ , p \/ q |- r $;
+        \\
+    , "sort ctx;", "--| @unknown ?Γ\nsort ctx;");
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ _ , p \/ q |- r $ by ? [#1]
+    ;
+    const suggestions = try actionsAt(&arena, mm0, proof_src, "by ?");
+    try expectTitles(suggestions.items, &.{ "Apply or_elim [#1, l1_1, l1_2]", "Admit with sorry!" });
+    try std.testing.expectEqualStrings(
+        \\l1_1: $ ?ΓH , p |- r $ by ?
+        \\l1_2: $ ?ΓK , q |- r $ by ?
+        \\l1: $ _ , p \/ q |- r $ by or_elim [#1, l1_1, l1_2]
+    , suggestions.items[0].replacement);
+    try expectAnalyzes(mm0, try applied(arena.allocator(), proof_src, suggestions.items[0]));
 }
 
 test "a premise writes the open parts of a context's forced shape as one hole" {

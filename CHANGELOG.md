@@ -58,7 +58,9 @@ This file records notable user-facing changes to Aufbau. The project follows
   matches only one way of splitting the goal's context. `? [n1]` on
   `?Γh3 ⊢ P y` offered `or_elim [n1, l, …]`, citing a line `l` from another
   branch as its `P y` case, because the case context happened to be taken
-  as empty; it now writes the case as a new goal `?Γh4 , P y ⊢ P y`.
+  as empty; it now writes the case as a new goal `?Γh4 , P y ⊢ P y`. The
+  other case's context is a new name too (`?Γi1 , ¬ P y ⊢ P y`), where it
+  was the goal's whole context, also only one way of splitting it.
 - A chain of lines built on an open goal no longer takes exponential time
   and memory. After `l1: $ _w $ by ?`, lines that each double the last
   show the open goal's hole twice as often each time: 28 such lines ran

@@ -145,7 +145,8 @@ shows the same name, so filling it in on one line fills it on the others.
 A context the rule splits between its premises counts as open where the
 split is a choice: when `,` is idempotent, `H` in `G , H` may hold `G`'s
 members too, so `H` is a new name unless a cited premise fixes it or `G`
-is empty. A premise holding such a name is a new `?`, not a citation, even
+is empty. Two such shares, as in `G , H , K` with `G` cited, are both new
+names unless the whole context is empty. A premise holding such a name is a new `?`, not a citation, even
 when a fact happens to match one way of filling it.
 A rule is not offered when a premise would need a hole where a bound
 variable goes, since no hole can stand there. After the edit the cursor is on the first `?` the action added, ready for
