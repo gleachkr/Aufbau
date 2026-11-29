@@ -76,11 +76,18 @@ pub fn solve(inputs: Inputs, out: *Unknowns.Unknowns) !void {
             reportClash(inputs, out),
         else => return,
     };
+    // The open parts that stand for a name, which a shape writes as it.
+    var named: OpenSet = .empty;
+    defer named.deinit(inputs.allocator);
+    for (solver.names.values()) |variable| {
+        const value = solver.resolve(variable);
+        if (solver.isVariable(value)) try named.put(inputs.allocator, value, {});
+    }
     var places = solver.places.iterator();
     while (places.next()) |entry| {
         const value = try solver.resolveFully(entry.value_ptr.*);
         if (solver.isVariable(value)) continue;
-        const shown = if (solver.mentionsVariable(value)) try solver.visibleShape(value) else value;
+        const shown = try solver.shapeShown(value, &named);
         if (!solver.isVariable(shown)) try out.placed.put(inputs.allocator, entry.key_ptr.*, shown);
     }
     var it = solver.names.iterator();
@@ -103,7 +110,7 @@ pub fn solve(inputs: Inputs, out: *Unknowns.Unknowns) !void {
                 else => {},
             }
         } else if (solver.mentionsVariable(value)) {
-            const shown = try solver.visibleShape(value);
+            const shown = try solver.shapeShown(value, &named);
             if (!solver.isVariable(shown)) try out.partial.put(inputs.allocator, name, shown);
         } else {
             try out.bound.put(inputs.allocator, name, value);
@@ -111,10 +118,12 @@ pub fn solve(inputs: Inputs, out: *Unknowns.Unknowns) !void {
         // The value with its substitutions carried out, when that differs.
         const reduced = try solver.reduced(value);
         if (reduced == value) continue;
-        const told = if (solver.mentionsVariable(reduced)) try solver.visibleShape(reduced) else reduced;
+        const told = try solver.shapeShown(reduced, &named);
         if (!solver.isVariable(told)) try out.reduced.put(inputs.allocator, name, told);
     }
 }
+
+const OpenSet = std.AutoHashMapUnmanaged(ExprId, void);
 
 /// The lines clash: find the first line by which they do and tell the
 /// walk. The pass solves the lines in no fixed order, and how far it gets
@@ -1631,6 +1640,105 @@ const Solver = struct {
         };
         try done.put(self.inputs.allocator, value, result);
         return result;
+    }
+
+    /// What a resolved `value` shows of itself (`visibleShape`), written
+    /// as a line is (`writtenShape`). A bare open part shows nothing, and
+    /// the caller keeps no shape.
+    fn shapeShown(self: *Solver, value: ExprId, named: *const OpenSet) !ExprId {
+        if (!self.mentionsVariable(value)) return value;
+        var writing: ShapeWriting = .{ .named = named };
+        defer writing.done.deinit(self.inputs.allocator);
+        return try self.writtenShape(try self.visibleShape(value), &writing);
+    }
+
+    const ShapeWriting = struct {
+        /// The open parts that stand for a name.
+        named: *const OpenSet,
+        /// `writtenShape` of each node met: a value is a shared term.
+        done: std.AutoHashMapUnmanaged(ExprId, ExprId) = .empty,
+    };
+
+    /// `shape` as a line is written with it. An open part is a hole there:
+    /// its name when it stands for one, else an anonymous hole of its own.
+    /// Under a unit or an idempotent law, several anonymous holes in one
+    /// combination say no more than one, and the line's check can fill
+    /// only one hole that stands for whole members. So such a combination
+    /// drops its units and every anonymous open part but the first (but
+    /// the first of each run of neighbours, without commutativity), and
+    /// keeps its nesting otherwise. One left with a single anonymous open
+    /// part is that part.
+    fn writtenShape(self: *Solver, shape: ExprId, writing: *ShapeWriting) anyerror!ExprId {
+        const theorem = self.inputs.theorem;
+        const app = switch (theorem.interner.node(shape).*) {
+            .app => |app| app,
+            else => return shape,
+        };
+        if (writing.done.get(shape)) |known| return known;
+        const result = blk: {
+            if (self.combinerOf(shape)) |combiner| switch (combiner.law) {
+                .set, .idempotent_sequence => break :blk try self.writtenBag(combiner, shape, writing),
+                .multiset, .sequence => if (combiner.unit != null) {
+                    break :blk try self.writtenBag(combiner, shape, writing);
+                },
+            };
+            const args = try theorem.allocator.alloc(ExprId, app.args.len);
+            defer theorem.allocator.free(args);
+            var changed = false;
+            for (app.args, args) |arg, *out| {
+                out.* = try self.writtenShape(arg, writing);
+                if (out.* != arg) changed = true;
+            }
+            break :blk if (changed) try theorem.interner.internApp(app.term_id, args) else shape;
+        };
+        try writing.done.put(self.inputs.allocator, shape, result);
+        return result;
+    }
+
+    fn writtenBag(self: *Solver, combiner: AcuiBag.Combiner, bag: ExprId, writing: *ShapeWriting) !ExprId {
+        var merge: BagMerge = .{ .commutative = combiner.law == .set or combiner.law == .multiset };
+        if (try self.writtenMembers(combiner, bag, writing, &merge)) |written| return written;
+        // Only units: the unit law removes them all.
+        return (try combiner.build(self.inputs.theorem, &.{})) orelse bag;
+    }
+
+    const BagMerge = struct {
+        commutative: bool,
+        /// An anonymous open part is kept.
+        open_kept: bool = false,
+        /// The last member kept is one.
+        last_open: bool = false,
+    };
+
+    /// `node`'s members under `combiner` as `writtenShape` keeps them, in
+    /// its nesting; null when it keeps none.
+    fn writtenMembers(
+        self: *Solver,
+        combiner: AcuiBag.Combiner,
+        node: ExprId,
+        writing: *ShapeWriting,
+        merge: *BagMerge,
+    ) !?ExprId {
+        const theorem = self.inputs.theorem;
+        switch (theorem.interner.node(node).*) {
+            .app => |app| if (app.term_id == combiner.head and app.args.len == 2) {
+                const lhs = try self.writtenMembers(combiner, app.args[0], writing, merge);
+                const rhs = try self.writtenMembers(combiner, app.args[1], writing, merge);
+                const left = lhs orelse return rhs;
+                const right = rhs orelse return left;
+                if (left == app.args[0] and right == app.args[1]) return node;
+                return try theorem.interner.internApp(combiner.head, &.{ left, right });
+            },
+            else => {},
+        }
+        if (combiner.isUnit(theorem, node)) return null;
+        const anonymous = self.isVariable(node) and !writing.named.contains(node);
+        defer merge.last_open = anonymous;
+        if (!anonymous) return try self.writtenShape(node, writing);
+        const merges = if (merge.commutative) merge.open_kept else merge.last_open;
+        if (merges) return null;
+        merge.open_kept = true;
+        return node;
     }
 
     fn mentionsVariable(self: *Solver, expr: ExprId) bool {

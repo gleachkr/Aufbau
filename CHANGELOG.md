@@ -36,6 +36,12 @@ This file records notable user-facing changes to Aufbau. The project follows
 - A line that does not check no longer hides the code actions on the `?`
   lines below it. The `?` used to offer nothing, not even `sorry!`; the
   failed line now stands as written, as it does for the rest of the check.
+- A context the proof fixes only in part is written into its lines with one
+  hole for its open parts. After `or_elim [n1, …]` with `n1: ¬∃y¬Py ⊢ …`,
+  a line `?Γ , ¬ P y ⊢ ⊥` was checked, and offered by the code actions, as
+  `¬ ∃ y (¬ P y) , _ctx , _ctx , ¬ P y ⊢ ⊥`, which fails because two holes
+  could share the members out any way; it is now `¬ ∃ y (¬ P y) , _ctx ,
+  ¬ P y ⊢ ⊥`. When `n1`'s context is `_`, the name stays as written.
 
 ## [0.0.20] - 2026-11-27
 

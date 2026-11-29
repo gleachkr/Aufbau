@@ -1128,6 +1128,9 @@ const proof_cases = [_]ProofCase{
     // A name's forced shape is written into its line; the line binds the
     // whole name (the conflict comes from its full value, not the shape).
     .{ .stem = "pass_unknown_partial_shape", .outcome = .pass },
+    // A context shape whose open parts would be several holes is written
+    // with one, or not at all when nothing else is left.
+    .{ .stem = "pass_unknown_context_shape", .outcome = .pass },
     .{ .stem = "pass_unknown_view_rule", .outcome = .pass },
     .{ .stem = "pass_unknown_rewrite", .outcome = .pass },
     .{ .stem = "pass_unknown_rewrite_binder", .outcome = .pass },

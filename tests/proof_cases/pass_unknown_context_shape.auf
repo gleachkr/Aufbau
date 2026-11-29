@@ -1,0 +1,21 @@
+context_shape_unit
+------------------
+
+n1: $ emp |- a \/ ~ a $ by lem
+pa: $ a |- a $ by ax
+na: $ ~ a |- ~ a $ by ax
+l1: $ ?Gh , ~ a |- bot $ by not_elim [#1, na]
+l2: $ ?Gh , ~ a |- a $ by bot_elim [l1]
+l3: $ ?Gh |- a $ by or_elim [n1, pa, l2]
+l4: $ b |- a $ by weak [l3]
+
+context_shape_rigid
+-------------------
+
+n1: $ c |- a \/ ~ a $ by lem
+pa: $ a |- a $ by ax
+na: $ ~ a |- ~ a $ by ax
+l1: $ ?Gh , ~ a |- bot $ by not_elim [#1, na]
+l2: $ ?Gh , ~ a |- a $ by bot_elim [l1]
+l3: $ ?Gh |- a $ by or_elim [n1, pa, l2]
+l4: $ c , b |- a $ by weak [l3]

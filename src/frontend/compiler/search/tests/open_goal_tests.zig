@@ -450,6 +450,51 @@ test "a context share the cited facts leave free is a named unknown" {
     }
 }
 
+test "a premise writes the open parts of a context's forced shape as one hole" {
+    // `l2` forces `?ΓA = G , H , K`: `G` is `#1`'s context and `H`, `K`
+    // are open. Written out, each open part would be a hole of its own,
+    // and the premise could not be checked; one hole says as much.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const rules_src = "delimiter $ ( ) , $;\n" ++ sequent_rules ++
+        \\term bot: wff;
+        \\axiom or_elim (G H K: ctx) (p q r: wff):
+        \\  $ G |- p \/ q $ > $ H , p |- r $ > $ K , q |- r $ > $ G , H , K |- r $;
+        \\axiom bot_elim (G: ctx) (p: wff): $ G |- bot $ > $ G |- p $;
+        \\axiom weak (G H: ctx) (p: wff): $ G |- p $ > $ G , H |- p $;
+        \\
+    ;
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ ?ΓA , q |- p $ by ?
+        \\l2: $ ?ΓA |- p $ by or_elim [#1, #2, l1]
+        \\l3: $ r |- p $ by weak [l2]
+    ;
+    for ([_][2][]const u8{
+        // `G` is `_`: the shape says no more than the name.
+        .{ "theorem t (p q r: wff): $ _ |- p \\/ q $ > $ p |- p $ > $ r |- p $;", "?ΓA , q |- bot" },
+        .{ "theorem t (p q r: wff): $ r |- p \\/ q $ > $ p |- p $ > $ r |- p $;", "r , _ctx , q |- bot" },
+    }) |case| {
+        const mm0 = try std.mem.replaceOwned(
+            u8,
+            arena.allocator(),
+            rules_src,
+            "sort ctx;",
+            "--| @hole _ctx\n--| @unknown ?Γ\nsort ctx;",
+        );
+        const full = try std.mem.concat(arena.allocator(), u8, &.{ mm0, case[0], "\n" });
+        const suggestions = try actionsAt(&arena, full, proof_src, "by ?");
+        const action = for (suggestions.items) |item| {
+            if (std.mem.startsWith(u8, item.title, "Apply bot_elim")) break item;
+        } else return error.MissingBotElim;
+        const premise = try std.fmt.allocPrint(arena.allocator(), "l1_1: $ {s} $ by ?\n", .{case[1]});
+        errdefer std.debug.print("  replacement: {s}\n", .{action.replacement});
+        try std.testing.expect(std.mem.startsWith(u8, action.replacement, premise));
+        try expectAnalyzes(full, try applied(arena.allocator(), proof_src, action));
+    }
+}
+
 test "a context with an unknown in a member offers a rule in either member order" {
     // `ax`'s `p` is `q` from the right of `|-`, so `G` holds `p \/ ?a`
     // whichever side of `,` it is written on: no rule variable takes a

@@ -233,7 +233,14 @@ conjunction elimination `l2: $ P u $ by and_l [l1]`, the line
 `all_elim`'s `@recover` can read `u` off the visible conjunct. A part of
 a shape under a `@rewrite` head that still has open parts shows nothing,
 and is written as one hole: `[a / x] ?r` may rewrite to anything once `?r`
-is known. The line still binds the name itself, to
+is known. In an `@acui` combination with a unit or an idempotent
+law, the open parts that stand for no name are written as one hole, and
+the unit is dropped: several holes there could share the members out any
+way, and say no more than one. So `or_elim [n1, …]` with `n1: q ⊢ …`
+forces `G , H , K` on its conclusion's context, with `H` and `K` open, and
+`?Γ` is written as `q , _ctx`; when `n1`'s context is `_`, nothing is left
+but a hole, and `?Γ` stays as written. Without commutativity only
+neighbouring holes are merged. The line still binds the name itself, to
 all of what it checked as. An unsolved name is a hole whose first fill
 binds it: every later
 occurrence takes that value, and a later line that fills it differently is
