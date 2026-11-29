@@ -26,6 +26,11 @@ This file records notable user-facing changes to Aufbau. The project follows
 - The code action on `?` offers a rule whose context mentions the bound
   variable when the rule's `@freshen` renames it away, as the line check
   does. `all_intro` is offered on `¬ ∃ y (¬ P y) ⊢ ∀ y P y`.
+- A line whose context holds a hole or unknown inside a member no longer
+  depends on the order of the members. `ax` on `⊥ , ¬ ?a ⊢ ⊥` used to fail
+  with "the visible parts of the statement do not match" and was not
+  offered by `?`, while `¬ ?a , ⊥ ⊢ ⊥` was. Both now report the context as
+  undetermined, and `?` offers `ax` for both.
 
 ## [0.0.20] - 2026-11-27
 

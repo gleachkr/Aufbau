@@ -2,6 +2,7 @@ const std = @import("std");
 const ExprId = @import("../../expr.zig").ExprId;
 const TheoremContext = @import("../../expr.zig").TheoremContext;
 const GlobalEnv = @import("../../env.zig").GlobalEnv;
+const RewriteRegistry = @import("../../rewrite_registry.zig").RewriteRegistry;
 const RuleDecl = @import("../../env.zig").RuleDecl;
 const TemplateExpr = @import("../../rules.zig").TemplateExpr;
 const DefOps = @import("../../def_ops.zig");
@@ -133,6 +134,7 @@ fn inferBindingsNoView(
         self,
         allocator,
         env,
+        registry,
         theorem,
         assertion,
         rule,
@@ -734,6 +736,7 @@ pub fn inferBindings(
         self,
         allocator,
         env,
+        registry,
         theorem,
         assertion,
         rule,
@@ -774,6 +777,7 @@ fn strictInferBindingsDetailed(
     self: *CompilerContext,
     allocator: std.mem.Allocator,
     env: *const GlobalEnv,
+    registry: *const RewriteRegistry,
     theorem: *TheoremContext,
     assertion: AssertionStmt,
     rule: *const RuleDecl,
@@ -791,6 +795,7 @@ fn strictInferBindingsDetailed(
     var inference = try InferenceContext.init(
         allocator,
         env,
+        registry,
         theorem,
         partial_bindings,
         ref_exprs,
@@ -961,6 +966,7 @@ pub fn inferOptionalBindingsAllowUnresolved(
         self,
         allocator,
         context.env,
+        context.registry,
         context.theorem,
         context.assertion,
         context.rule,
@@ -992,6 +998,7 @@ pub fn strictInferBindings(
     self: *CompilerContext,
     allocator: std.mem.Allocator,
     env: *const GlobalEnv,
+    registry: *const RewriteRegistry,
     theorem: *TheoremContext,
     assertion: AssertionStmt,
     rule: *const RuleDecl,
@@ -1004,6 +1011,7 @@ pub fn strictInferBindings(
         self,
         allocator,
         env,
+        registry,
         theorem,
         assertion,
         rule,

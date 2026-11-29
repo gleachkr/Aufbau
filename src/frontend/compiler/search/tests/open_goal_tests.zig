@@ -428,6 +428,33 @@ test "a context share the cited facts leave free is a named unknown" {
     }
 }
 
+test "a context with an unknown in a member offers a rule in either member order" {
+    // `ax`'s `p` is `q` from the right of `|-`, so `G` holds `p \/ ?a`
+    // whichever side of `,` it is written on: no rule variable takes a
+    // member of the context by its position.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mm0 = try std.mem.replaceOwned(u8, arena.allocator(), "delimiter $ ( ) , $;\n" ++ sequent_rules ++
+        \\axiom ax (G: ctx) (p: wff): $ G , p |- p $;
+        \\theorem t (p q: wff): $ q |- q $;
+        \\
+    , "strict provable sort wff;", "--| @unknown ?\nstrict provable sort wff;");
+    for ([_][]const u8{
+        \\t
+        \\---
+        \\l1: $ p \/ ?a , q |- q $ by ?
+        ,
+        \\t
+        \\---
+        \\l1: $ q , p \/ ?a |- q $ by ?
+    }) |proof_src| {
+        const suggestions = try actionsAt(&arena, mm0, proof_src, "by ?");
+        for (suggestions.items) |item| {
+            if (std.mem.eql(u8, item.title, "Apply ax")) break;
+        } else return error.MissingAx;
+    }
+}
+
 test "a premise with a fresh variable is written with its name" {
     // `x` is not in the goal: `@fresh` picks it from the `@vars` pool. The
     // line citing `all x p` names it, or the checker would pick another.

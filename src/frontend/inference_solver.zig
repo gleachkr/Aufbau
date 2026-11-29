@@ -599,8 +599,9 @@ pub const Solver = struct {
     }
 
     /// Match against an interned expression whose placeholders are holes: a
-    /// placeholder matches anything, a binder facing a subterm with
-    /// one fixes nothing, and a placeholder-free subterm matches structurally.
+    /// placeholder matches anything, a binder or an ACUI combination facing a
+    /// subterm with one fixes nothing, and a placeholder-free subterm matches
+    /// structurally.
     fn matchHoleyExpr(
         self: *Solver,
         template: TemplateExpr,
@@ -620,6 +621,15 @@ pub const Solver = struct {
         const app = template.app;
         if (node.* != .app or node.app.term_id != app.term_id or
             node.app.args.len != app.args.len) return &.{};
+        // Under an ACUI combiner the stated members line up with the
+        // template's only modulo order, so with a hole among them a position
+        // fixes nothing (`g , a` against `⊥ , ¬ ?h` is not `g := ⊥`): the
+        // line's fill checks the members.
+        if (self.registry.hasStructuralCombiner(app.term_id)) {
+            const out = try self.allocator.alloc(BranchState, 1);
+            out[0] = try BranchStateOps.cloneState(self, state);
+            return out;
+        }
 
         var states = std.ArrayListUnmanaged(BranchState).empty;
         try states.append(self.allocator, try BranchStateOps.cloneState(self, state));
@@ -629,15 +639,7 @@ pub const Solver = struct {
                 const matches = try self.matchHoleyExpr(tmpl_arg, actual_arg, space, current);
                 try next.appendSlice(self.allocator, matches);
             }
-            if (next.items.len == 0) {
-                // Under an ACUI combiner the stated members line up with
-                // the template's only modulo order, so a positional miss
-                // says nothing: the line's fill checks the members.
-                if (!self.registry.hasStructuralCombiner(app.term_id)) return &.{};
-                const out = try self.allocator.alloc(BranchState, 1);
-                out[0] = try BranchStateOps.cloneState(self, state);
-                return out;
-            }
+            if (next.items.len == 0) return &.{};
             states = next;
         }
         return try states.toOwnedSlice(self.allocator);

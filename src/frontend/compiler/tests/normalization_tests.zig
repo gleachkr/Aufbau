@@ -995,12 +995,14 @@ test "strict replay does not open defs during omitted inference" {
         compiler.debug,
         &compiler.diagnostics,
     );
+    const registry = helpers.RewriteRegistry.init(arena.allocator());
     try std.testing.expectError(
         error.TermMismatch,
         CompilerInference.strictInferBindings(
             &compiler_context,
             arena.allocator(),
             &env,
+            &registry,
             &theorem,
             assertion,
             rule,

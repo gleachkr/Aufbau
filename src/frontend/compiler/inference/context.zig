@@ -122,6 +122,8 @@ pub const ReplayMismatch = struct {
 pub const InferenceContext = struct {
     allocator: std.mem.Allocator,
     env: *const GlobalEnv,
+    /// Names the ACUI combiners.
+    registry: *const RewriteRegistry,
     theorem: *const TheoremContext,
     // Heap prefix `0..rule.args.len` stores inferred theorem arguments.
     // These slots start as either an explicit binding or `null` if omitted.
@@ -137,6 +139,7 @@ pub const InferenceContext = struct {
     pub fn init(
         allocator: std.mem.Allocator,
         env: *const GlobalEnv,
+        registry: *const RewriteRegistry,
         theorem: *const TheoremContext,
         partial_bindings: []const ?ExprId,
         hyps: []const ExprId,
@@ -145,6 +148,7 @@ pub const InferenceContext = struct {
         var ctx = InferenceContext{
             .allocator = allocator,
             .env = env,
+            .registry = registry,
             .theorem = theorem,
             .hyps = hyps,
             .next_hyp = hyps.len,
@@ -234,6 +238,18 @@ pub const InferenceContext = struct {
             return error.TermMismatch;
         }
         if (save) try self.uheap.append(self.allocator, expr_id);
+        // The members of an ACUI combination line up with the rule's only
+        // modulo order, so with a meta wildcard among them a position fixes
+        // nothing (`g , a` against `⊥ , ¬ ?h` is not `g := ⊥`): every
+        // argument faces a wildcard, as a wildcard's arguments do.
+        if (self.registry.hasStructuralCombiner(term_id)) {
+            if (self.theorem.findMetaLeaf(expr_id)) |leaf| {
+                for (0..app.args.len) |_| {
+                    try self.ustack.append(self.allocator, leaf);
+                }
+                return;
+            }
+        }
         var i = app.args.len;
         while (i > 0) {
             i -= 1;

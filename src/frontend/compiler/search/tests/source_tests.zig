@@ -1042,7 +1042,6 @@ test "trimming checks again with the kept bindings stated" {
         \\l4: $ ¬ ∃ x (P x → ∀ y P y) , P C , ¬ P u ⊢ P u → ∀ y P y $ by imp_intro [l3]
         \\l8: $ ¬ ∃ x (P x → ∀ y P y) , P C ⊢ ∀ y P y $ by auto?
     ,
-        "all_intro [raa [not_left (g := $ P C , ¬ P u $) " ++
-            "[ex_intro (x := $ x $, p := $ P x → ∀ y P y $) [l4]]]]",
+        "all_intro [raa [not_left [ex_intro (x := $ x $, p := $ P x → ∀ y P y $) [l4]]]]",
     );
 }

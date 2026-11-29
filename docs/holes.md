@@ -362,7 +362,11 @@ For a holey line, every candidate (the named rule plus any
    needed. A rule variable facing a part with a hole takes nothing from
    it, but the value it gets elsewhere must fit that part's visible
    structure: `$ p , p -> q |- _wff -> q $ by ax []` takes `a := p -> q`,
-   not the smaller split `a := p`;
+   not the smaller split `a := p`. An ACUI combination with a hole in a
+   member fixes no rule variable by position, since its members line up
+   with the template's only modulo order: in `$ p , q -> _wff |- p $` by
+   `ax`, `a` is `p` from the right, and `g`, which must hold
+   `q -> _wff`, stays open in either member order;
 3. instantiate the candidate's concrete conclusion;
 4. compare that concrete conclusion against the holey surface
    assertion: every visible position must match (exactly or via

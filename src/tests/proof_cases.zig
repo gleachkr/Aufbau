@@ -519,6 +519,12 @@ const proof_cases = [_]ProofCase{
         .stem = "fail_hole_acui_nested_hole_binder",
         .outcome = .{ .fail = error.HoleConclusionMismatch },
     },
+    // An ACUI context with a hole in one member: no rule variable takes a
+    // member by position, so `g` is undetermined in either member order.
+    .{
+        .stem = "fail_hole_acui_member_order",
+        .outcome = .{ .fail = error.MissingBinderAssignment },
+    },
     .{
         .stem = "fail_hole_missing_binder",
         .outcome = .{ .fail = error.MissingBinderAssignment },

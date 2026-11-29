@@ -1098,6 +1098,15 @@ pub const RuleMatchSession = struct {
                             actual_expr,
                         );
                     }
+                    // The members of an ACUI combination line up with the
+                    // pattern's only modulo order, so with a hole among them
+                    // a position fixes nothing (`g , a` against `⊥ , ¬ ?h`
+                    // is not `g := ⊥`); the holey line's final check
+                    // compares the members.
+                    if (view.holes_match_anything) if (self.shared.registry) |registry| {
+                        if (registry.hasStructuralCombiner(pattern_app.term_id) and
+                            view.mirror.theorem.containsMetaLeaf(actual_expr)) break :blk true;
+                    };
                     for (pattern_app.args, actual_app.args) |pattern_arg, actual_arg| {
                         if (!try self.matchNormalizedPattern(
                             view,

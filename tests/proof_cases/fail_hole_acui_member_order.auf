@@ -1,0 +1,4 @@
+member_order
+------------
+l1: $ p , q -> _wff |- p $ by ax []
+l2: $ p , q -> p |- p $ by ax []

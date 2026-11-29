@@ -1359,6 +1359,28 @@ pub const TheoremContext = struct {
         return self.exprAny(root, {}, isMetaLeafPred);
     }
 
+    /// A meta leaf of `root`, or null when it holds none.
+    pub fn findMetaLeaf(self: *const TheoremContext, root: ExprId) ?ExprId {
+        if (!self.mayHoldMetaLeaves()) return null;
+        var walk: DagWalk = .{};
+        defer walk.deinit(self.allocator);
+        return self.findMetaLeafIn(&walk, root);
+    }
+
+    fn findMetaLeafIn(self: *const TheoremContext, walk: *DagWalk, id: ExprId) ?ExprId {
+        switch (self.interner.node(id).*) {
+            .variable => return null,
+            .placeholder => return if (isMetaLeafPred({}, self, id)) id else null,
+            .app => |app| {
+                if (!walk.enter(self.allocator, id)) return null;
+                for (app.args) |arg| {
+                    if (self.findMetaLeafIn(walk, arg)) |leaf| return leaf;
+                }
+                return null;
+            },
+        }
+    }
+
     fn isMetaLeafPred(_: void, self: *const TheoremContext, expr: ExprId) bool {
         return switch (self.interner.node(expr).*) {
             .placeholder => |id| self.placeholderClass(id) == .meta,
