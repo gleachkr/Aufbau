@@ -339,6 +339,61 @@ pub fn matchTemplateToSurface(
     }
 }
 
+/// Bind each of `rule`'s variables that `bindings` leaves open and that
+/// faces a part of the conclusion with a hole in it, not a bare hole, to
+/// that part of `interned`, the line with its holes as line holes. The rule
+/// must give the line that part, holes and names and all, so the binding is
+/// forced. A bare hole stays for the rule to fill. An ACUI combination is
+/// not entered: its members line up with the template's only modulo order,
+/// so a position there fixes nothing.
+pub fn bindHoleyParts(
+    theorem: *TheoremContext,
+    env: *const GlobalEnv,
+    registry: *RewriteRegistry,
+    rule: *const RuleDecl,
+    holey: *const Expr,
+    interned: ExprId,
+    bindings: []?ExprId,
+) !void {
+    try bindHoleyPartsIn(theorem, env, registry, rule, rule.concl, holey, interned, bindings);
+}
+
+fn bindHoleyPartsIn(
+    theorem: *TheoremContext,
+    env: *const GlobalEnv,
+    registry: *RewriteRegistry,
+    rule: *const RuleDecl,
+    template: TemplateExpr,
+    holey: *const Expr,
+    interned: ExprId,
+    bindings: []?ExprId,
+) !void {
+    const holey_term = switch (holey.*) {
+        .term => |term| term,
+        .hole, .variable => return,
+    };
+    switch (template) {
+        .binder => |idx| {
+            if (idx >= bindings.len or bindings[idx] != null or rule.args[idx].bound) return;
+            if (!SurfaceExpr.containsHole(holey)) return;
+            bindings[idx] = interned;
+        },
+        .app => |tmpl_app| {
+            if (tmpl_app.term_id != holey_term.id or
+                tmpl_app.args.len != holey_term.args.len) return;
+            if (try registry.resolveStructuralCombiner(env, holey_term.id) != null) return;
+            const app = switch (theorem.interner.node(interned).*) {
+                .app => |app| app,
+                else => return,
+            };
+            if (app.term_id != holey_term.id or app.args.len != holey_term.args.len) return;
+            for (tmpl_app.args, holey_term.args, app.args) |tmpl_arg, holey_arg, interned_arg| {
+                try bindHoleyPartsIn(theorem, env, registry, rule, tmpl_arg, holey_arg, interned_arg, bindings);
+            }
+        },
+    }
+}
+
 /// `matchTemplateToSurface`, all or nothing: on a mismatch `bindings` goes
 /// back to what it was, using `snap` as scratch.
 pub fn foldTemplateToSurface(

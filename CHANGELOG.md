@@ -36,6 +36,10 @@ This file records notable user-facing changes to Aufbau. The project follows
 - A line that does not check no longer hides the code actions on the `?`
   lines below it. The `?` used to offer nothing, not even `sorry!`; the
   failed line now stands as written, as it does for the rest of the check.
+- The code action on `?` offers a rule that must fill the goal's context
+  when an unknown sits inside a part of the goal. `?Γg ⊢ ¬ ?a` was offered
+  neither `ax` nor `imp_elim`, while `?Γh ⊢ ?a` was offered both; now
+  `imp_elim` writes `?Γg2 ⊢ ?a1 → ¬ ?a` and `?Γh4 ⊢ ?a1`.
 - A context the proof fixes only in part is written into its lines with one
   hole for its open parts. After `or_elim [n1, …]` with `n1: ¬∃y¬Py ⊢ …`,
   a line `?Γ , ¬ P y ⊢ ⊥` was checked, and offered by the code actions, as

@@ -495,6 +495,42 @@ test "a premise writes the open parts of a context's forced shape as one hole" {
     }
 }
 
+test "a rule that fills the goal's context offers itself when an unknown sits inside a part" {
+    // `ax` and `mp` must fill `?ΓA`, and their `p`/`q` face `p \/ ?a`: the
+    // variable is that part, `?a` and all, as on `?ΓA |- ?a`.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const rules_src = "delimiter $ ( ) , $;\n" ++ sequent_rules ++
+        \\axiom ax (G: ctx) (p: wff): $ G , p |- p $;
+        \\axiom mp (G H: ctx) (p q: wff): $ G |- p <-> q $ > $ H |- p $ > $ G , H |- q $;
+        \\theorem t (p q: wff): $ q |- p \/ q $;
+        \\
+    ;
+    const with_ctx = try std.mem.replaceOwned(u8, arena.allocator(), rules_src, "sort ctx;", "--| @hole _ctx\n--| @unknown ?Γ\nsort ctx;");
+    const mm0 = try std.mem.replaceOwned(u8, arena.allocator(), with_ctx, "strict provable sort wff;", "--| @unknown ?\nstrict provable sort wff;");
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ ?ΓA |- p \/ ?a $ by ?
+        \\l2: $ q |- p \/ q $ by ?
+    ;
+    const suggestions = try actionsAt(&arena, mm0, proof_src, "by ?");
+    errdefer for (suggestions.items) |item| std.debug.print("  offered: {s}\n", .{item.title});
+    for (suggestions.items) |item| {
+        if (std.mem.eql(u8, item.title, "Apply ax")) break;
+    } else return error.MissingAx;
+    const action = for (suggestions.items) |item| {
+        if (std.mem.startsWith(u8, item.title, "Apply mp")) break item;
+    } else return error.MissingMp;
+    try std.testing.expectEqualStrings(
+        \\l1_1: $ ?ΓG |- ?p <-> p \/ ?a $ by ?
+        \\l1_2: $ ?ΓH |- ?p $ by ?
+        \\l1: $ ?ΓA |- p \/ ?a $ by mp [l1_1, l1_2]
+        \\
+    , action.replacement);
+    try expectAnalyzes(mm0, try applied(arena.allocator(), proof_src, action));
+}
+
 test "a context with an unknown in a member offers a rule in either member order" {
     // `ax`'s `p` is `q` from the right of `|-`, so `G` holds `p \/ ?a`
     // whichever side of `,` it is written on: no rule variable takes a

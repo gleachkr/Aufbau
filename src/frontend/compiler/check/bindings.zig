@@ -295,6 +295,12 @@ fn inferHoleyOptionalBindingsForProbe(
     } else {
         try matchRawTemplateToHoleyConclusion(theorem, rule, optional, holey.surface);
     }
+    // As when the goal is probed as the statement it is, a variable facing
+    // a part with a hole in it, which the match above leaves open, is that
+    // part; only bare holes are left for the rule to fill.
+    if (holey.interned) |interned| {
+        try Holes.bindHoleyParts(theorem, context.env, context.registry, rule, holey.surface, interned, optional);
+    }
 
     return optional;
 }

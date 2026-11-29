@@ -678,7 +678,11 @@ that stands where the goal has a part with a hole takes that part, names
 included, so `l1: $ ?c /\ q $ by ?` becomes `andi [l1_1, l1_2]` with
 `l1_1: $ ?c $ by ?`. A rule whose conclusion must fill the goal's holes
 instead is offered as it would check on that line: `l1: $ p ∧ q ⊢ ?p ∧ q $`
-gets `ax` (`G , p ⊢ p`), and the walk then reads `?p` as `p`. Any other
+gets `ax` (`G , p ⊢ p`), and the walk then reads `?p` as `p`. Such a rule
+still takes a part with a hole for the variable standing there, and leaves
+only the bare holes to fill: on `?Γ ⊢ ¬ ?a`, `ax`'s `a` is `¬ ?a` and `?Γ`
+is filled with `G , ¬ ?a`. Inside a context the walk takes nothing by
+position, since members line up only modulo order. Any other
 variable the goal leaves open, in a sort
 with an `@unknown` prefix, becomes a new name: the prefix and the rule's
 name for the variable (`?a`), numbered (`?a1`, …) when a statement or
