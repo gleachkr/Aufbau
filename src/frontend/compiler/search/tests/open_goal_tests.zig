@@ -65,6 +65,28 @@ fn expectAnalyzes(mm0: []const u8, proof_src: []const u8) !void {
     try std.testing.expectEqual(@as(usize, 0), compiler.primaryDiagnostics().len);
 }
 
+test "a line the checker rejects does not take the actions from an open goal below it" {
+    // `l1` fails (`p` is no implication), but stands as written, as in the
+    // editor's analysis, so the `?` below it can cite it. A search there
+    // is still not run (`source_tests`).
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ q $ by mp [#1, #1]
+        \\l2: $ p /\ q $ by ?
+        \\
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const suggestions = try actionsAt(&arena, left, proof_src, "by ?");
+    try std.testing.expect(suggestions.blocked_by == null);
+    try expectTitles(suggestions.items, &.{
+        "Apply andi [#1, l1]",
+        "Apply mp [l2_1, l2_2]",
+        "Admit with sorry!",
+    });
+}
+
 test "an open goal line offers the rules its goal matches, those the facts close first" {
     const proof_src =
         \\t

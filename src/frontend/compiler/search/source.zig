@@ -126,10 +126,23 @@ pub fn suggestionsAtSourceOffset(
     var theorem = TheoremContext.init(work);
     defer theorem.deinit();
     try theorem.seedAssertion(fixture.assertion);
+
+    const target_line = target.block.lines[target.line_index];
+    const target_application = applicationAtPath(
+        target_line.application,
+        target.path,
+    ) orelse return .{ .allocator = allocator, .items = &.{} };
+    const is_open_goal = !options.apply_at_offset and
+        ProofScript.isOpenGoalRuleName(target_application.rule_name);
+
     // Replay the lines before the target through the checker's own walk, so
     // the search plans against the context the checker builds. An
-    // incomplete line ends the context, as in the analysis; a line the
-    // checker rejects blocks the search.
+    // incomplete line ends the context, as in the analysis. A line the
+    // checker rejects blocks a search, whose proof must not rest on it; an
+    // open goal's actions only outline more of the proof, so for them the
+    // line stands as written and the walk goes on, as in the analysis.
+    const no_rules = std.StringHashMap(void).init(work);
+    if (is_open_goal) compiler.keep_checking = .{ .invalid_rules = &no_rules };
     var walk = try Check.LineWalk.init(
         &compiler,
         work,
@@ -151,6 +164,8 @@ pub fn suggestionsAtSourceOffset(
         };
         if (next == .stop) break;
     }
+    // Only the replay goes past failures; the probes check as a search does.
+    compiler.keep_checking = null;
     const theorem_vars = &walk.theorem_vars;
 
     const context = fixture_mod.searchContext(
@@ -170,17 +185,12 @@ pub fn suggestionsAtSourceOffset(
     // return. Walking the cached shape trees to free them node by node first
     // cost about 1.5% of a search (#446).
 
-    const target_line = target.block.lines[target.line_index];
     const line_goal = try boundGoal(&walk, try parseGoal(
         &fixture,
         &theorem,
         theorem_vars,
         target_line.assertion.text,
     ));
-    const target_application = applicationAtPath(
-        target_line.application,
-        target.path,
-    ) orelse return .{ .allocator = allocator, .items = &.{} };
 
     // The catchment span for this target: any cursor offset within it resolves
     // to the same placeholder (mirrors `findSearchLine`'s match — the whole line
@@ -189,8 +199,6 @@ pub fn suggestionsAtSourceOffset(
         target_line.span
     else
         target_application.span;
-    const is_open_goal = !options.apply_at_offset and
-        ProofScript.isOpenGoalRuleName(target_application.rule_name);
     const target_kind: SourceSuggestions.TargetKind =
         if (is_open_goal) .open_goal else .search;
 

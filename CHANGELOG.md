@@ -33,6 +33,9 @@ This file records notable user-facing changes to Aufbau. The project follows
   undetermined, and `?` offers `ax` for both.
 - A theorem's errors are reported in source order. A failed line used to be
   reported after the open goals on the lines below it.
+- A line that does not check no longer hides the code actions on the `?`
+  lines below it. The `?` used to offer nothing, not even `sorry!`; the
+  failed line now stands as written, as it does for the rest of the check.
 
 ## [0.0.20] - 2026-11-27
 
