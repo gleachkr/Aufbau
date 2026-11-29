@@ -17,7 +17,7 @@
 //! when its sort has an `@unknown` prefix, so the premises that mention it
 //! share it by name; a named unknown in the goal keeps its name. A share of
 //! an idempotent context split counts as open unless the split is forced
-//! (`openShares`). Any other
+//! (`openShares`), so a premise holding it cites no fact. Any other
 //! part still unknown is written with its sort's `@hole` token; a rule that
 //! would need a hole in a sort without one, or where a term takes a bound
 //! variable, is not offered. A
@@ -161,8 +161,9 @@ fn plan(
     // bindings.
     const written = site.marker.refs;
     const theorem = &candidate.theorem;
+    const shares = try openShares(allocator, site, rule, candidate);
     const bindings = if (names) |used|
-        try nameOpenBinders(allocator, site, rule, candidate, used)
+        try nameOpenBinders(allocator, site, rule, candidate, shares, used)
     else
         candidate.bindings;
     // A premise the probe settled names what was renamed the same way as
@@ -193,9 +194,14 @@ fn plan(
                 continue;
             }
         }
-        // An open premise: closed by a fact if one states it.
+        // An open premise: closed by a fact if one states it. What the
+        // probe bound an open share to is a guess, so a premise holding
+        // one is not known.
         const concrete = unresolved.expected;
-        const known = if (concrete) |expr| !theorem.containsPlaceholder(expr) else false;
+        const known = if (concrete) |expr|
+            !theorem.containsPlaceholder(expr) and !mentionsAny(premise, shares)
+        else
+            false;
         if (known) if (factStating(pool, concrete.?)) |text| {
             try refs.appendSlice(allocator, text);
             stated_deps |= try theorem.exprDeps(concrete.?, .{});
@@ -291,13 +297,14 @@ fn nameOpenBinders(
     site: Site,
     rule: *const RuleDecl,
     candidate: *ApplyCandidate,
+    /// `openShares` of the candidate.
+    shares: []const bool,
     used: NameSet,
 ) ![]const ?ExprId {
     const parser = &site.context.parser.core;
     const bindings = try allocator.dupe(?ExprId, candidate.bindings);
     if (parser.sort_unknown_prefixes.count() == 0) return bindings;
     var minted = std.ArrayListUnmanaged([]const u8).empty;
-    const shares = try openShares(allocator, site, rule, candidate);
     for (rule.args, rule.arg_names, 0..) |arg, arg_name, idx| {
         if (idx >= bindings.len or arg.bound) continue;
         if (bindings[idx]) |bound| {
@@ -404,6 +411,14 @@ fn mentionCount(template: TemplateExpr, idx: usize) usize {
             break :blk count;
         },
     };
+}
+
+/// Whether `template` mentions a binder `binders` marks.
+fn mentionsAny(template: TemplateExpr, binders: []const bool) bool {
+    for (binders, 0..) |marked, idx| {
+        if (marked and Rules.templateMentionsBinder(template, idx)) return true;
+    }
+    return false;
 }
 
 /// Whether `ref` is a `?`: a premise still to prove.

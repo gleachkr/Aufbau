@@ -450,6 +450,36 @@ test "a context share the cited facts leave free is a named unknown" {
     }
 }
 
+test "a premise with a context share the goal leaves open cites no fact" {
+    // `_ , H , K` is `?ΓA`, which nothing fixes. The probe binds `H` to some
+    // value, `_` here, which makes the case premise read `_ , p |- r`, what
+    // `#2` states. But `H` may take members of `?ΓA` too: which fact the
+    // premise cites is a choice.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mm0 = try std.mem.replaceOwned(u8, arena.allocator(), "delimiter $ ( ) , $;\n" ++ sequent_rules ++
+        \\axiom or_elim (G H K: ctx) (p q r: wff):
+        \\  $ G |- p \/ q $ > $ H , p |- r $ > $ K , q |- r $ > $ G , H , K |- r $;
+        \\axiom weaken (G H: ctx) (p: wff): $ G |- p $ > $ G , H |- p $;
+        \\theorem t (p q r: wff): $ _ |- p \/ q $ > $ _ , p |- r $ > $ _ , p \/ q |- r $;
+        \\
+    , "sort ctx;", "--| @unknown ?Γ\nsort ctx;");
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ ?ΓA |- r $ by ? [#1]
+        \\l2: $ _ , p \/ q |- r $ by weaken [l1]
+    ;
+    const suggestions = try actionsAt(&arena, mm0, proof_src, "by ?");
+    try expectTitles(suggestions.items, &.{"Apply or_elim [#1, l1_1, l1_2]"});
+    try std.testing.expectEqualStrings(
+        \\l1_1: $ ?ΓH , p |- r $ by ?
+        \\l1_2: $ ?ΓA , q |- r $ by ?
+        \\l1: $ ?ΓA |- r $ by or_elim [#1, l1_1, l1_2]
+        \\
+    , suggestions.items[0].replacement);
+}
+
 test "a premise writes the open parts of a context's forced shape as one hole" {
     // `l2` forces `?ΓA = G , H , K`: `G` is `#1`'s context and `H`, `K`
     // are open. Written out, each open part would be a hole of its own,
