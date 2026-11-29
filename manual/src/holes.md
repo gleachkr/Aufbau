@@ -109,7 +109,8 @@ context example above.
 
 `auto?` can be applied to a goal that contains holes. It searches for a proof
 of any instance of the goal, and the discovered proof determines what fills
-each hole. This can be used to perform, for example, simple type inference.
+each hole. A proof whose fill would make another line fail is not offered.
+This can be used to perform, for example, simple type inference.
 
 The following cell extends the natural deduction base with a simply typed
 lambda calculus. A typing statement `t : A` is a formula, so a typing context

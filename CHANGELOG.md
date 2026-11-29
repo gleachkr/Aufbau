@@ -46,6 +46,14 @@ This file records notable user-facing changes to Aufbau. The project follows
   `¬ ∃ y (¬ P y) , _ctx , _ctx , ¬ P y ⊢ ⊥`, which fails because two holes
   could share the members out any way; it is now `¬ ∃ y (¬ P y) , _ctx ,
   ¬ P y ⊢ ⊥`. When `n1`'s context is `_`, the name stays as written.
+- `auto?` and `exact?` on a line with holes no longer offer a proof that
+  breaks another line. The search filled the holes as its own line needed:
+  `auto?` on `?Γ ⊢ b` offered `ax` with `?Γ := b`, even when a later line
+  citing it needed `?Γ` to be `a`. A proof is now checked in the whole proof
+  first.
+- Long chains of lines with holes compile in linear time again. Since
+  0.0.20, 4000 lines that each double the last through a definition took
+  7 s; they take 0.06 s.
 
 ## [0.0.20] - 2026-11-27
 

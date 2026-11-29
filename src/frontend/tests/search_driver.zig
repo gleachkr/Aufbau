@@ -399,3 +399,56 @@ test "search driver does not search a marker in an open goal's refs" {
     try std.testing.expectEqual(@as(usize, 0), result.markers[0].suggestions.len);
     try std.testing.expectEqualStrings(proof_src, result.text);
 }
+
+test "search driver offers no proof that breaks a line citing the marker's unknown" {
+    // `ax` proves l1 by giving ?G1 the value `hyp b`, but l2 then needs
+    // `hyp b , h` to be `hyp a`. The search sees only l1; the whole proof
+    // with `ax` in place does not check, so `ax` is not offered.
+    const mm0_src =
+        \\delimiter $ ( ) $;
+        \\provable sort wff;
+        \\--| @hole _ctx
+        \\--| @unknown ?G
+        \\sort ctx;
+        \\term iff (a b: wff): wff;
+        \\infixr iff: $<->$ prec 20;
+        \\term ctx_eq (g h: ctx): wff;
+        \\term emp: ctx;
+        \\--| @acui ctx_assoc ctx_comm emp _
+        \\term join (g h: ctx): ctx;
+        \\term hyp (a: wff): ctx;
+        \\term nd (g: ctx) (a: wff): wff;
+        \\--| @relation wff iff iff_refl iff_trans iff_sym iff_mp
+        \\axiom iff_refl (a: wff): $ a <-> a $;
+        \\axiom iff_trans (a b c: wff): $ a <-> b $ > $ b <-> c $ > $ a <-> c $;
+        \\axiom iff_sym (a b: wff): $ a <-> b $ > $ b <-> a $;
+        \\axiom iff_mp (a b: wff): $ a <-> b $ > $ a $ > $ b $;
+        \\--| @relation ctx ctx_eq ctx_refl ctx_trans ctx_sym _
+        \\axiom ctx_refl (g: ctx): $ ctx_eq g g $;
+        \\axiom ctx_trans (g h i: ctx): $ ctx_eq g h $ > $ ctx_eq h i $ > $ ctx_eq g i $;
+        \\axiom ctx_sym (g h: ctx): $ ctx_eq g h $ > $ ctx_eq h g $;
+        \\axiom ctx_assoc (g h i: ctx): $ ctx_eq (join (join g h) i) (join g (join h i)) $;
+        \\axiom ctx_comm (g h: ctx): $ ctx_eq (join g h) (join h g) $;
+        \\axiom ctx_unit (g: ctx): $ ctx_eq (join emp g) g $;
+        \\--| @congr
+        \\axiom join_congr (g1 g2 h1 h2: ctx):
+        \\  $ ctx_eq g1 g2 $ > $ ctx_eq h1 h2 $ > $ ctx_eq (join g1 h1) (join g2 h2) $;
+        \\--| @congr
+        \\axiom hyp_congr (a b: wff): $ a <-> b $ > $ ctx_eq (hyp a) (hyp b) $;
+        \\--| @congr
+        \\axiom nd_congr (g h: ctx) (a b: wff): $ ctx_eq g h $ > $ a <-> b $ > $ nd g a <-> nd h b $;
+        \\axiom ax (a: wff): $ nd (hyp a) a $;
+        \\axiom reit (g h: ctx) (a: wff): $ nd g a $ > $ nd (join g h) a $;
+        \\theorem t (a b: wff): $ nd (hyp a) b $;
+    ;
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ nd ?G1 b $ by auto?
+        \\l2: $ nd (hyp a) b $ by reit [l1]
+    ;
+    var result = try SearchDriver.run(std.testing.allocator, mm0_src, proof_src, .{});
+    defer result.deinit();
+    try std.testing.expectEqual(@as(usize, 1), result.markers.len);
+    try std.testing.expectEqual(.missed, result.markers[0].outcome);
+}

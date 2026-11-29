@@ -44,6 +44,7 @@ const searchStatus = report_mod.searchStatus;
 pub const buildStatusDetail = report_mod.buildStatusDetail;
 const retrySuggestion = report_mod.retrySuggestion;
 const trim_mod = @import("./source/trim.zig");
+const keptInProof = @import("./source/proof_fit.zig").keptInProof;
 const withNeededBindings = trim_mod.withNeededBindings;
 const trimBindings = trim_mod.trimBindings;
 const withBindingsDropped = trim_mod.withBindingsDropped;
@@ -464,6 +465,19 @@ pub fn suggestionsAtSourceOffset(
                 target_application.rule_name,
                 exact_options,
             );
+        // The search filled the goal's holes as this line needs; a line
+        // that shares one, by name or by citing this line, may need it
+        // otherwise.
+        if (line_goal == .holey and target.block.lines.len > 1) {
+            suggestions.items = try keptInProof(
+                work,
+                mm0_src,
+                proof_src,
+                target.block,
+                options.known_bodies,
+                suggestions.items,
+            );
+        }
         suggestions.target_span = match_span;
         options.counters.?.work_budget_exhausted = budgets.searchExhausted();
         suggestions.status = searchStatus(

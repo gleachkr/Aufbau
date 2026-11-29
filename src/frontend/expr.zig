@@ -225,6 +225,10 @@ pub const ExprInterner = struct {
     nodes: std.ArrayListUnmanaged(ExprNode) = .empty,
     /// `hashExprNode` of each overlay node, aligned with `nodes`.
     hashes: std.ArrayListUnmanaged(u64) = .empty,
+    /// Whether each overlay node holds no placeholder, aligned with `nodes`:
+    /// set as the node is made from its arguments', so a walk asking it of a
+    /// shared term reads one bit instead of the whole term.
+    placeholder_free: std.ArrayListUnmanaged(bool) = .empty,
     index: ExprIdIndex = .empty,
 
     pub fn init(allocator: std.mem.Allocator) ExprInterner {
@@ -241,6 +245,7 @@ pub const ExprInterner = struct {
         }
         self.nodes.deinit(self.allocator);
         self.hashes.deinit(self.allocator);
+        self.placeholder_free.deinit(self.allocator);
         self.index.deinit(self.allocator);
     }
 
@@ -268,6 +273,7 @@ pub const ExprInterner = struct {
         errdefer fresh.deinit();
         try fresh.nodes.ensureTotalCapacity(self.allocator, total);
         try fresh.hashes.ensureTotalCapacity(self.allocator, total);
+        try fresh.placeholder_free.ensureTotalCapacity(self.allocator, total);
         try fresh.index.ensureTotalCapacityContext(
             self.allocator,
             @intCast(total),
@@ -289,6 +295,7 @@ pub const ExprInterner = struct {
             };
             fresh.nodes.appendAssumeCapacity(cloned);
             fresh.hashes.appendAssumeCapacity(hashExprNode(cloned));
+            fresh.placeholder_free.appendAssumeCapacity(self.placeholderFree(id));
             fresh.index.putAssumeCapacityNoClobberContext(
                 id,
                 {},
@@ -306,6 +313,12 @@ pub const ExprInterner = struct {
     pub fn node(self: *const ExprInterner, id: ExprId) *const ExprNode {
         if (id < self.base_count) return self.base.?.node(id);
         return &self.nodes.items[@intCast(id - self.base_count)];
+    }
+
+    /// Whether no placeholder occurs in `id`.
+    pub fn placeholderFree(self: *const ExprInterner, id: ExprId) bool {
+        if (id < self.base_count) return self.base.?.placeholderFree(id);
+        return self.placeholder_free.items[@intCast(id - self.base_count)];
     }
 
     /// Canonical id for `key` (whose `hashExprNode` is `hash`) if already
@@ -389,6 +402,15 @@ pub const ExprInterner = struct {
         errdefer _ = self.nodes.pop();
         try self.hashes.append(self.allocator, hash);
         errdefer _ = self.hashes.pop();
+        const free = switch (key) {
+            .variable => true,
+            .placeholder => false,
+            .app => |app| for (app.args) |arg| {
+                if (!self.placeholderFree(arg)) break false;
+            } else true,
+        };
+        try self.placeholder_free.append(self.allocator, free);
+        errdefer _ = self.placeholder_free.pop();
         try self.index.putNoClobberContext(
             self.allocator,
             id,
@@ -1313,11 +1335,7 @@ pub const TheoremContext = struct {
 
     /// True when a placeholder leaf occurs anywhere in `root`.
     pub fn containsPlaceholder(self: *const TheoremContext, root: ExprId) bool {
-        return self.exprAny(root, {}, isPlaceholderPred);
-    }
-
-    fn isPlaceholderPred(_: void, self: *const TheoremContext, expr: ExprId) bool {
-        return self.isPlaceholder(expr);
+        return !self.interner.placeholderFree(root);
     }
 
     /// The union of the dependency bits of the leaves of `root`, the bits a
@@ -1355,13 +1373,13 @@ pub const TheoremContext = struct {
     /// True when a meta-class placeholder leaf (a search meta or a line hole)
     /// occurs anywhere in `root`.
     pub fn containsMetaLeaf(self: *const TheoremContext, root: ExprId) bool {
-        if (!self.mayHoldMetaLeaves()) return false;
+        if (!self.mayHoldMetaLeaves() or self.interner.placeholderFree(root)) return false;
         return self.exprAny(root, {}, isMetaLeafPred);
     }
 
     /// A meta leaf of `root`, or null when it holds none.
     pub fn findMetaLeaf(self: *const TheoremContext, root: ExprId) ?ExprId {
-        if (!self.mayHoldMetaLeaves()) return null;
+        if (!self.mayHoldMetaLeaves() or self.interner.placeholderFree(root)) return null;
         var walk: DagWalk = .{};
         defer walk.deinit(self.allocator);
         return self.findMetaLeafIn(&walk, root);
@@ -1396,6 +1414,7 @@ pub const TheoremContext = struct {
             .variable => return null,
             .placeholder => |id| return id,
             .app => |app| {
+                if (self.interner.placeholderFree(expr)) return null;
                 if (self.placeholder_scan_cache.get(expr)) |verdict| {
                     return verdict;
                 }
@@ -1419,7 +1438,7 @@ pub const TheoremContext = struct {
     /// True when a line hole (`addLineHolePlaceholder`) occurs anywhere in
     /// `root`.
     pub fn containsLineHole(self: *const TheoremContext, root: ExprId) bool {
-        if (!self.hasLineHoles()) return false;
+        if (!self.hasLineHoles() or self.interner.placeholderFree(root)) return false;
         return self.exprAny(root, {}, isLineHolePred);
     }
 

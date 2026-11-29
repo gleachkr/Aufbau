@@ -76,24 +76,26 @@ pub fn solve(inputs: Inputs, out: *Unknowns.Unknowns) !void {
             reportClash(inputs, out),
         else => return,
     };
-    // The open parts that stand for a name, which a shape writes as it.
-    var named: OpenSet = .empty;
-    defer named.deinit(inputs.allocator);
+    var read_out: ReadOut = .{};
+    defer read_out.deinit(inputs.allocator);
     for (solver.names.values()) |variable| {
         const value = solver.resolve(variable);
-        if (solver.isVariable(value)) try named.put(inputs.allocator, value, {});
+        if (solver.isVariable(value)) try read_out.named.put(inputs.allocator, value, {});
     }
+    // No binding changes from here on, so what `resolveFullyIn` leaves of
+    // a node holds for every value it is part of.
+    solver.resolved.clearRetainingCapacity();
     var places = solver.places.iterator();
     while (places.next()) |entry| {
-        const value = try solver.resolveFully(entry.value_ptr.*);
+        const value = try solver.resolveFullyIn(entry.value_ptr.*);
         if (solver.isVariable(value)) continue;
-        const shown = try solver.shapeShown(value, &named);
+        const shown = try solver.shapeShown(value, &read_out);
         if (!solver.isVariable(shown)) try out.placed.put(inputs.allocator, entry.key_ptr.*, shown);
     }
     var it = solver.names.iterator();
     while (it.next()) |entry| {
         const name = entry.key_ptr.*;
-        const value = try solver.resolveFully(entry.value_ptr.*);
+        const value = try solver.resolveFullyIn(entry.value_ptr.*);
         if (solver.isVariable(value)) {
             // Open: it stands for the first name it is the value of, inside
             // other names' shapes; a later name equated to it has that
@@ -109,21 +111,51 @@ pub fn solve(inputs: Inputs, out: *Unknowns.Unknowns) !void {
                 },
                 else => {},
             }
-        } else if (solver.mentionsVariable(value)) {
-            const shown = try solver.shapeShown(value, &named);
+        } else if (try solver.mentionsVariable(value, &read_out)) {
+            const shown = try solver.shapeShown(value, &read_out);
             if (!solver.isVariable(shown)) try out.partial.put(inputs.allocator, name, shown);
         } else {
-            try out.bound.put(inputs.allocator, name, value);
+            // A known value goes in with its substitutions carried out, as
+            // the lines check it: which line's equation bound the name
+            // first, a rule's literal substitution or the rewritten form
+            // another line states, does not matter.
+            try out.bound.put(inputs.allocator, name, try solver.reducedIn(value, &read_out.reduced));
         }
         // The value with its substitutions carried out, when that differs.
-        const reduced = try solver.reduced(value);
+        const reduced = try solver.reducedIn(value, &read_out.reduced);
         if (reduced == value) continue;
-        const told = try solver.shapeShown(reduced, &named);
+        const told = try solver.shapeShown(reduced, &read_out);
         if (!solver.isVariable(told)) try out.reduced.put(inputs.allocator, name, told);
     }
 }
 
 const OpenSet = std.AutoHashMapUnmanaged(ExprId, void);
+
+/// What reading out the solved values has worked out of each node. No
+/// binding changes once the pass has run, so each holds for a node in
+/// every value it is part of, and every place and name shares one walk:
+/// the values are shared terms, as in a chain of lines that each double
+/// the one before.
+const ReadOut = struct {
+    /// The open parts that stand for a name, which a shape writes as it.
+    named: OpenSet = .empty,
+    /// Whether the node mentions a variable.
+    mentions: std.AutoHashMapUnmanaged(ExprId, bool) = .empty,
+    /// The node's `visibleShapeIn`.
+    shown: std.AutoHashMapUnmanaged(ExprId, ExprId) = .empty,
+    /// The node's `writtenShape`.
+    written: std.AutoHashMapUnmanaged(ExprId, ExprId) = .empty,
+    /// The node's `reducedIn`.
+    reduced: std.AutoHashMapUnmanaged(ExprId, ExprId) = .empty,
+
+    fn deinit(self: *ReadOut, allocator: std.mem.Allocator) void {
+        self.named.deinit(allocator);
+        self.mentions.deinit(allocator);
+        self.shown.deinit(allocator);
+        self.written.deinit(allocator);
+        self.reduced.deinit(allocator);
+    }
+};
 
 /// The lines clash: find the first line by which they do and tell the
 /// walk. The pass solves the lines in no fixed order, and how far it gets
@@ -180,6 +212,11 @@ const Solver = struct {
     /// term, and each of its nodes is visited once.
     seen: Seen = .{},
     resolved: std.AutoHashMapUnmanaged(ExprId, ExprId) = .empty,
+    /// App nodes whose resolved form holds no open variable, found by
+    /// `occurs` outside a trial. Only a trial's bindings are ever undone,
+    /// and a node stays so as more is bound, so a chain of values each
+    /// built on the last is walked once, not once per binding.
+    ground: std.AutoHashMapUnmanaged(ExprId, void) = .empty,
     /// The pass's own variables, and what each is bound to.
     variables: std.AutoHashMapUnmanaged(ExprId, Slot) = .empty,
     /// Counts the waiting equations made outside a trial (`Slot.touched`).
@@ -278,6 +315,7 @@ const Solver = struct {
         self.variables.deinit(allocator);
         self.seen.set.deinit(allocator);
         self.resolved.deinit(allocator);
+        self.ground.deinit(allocator);
         self.idle_steps.deinit(allocator);
         self.statements.deinit(allocator);
         self.work.deinit(allocator);
@@ -331,6 +369,9 @@ const Solver = struct {
                 if (self.inputs.conclusion) |conclusion| try self.equate(statement, conclusion);
             }
         }
+        // The work is a stack: reversed, the lines' equations are solved in
+        // the order they were read.
+        std.mem.reverse([2]ExprId, self.work.items);
         try self.settle();
         try self.decideChoices();
     }
@@ -1547,7 +1588,7 @@ const Solver = struct {
     }
 
     fn bind(self: *Solver, variable: ExprId, value: ExprId) !void {
-        if (self.occurs(variable, value)) return error.Clash;
+        if (try self.occurs(variable, value)) return error.Clash;
         const env = &self.inputs.theory.env;
         const theorem = self.inputs.theorem;
         const want = try SurfaceExpr.exprIdSortName(theorem, env, variable);
@@ -1565,20 +1606,38 @@ const Solver = struct {
         self.progress += 1;
     }
 
-    fn occurs(self: *Solver, variable: ExprId, expr: ExprId) bool {
+    fn occurs(self: *Solver, variable: ExprId, expr: ExprId) !bool {
         self.seen.begin();
-        return self.occursIn(variable, expr);
+        return try self.occursIn(variable, expr) == .found;
     }
 
-    fn occursIn(self: *Solver, variable: ExprId, expr: ExprId) bool {
+    /// What `occursIn` found under a node.
+    const Occurrence = enum {
+        found,
+        /// Not found, and no open variable either.
+        ground,
+        /// Not found, but an open variable, or a node not looked at again.
+        open,
+    };
+
+    fn occursIn(self: *Solver, variable: ExprId, expr: ExprId) !Occurrence {
         const resolved = self.resolve(expr);
-        if (resolved == variable) return true;
-        return switch (self.inputs.theorem.interner.node(resolved).*) {
-            .app => |app| self.seen.enter(self.inputs.allocator, resolved) and for (app.args) |arg| {
-                if (self.occursIn(variable, arg)) break true;
-            } else false,
-            else => false,
+        if (resolved == variable) return .found;
+        if (self.isVariable(resolved)) return .open;
+        const app = switch (self.inputs.theorem.interner.node(resolved).*) {
+            .app => |app| app,
+            else => return .ground,
         };
+        if (self.ground.contains(resolved)) return .ground;
+        if (!self.seen.enter(self.inputs.allocator, resolved)) return .open;
+        var result: Occurrence = .ground;
+        for (app.args) |arg| switch (try self.occursIn(variable, arg)) {
+            .found => return .found,
+            .open => result = .open,
+            .ground => {},
+        };
+        if (result == .ground and !self.in_trial) try self.ground.put(self.inputs.allocator, resolved, {});
+        return result;
     }
 
     fn resolveFully(self: *Solver, expr: ExprId) !ExprId {
@@ -1609,12 +1668,6 @@ const Solver = struct {
     /// The resolved `value` with each part under a `@rewrite` head in
     /// normal form: its substitutions carried out. Nothing else is
     /// rearranged, so a context keeps its members' order.
-    fn reduced(self: *Solver, resolved: ExprId) !ExprId {
-        var done: std.AutoHashMapUnmanaged(ExprId, ExprId) = .empty;
-        defer done.deinit(self.inputs.allocator);
-        return self.reducedIn(resolved, &done);
-    }
-
     fn reducedIn(
         self: *Solver,
         value: ExprId,
@@ -1645,19 +1698,10 @@ const Solver = struct {
     /// What a resolved `value` shows of itself (`visibleShape`), written
     /// as a line is (`writtenShape`). A bare open part shows nothing, and
     /// the caller keeps no shape.
-    fn shapeShown(self: *Solver, value: ExprId, named: *const OpenSet) !ExprId {
-        if (!self.mentionsVariable(value)) return value;
-        var writing: ShapeWriting = .{ .named = named };
-        defer writing.done.deinit(self.inputs.allocator);
-        return try self.writtenShape(try self.visibleShape(value), &writing);
+    fn shapeShown(self: *Solver, value: ExprId, read_out: *ReadOut) !ExprId {
+        if (!try self.mentionsVariable(value, read_out)) return value;
+        return try self.writtenShape(try self.visibleShapeIn(value, read_out), read_out);
     }
-
-    const ShapeWriting = struct {
-        /// The open parts that stand for a name.
-        named: *const OpenSet,
-        /// `writtenShape` of each node met: a value is a shared term.
-        done: std.AutoHashMapUnmanaged(ExprId, ExprId) = .empty,
-    };
 
     /// `shape` as a line is written with it. An open part is a hole there:
     /// its name when it stands for one, else an anonymous hole of its own.
@@ -1668,36 +1712,36 @@ const Solver = struct {
     /// the first of each run of neighbours, without commutativity), and
     /// keeps its nesting otherwise. One left with a single anonymous open
     /// part is that part.
-    fn writtenShape(self: *Solver, shape: ExprId, writing: *ShapeWriting) anyerror!ExprId {
+    fn writtenShape(self: *Solver, shape: ExprId, read_out: *ReadOut) anyerror!ExprId {
         const theorem = self.inputs.theorem;
         const app = switch (theorem.interner.node(shape).*) {
             .app => |app| app,
             else => return shape,
         };
-        if (writing.done.get(shape)) |known| return known;
+        if (read_out.written.get(shape)) |known| return known;
         const result = blk: {
             if (self.combinerOf(shape)) |combiner| switch (combiner.law) {
-                .set, .idempotent_sequence => break :blk try self.writtenBag(combiner, shape, writing),
+                .set, .idempotent_sequence => break :blk try self.writtenBag(combiner, shape, read_out),
                 .multiset, .sequence => if (combiner.unit != null) {
-                    break :blk try self.writtenBag(combiner, shape, writing);
+                    break :blk try self.writtenBag(combiner, shape, read_out);
                 },
             };
             const args = try theorem.allocator.alloc(ExprId, app.args.len);
             defer theorem.allocator.free(args);
             var changed = false;
             for (app.args, args) |arg, *out| {
-                out.* = try self.writtenShape(arg, writing);
+                out.* = try self.writtenShape(arg, read_out);
                 if (out.* != arg) changed = true;
             }
             break :blk if (changed) try theorem.interner.internApp(app.term_id, args) else shape;
         };
-        try writing.done.put(self.inputs.allocator, shape, result);
+        try read_out.written.put(self.inputs.allocator, shape, result);
         return result;
     }
 
-    fn writtenBag(self: *Solver, combiner: AcuiBag.Combiner, bag: ExprId, writing: *ShapeWriting) !ExprId {
+    fn writtenBag(self: *Solver, combiner: AcuiBag.Combiner, bag: ExprId, read_out: *ReadOut) !ExprId {
         var merge: BagMerge = .{ .commutative = combiner.law == .set or combiner.law == .multiset };
-        if (try self.writtenMembers(combiner, bag, writing, &merge)) |written| return written;
+        if (try self.writtenMembers(combiner, bag, read_out, &merge)) |written| return written;
         // Only units: the unit law removes them all.
         return (try combiner.build(self.inputs.theorem, &.{})) orelse bag;
     }
@@ -1716,14 +1760,14 @@ const Solver = struct {
         self: *Solver,
         combiner: AcuiBag.Combiner,
         node: ExprId,
-        writing: *ShapeWriting,
+        read_out: *ReadOut,
         merge: *BagMerge,
     ) !?ExprId {
         const theorem = self.inputs.theorem;
         switch (theorem.interner.node(node).*) {
             .app => |app| if (app.term_id == combiner.head and app.args.len == 2) {
-                const lhs = try self.writtenMembers(combiner, app.args[0], writing, merge);
-                const rhs = try self.writtenMembers(combiner, app.args[1], writing, merge);
+                const lhs = try self.writtenMembers(combiner, app.args[0], read_out, merge);
+                const rhs = try self.writtenMembers(combiner, app.args[1], read_out, merge);
                 const left = lhs orelse return rhs;
                 const right = rhs orelse return left;
                 if (left == app.args[0] and right == app.args[1]) return node;
@@ -1732,51 +1776,51 @@ const Solver = struct {
             else => {},
         }
         if (combiner.isUnit(theorem, node)) return null;
-        const anonymous = self.isVariable(node) and !writing.named.contains(node);
+        const anonymous = self.isVariable(node) and !read_out.named.contains(node);
         defer merge.last_open = anonymous;
-        if (!anonymous) return try self.writtenShape(node, writing);
+        if (!anonymous) return try self.writtenShape(node, read_out);
         const merges = if (merge.commutative) merge.open_kept else merge.last_open;
         if (merges) return null;
         merge.open_kept = true;
         return node;
     }
 
-    fn mentionsVariable(self: *Solver, expr: ExprId) bool {
-        self.seen.begin();
-        return self.mentionsFromIn(expr, 0);
+    /// Whether the resolved `expr` mentions a variable.
+    fn mentionsVariable(self: *Solver, expr: ExprId, read_out: *ReadOut) !bool {
+        if (self.isVariable(expr)) return true;
+        const app = switch (self.inputs.theorem.interner.node(expr).*) {
+            .app => |app| app,
+            else => return false,
+        };
+        if (read_out.mentions.get(expr)) |known| return known;
+        const result = for (app.args) |arg| {
+            if (try self.mentionsVariable(arg, read_out)) break true;
+        } else false;
+        try read_out.mentions.put(self.inputs.allocator, expr, result);
+        return result;
     }
 
     /// What a resolved `value` that mentions a variable shows of itself.
     /// A part under a `@rewrite` head that mentions one shows nothing: what
     /// it rewrites to waits on the variable, so it is a variable of its own.
-    fn visibleShape(self: *Solver, value: ExprId) !ExprId {
-        var shown: std.AutoHashMapUnmanaged(ExprId, ExprId) = .empty;
-        defer shown.deinit(self.inputs.allocator);
-        return self.visibleShapeIn(value, &shown);
-    }
-
-    fn visibleShapeIn(
-        self: *Solver,
-        value: ExprId,
-        shown: *std.AutoHashMapUnmanaged(ExprId, ExprId),
-    ) !ExprId {
+    fn visibleShapeIn(self: *Solver, value: ExprId, read_out: *ReadOut) !ExprId {
         const theorem = self.inputs.theorem;
         const app = switch (theorem.interner.node(value).*) {
             .app => |app| app,
             else => return value,
         };
-        if (shown.get(value)) |known| return known;
-        const result = if (!self.mentionsVariable(value))
+        if (read_out.shown.get(value)) |known| return known;
+        const result = if (!try self.mentionsVariable(value, read_out))
             value
         else if (self.rewriteOnly(app.term_id))
             try self.mint(try SurfaceExpr.exprIdSortName(theorem, &self.inputs.theory.env, value))
         else blk: {
             const args = try theorem.allocator.alloc(ExprId, app.args.len);
             defer theorem.allocator.free(args);
-            for (app.args, args) |arg, *out| out.* = try self.visibleShapeIn(arg, shown);
+            for (app.args, args) |arg, *out| out.* = try self.visibleShapeIn(arg, read_out);
             break :blk try theorem.interner.internApp(app.term_id, args);
         };
-        try shown.put(self.inputs.allocator, value, result);
+        try read_out.shown.put(self.inputs.allocator, value, result);
         return result;
     }
 };

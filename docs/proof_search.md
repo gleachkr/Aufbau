@@ -155,7 +155,12 @@ proof is found first: a typing goal's type hole takes the structure the
 typing rules give it, and a context hole takes the members the proof
 needs, so `_ctx ⊢ a` may come back as `ax` with `_ctx := a`; a part of a
 context nothing fills is the empty context. Write the context out when
-the proof must use a particular one. The core deepens until it finds a proof,
+the proof must use a particular one. The search sees only its own line,
+so a proof that fills a hole is checked in the whole proof before it is
+offered: one that makes another line fail (one naming the same
+[unknown](holes.md#named-unknowns-unknown), or one citing this line) is
+dropped. A line that failed before, other than one waiting for the
+search's line or for an unknown's value, may still fail. The core deepens until it finds a proof,
 the budget runs out, or a pass reaches no goal the limit stops, since a deeper
 pass would then find nothing either. A `depth:` the call sets ends it there. A
 goal the core does not take (one with an idempotent but non-commutative `@acui`

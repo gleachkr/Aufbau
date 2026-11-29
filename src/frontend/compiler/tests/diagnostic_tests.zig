@@ -2221,7 +2221,7 @@ test "a failing line names the line by which the lines clash and the terms" {
     try std.testing.expect(std.meta.isError(compiler.check()));
     const diag = compiler.diagnostics.last_diagnostic orelse return error.ExpectedDiagnostic;
     try std.testing.expectEqualStrings("l1", diag.line_label.?);
-    try expectHasNote(diag, "the proof does not solve ?x, ?y: the lines up to l3 give the named unknowns values that disagree (p cannot equal q)");
+    try expectHasNote(diag, "the proof does not solve ?x, ?y: the lines up to l3 give the named unknowns values that disagree (q cannot equal p)");
 }
 
 test "a clash between no two terms names only the line" {

@@ -120,6 +120,9 @@ pub const BlockPoint = struct {
         /// Go on past a line that fails, as an analysis does. Either way
         /// the check fails with the proof's first error.
         past_failures: bool = false,
+        /// Receives the check's diagnostics, which are dropped when null.
+        /// It is initialized over the same sources.
+        diagnostics: ?*DiagnosticSink = null,
     };
 
     /// Check `block`, a block of `proof_src`, as the statement's proof. It
@@ -136,8 +139,9 @@ pub const BlockPoint = struct {
         block: TheoremBlock,
         alone: Alone,
     ) !void {
-        var diagnostics = DiagnosticSink.init(mm0_src, proof_src);
-        var context = CompilerContext.init(mm0_src, proof_src, .none, &diagnostics);
+        var dropped = DiagnosticSink.init(mm0_src, proof_src);
+        const diagnostics = alone.diagnostics orelse &dropped;
+        var context = CompilerContext.init(mm0_src, proof_src, .none, diagnostics);
         context.hole_inference_sink = alone.holes;
         context.inline_conclusion_sink = alone.inline_conclusions;
         context.allow_search_placeholders = alone.placeholders;
