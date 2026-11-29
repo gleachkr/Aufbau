@@ -158,6 +158,30 @@ test "the analysis behind a failed compile reports every open goal as an error" 
     try std.testing.expectEqual(@as(usize, 0), analysis.warningDiagnostics().len);
 }
 
+test "a failed line is reported before the open goals of later lines" {
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ q -> p $ by mp []
+        \\l2: $ p -> q -> p $ by ?
+        \\l3: $ q -> p $ by mp [l2, #1]
+    ;
+    var compile = Compiler.initWithProof(std.testing.allocator, mm0_src, proof_src);
+    if (compile.compileMmb(std.testing.allocator)) |mmb| {
+        std.testing.allocator.free(mmb);
+        return error.TestUnexpectedResult;
+    } else |_| {}
+
+    var analysis = compile.failureAnalysis();
+    try std.testing.expect(analysis.analyzeCompileFailure(&compile));
+    const diags = analysis.primaryDiagnostics();
+    try std.testing.expectEqual(@as(usize, 2), diags.len);
+    const l1 = std.mem.indexOf(u8, proof_src, "l1:").?;
+    const l2 = std.mem.indexOf(u8, proof_src, "l2:").?;
+    try std.testing.expect(diags[0].span.?.start >= l1 and diags[0].span.?.start < l2);
+    try expectOpenGoal(diags[1], proof_src, "p -> q -> p");
+}
+
 test "an editor's analysis behind a failed compile reports an open goal once, as a warning" {
     // The compile stops at the `?` with an error; the editor's analysis
     // admits it, and the compile's error is not added beside its warning.

@@ -11,6 +11,7 @@ const DefItem = ProofScript.DefItem;
 const NotationItem = ProofScript.NotationItem;
 const TopLevelItem = ProofScript.TopLevelItem;
 const Span = ProofScript.Span;
+const ProofLine = ProofScript.ProofLine;
 const CompilerVars = @import("../vars.zig");
 const CompilerDiag = @import("../../diag.zig");
 const CompilerContext = @import("../context.zig").CompilerContext;
@@ -503,19 +504,7 @@ fn analyzeLocalProofBlock(
         return dropLocalProofBlock(self, proof, block, err);
     };
     if (state.stop == null) {
-        analyzeBlock(self, allocator, theory, assertion, block) catch |err| {
-            if (err == error.AnalysisInterrupted) return err;
-            recordPrimaryProofFailure(
-                self,
-                &proof.invalid_rules,
-                CompilerDiag.theoremDiagnostic(
-                    assertion.name,
-                    block.header_span,
-                    .proof,
-                    CompilerDiag.narrowDiagnosticError(err),
-                ),
-            );
-        };
+        try analyzeProofBlock(self, allocator, theory, proof, assertion, block, block.header_span);
     }
     const snapshot = try AssertionRecoverySnapshot.capture(
         allocator,
@@ -527,6 +516,60 @@ fn analyzeLocalProofBlock(
         snapshot.restore(theory);
         return dropLocalProofBlock(self, proof, block, err);
     };
+}
+
+/// Check a theorem's or lemma's `block`, recording its failure as one of
+/// its diagnostics; `fallback_span` places that failure when the check left
+/// none. The block's diagnostics come out in the order of its lines: the
+/// check holds back a failed line's error until the block ends, which would
+/// put it after the open goals of later lines.
+fn analyzeProofBlock(
+    self: *CompilerContext,
+    allocator: std.mem.Allocator,
+    theory: *TheoryState,
+    proof: *ProofAnalysisState,
+    assertion: AssertionStmt,
+    block: TheoremBlock,
+    fallback_span: Span,
+) !void {
+    const mark = self.diagnostics.primaryMark();
+    analyzeBlock(self, allocator, theory, assertion, block) catch |err| {
+        if (err == error.AnalysisInterrupted) return err;
+        recordPrimaryProofFailure(
+            self,
+            &proof.invalid_rules,
+            CompilerDiag.theoremDiagnostic(
+                assertion.name,
+                fallback_span,
+                .proof,
+                CompilerDiag.narrowDiagnosticError(err),
+            ),
+        );
+    };
+    const added = self.diagnostics.primarySince(mark);
+    if (added.len < 2) return;
+    const lines = (try block.withLines(allocator, self.proof_source.?)).lines;
+    std.mem.sort(Diagnostic, added, lines, lineBefore);
+}
+
+/// Whether `a` is on an earlier line than `b`; those on one line keep the
+/// order they were reported in.
+fn lineBefore(lines: []const ProofLine, a: Diagnostic, b: Diagnostic) bool {
+    return lineOf(lines, a) < lineOf(lines, b);
+}
+
+/// How many of `lines` start at or before `diag`: 0 for the block's header.
+/// A diagnostic with no place in the proof comes after every line.
+fn lineOf(lines: []const ProofLine, diag: Diagnostic) usize {
+    const span = diag.span orelse return std.math.maxInt(usize);
+    if (diag.source != .proof) return std.math.maxInt(usize);
+    var low: usize = 0;
+    var high = lines.len;
+    while (low < high) {
+        const mid = low + (high - low) / 2;
+        if (lines[mid].span.start <= span.start) low = mid + 1 else high = mid;
+    }
+    return low;
 }
 
 fn dropLocalProofBlock(
@@ -997,23 +1040,10 @@ fn analyzeTheoremProof(
                     ));
                 }
 
+                // The theorem may fail, but the warnings its lines raised (a
+                // line citing a failed one, `sorry!`) still stand.
                 const warnings = WarningSnapshot.capture(self);
-                analyzeBlock(self, allocator, theory, assertion, block) catch |err| {
-                    if (err == error.AnalysisInterrupted) return err;
-                    // The theorem fails, but the warnings its lines raised
-                    // (a line citing a failed one, `sorry!`) still stand.
-                    recordPrimaryProofFailure(
-                        self,
-                        &proof.invalid_rules,
-                        CompilerDiag.theoremDiagnostic(
-                            assertion.name,
-                            block.name_span,
-                            .proof,
-                            CompilerDiag.narrowDiagnosticError(err),
-                        ),
-                    );
-                    return warnings;
-                };
+                try analyzeProofBlock(self, allocator, theory, proof, assertion, block, block.name_span);
                 return warnings;
             },
         }

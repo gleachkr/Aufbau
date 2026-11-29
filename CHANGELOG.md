@@ -31,6 +31,8 @@ This file records notable user-facing changes to Aufbau. The project follows
   with "the visible parts of the statement do not match" and was not
   offered by `?`, while `¬ ?a , ⊥ ⊢ ⊥` was. Both now report the context as
   undetermined, and `?` offers `ax` for both.
+- A theorem's errors are reported in source order. A failed line used to be
+  reported after the open goals on the lines below it.
 
 ## [0.0.20] - 2026-11-27
 

@@ -102,6 +102,16 @@ pub const DiagnosticSink = struct {
         self.primary_diagnostic_count += 1;
     }
 
+    /// Where the next primary diagnostic goes, for `primarySince`.
+    pub fn primaryMark(self: *const DiagnosticSink) usize {
+        return self.primary_diagnostic_count;
+    }
+
+    /// The primary diagnostics added since `mark`, to reorder in place.
+    pub fn primarySince(self: *DiagnosticSink, mark: usize) []Diagnostic {
+        return self.primary_diagnostic_storage[mark..self.primary_diagnostic_count];
+    }
+
     pub fn addWarning(self: *DiagnosticSink, diag: Diagnostic) void {
         var warning = self.stableDiagnostic(diag);
         warning.severity = .warning;
