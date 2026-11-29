@@ -550,6 +550,7 @@ pub const LineWalk = struct {
             self.theorem,
             &self.theory.env,
             parsed_assertion,
+            &self.unknowns.line_forms,
         );
 
         // Analysis checks past a search placeholder: the line is admitted

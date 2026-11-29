@@ -49,6 +49,20 @@ pub const Unknowns = struct {
     /// Theorem variables by id, to write a value back as surface syntax.
     var_surfaces: std.AutoHashMapUnmanaged(u64, *const Expr) = .empty,
     var_surfaces_seen: usize = 0,
+    /// The theorem the walk checks in, set by `solve`. What `written`,
+    /// `line_forms` and `line_holes` hold is for it alone.
+    theorem: ?*const TheoremContext = null,
+    /// What `surfaceOf` wrote of each value in the walk's theorem, kept
+    /// for the whole walk: lines whose values share a part share its
+    /// surface, so writing a line costs only what is new in it.
+    written: Written = .empty,
+    /// Each node `written` holds, interned as the walk interns a line
+    /// (`Holes.LineForms`).
+    line_forms: Holes.LineForms = .empty,
+    /// The line hole each open placeholder is interned as. A placeholder
+    /// is one unknown of the whole proof, so it is the same line hole on
+    /// every line that shows it.
+    line_holes: std.AutoHashMapUnmanaged(PlaceholderId, ExprId) = .empty,
     /// Set when the pre-pass found that the lines give the names values
     /// that disagree; it then solved none of them.
     clash: ?Clash = null,
@@ -70,6 +84,9 @@ pub const Unknowns = struct {
         self.statements.deinit(allocator);
         self.open.deinit(allocator);
         self.var_surfaces.deinit(allocator);
+        self.written.deinit(allocator);
+        self.line_forms.deinit(allocator);
+        self.line_holes.deinit(allocator);
         self.* = undefined;
     }
 
@@ -225,8 +242,20 @@ pub const Unknowns = struct {
         if (self.bound.count() == 0 and self.partial.count() == 0 and self.placed.count() == 0) return surface;
         if (self.placed.count() == 0 and !hasNamed(surface)) return surface;
         try self.refreshVarSurfaces(allocator, theorem);
-        return try self.substituteExpr(allocator, theorem, parser, surface, form);
+        if (self.theorem == theorem) {
+            return try self.substituteExpr(allocator, theorem, parser, surface, form, &self.written, &self.line_forms);
+        }
+        // A probe's clone: what it interns is its own.
+        var written: Written = .empty;
+        defer written.deinit(allocator);
+        return try self.substituteExpr(allocator, theorem, parser, surface, form, &written, null);
     }
+
+    /// What `surfaceOf` wrote of each node, holes or not: a value shared
+    /// is written once, as one node, so the surface keeps the value's
+    /// sharing.
+    const Written = std.AutoHashMapUnmanaged(WrittenKey, ?*const Expr);
+    const WrittenKey = struct { id: ExprId, holes: bool };
 
     /// Which form of a solved name `substitute` writes: a statement takes
     /// it as the rule that fixed it states it, a binding with its
@@ -287,31 +316,33 @@ pub const Unknowns = struct {
         parser: *const MM0Parser,
         expr: *const Expr,
         form: Form,
+        written: *Written,
+        forms: ?*Holes.LineForms,
     ) !*const Expr {
         switch (expr.*) {
             .variable => return expr,
             .hole => |hole| {
                 const name = hole.name orelse {
                     const value = self.placed.get(placeOf(hole) orelse return expr) orelse return expr;
-                    return (try self.surfaceOf(allocator, theorem, parser, value, true)) orelse expr;
+                    return (try self.surfaceOf(allocator, theorem, parser, value, true, written, forms)) orelse expr;
                 };
                 if (self.bound.get(name)) |stated| {
                     const value = switch (form) {
                         .statement => stated,
                         .binding => (try self.told(theorem, name)).?.value,
                     };
-                    return (try self.surfaceOf(allocator, theorem, parser, value, false)) orelse expr;
+                    return (try self.surfaceOf(allocator, theorem, parser, value, false, written, forms)) orelse expr;
                 }
                 if (!self.partial.contains(name)) return expr;
                 const shape = (try self.known(theorem, name)).?;
-                return (try self.surfaceOf(allocator, theorem, parser, shape.value, true)) orelse expr;
+                return (try self.surfaceOf(allocator, theorem, parser, shape.value, true, written, forms)) orelse expr;
             },
             .term => |term| {
                 const args = try allocator.alloc(*const Expr, term.args.len);
                 var changed = false;
                 var deps: u55 = 0;
                 for (term.args, args) |arg, *out| {
-                    out.* = try self.substituteExpr(allocator, theorem, parser, arg, form);
+                    out.* = try self.substituteExpr(allocator, theorem, parser, arg, form, written, forms);
                     if (out.* != arg) changed = true;
                     deps |= out.*.deps();
                 }
@@ -333,15 +364,71 @@ pub const Unknowns = struct {
 
     /// `id` as surface syntax. A placeholder is a hole when `holes` (named
     /// for the open name it stands for, else anonymous), and otherwise
-    /// makes the whole null. Nodes are not freed: `allocator` is the walk's
-    /// arena.
+    /// makes the whole null. A node `written` holds is written as it holds
+    /// it, so a placeholder met twice is one hole. Each node written goes
+    /// into `forms` with its interned form, when given. Nodes are not
+    /// freed: `allocator` is the walk's arena.
     fn surfaceOf(
         self: *Unknowns,
         allocator: std.mem.Allocator,
-        theorem: *const TheoremContext,
+        theorem: *TheoremContext,
         parser: *const MM0Parser,
         id: ExprId,
         holes: bool,
+        written: *Written,
+        forms: ?*Holes.LineForms,
+    ) anyerror!?*const Expr {
+        const key: WrittenKey = .{ .id = id, .holes = holes };
+        if (written.get(key)) |surface| return surface;
+        const surface = (try self.surfaceOfNode(allocator, theorem, parser, id, holes, written, forms)) orelse {
+            try written.put(allocator, key, null);
+            return null;
+        };
+        try written.put(allocator, key, surface);
+        if (forms) |line_forms| try line_forms.put(allocator, surface, try self.lineForm(allocator, theorem, id, surface, line_forms));
+        return surface;
+    }
+
+    /// `id`, written as `surface`, interned as a line: each open
+    /// placeholder as its line hole.
+    fn lineForm(
+        self: *Unknowns,
+        allocator: std.mem.Allocator,
+        theorem: *TheoremContext,
+        id: ExprId,
+        surface: *const Expr,
+        forms: *const Holes.LineForms,
+    ) !ExprId {
+        if (!theorem.containsPlaceholder(id)) return id;
+        switch (theorem.interner.node(id).*) {
+            .variable => return id,
+            .placeholder => |pid| {
+                const slot = try self.line_holes.getOrPut(allocator, pid);
+                if (!slot.found_existing) {
+                    errdefer _ = self.line_holes.remove(pid);
+                    const info = theorem.placeholderInfo(pid).?;
+                    slot.value_ptr.* = try theorem.addNamedLineHolePlaceholder(info.sort_name, self.open.get(pid));
+                }
+                return slot.value_ptr.*;
+            },
+            .app => |app| {
+                const args = try theorem.allocator.alloc(ExprId, app.args.len);
+                defer theorem.allocator.free(args);
+                for (surface.term.args, args) |arg, *out| out.* = forms.get(arg).?;
+                return try theorem.interner.internApp(app.term_id, args);
+            },
+        }
+    }
+
+    fn surfaceOfNode(
+        self: *Unknowns,
+        allocator: std.mem.Allocator,
+        theorem: *TheoremContext,
+        parser: *const MM0Parser,
+        id: ExprId,
+        holes: bool,
+        written: *Written,
+        forms: ?*Holes.LineForms,
     ) !?*const Expr {
         switch (theorem.interner.node(id).*) {
             .variable => |var_id| return self.var_surfaces.get(var_id.hashKey()),
@@ -363,7 +450,7 @@ pub const Unknowns = struct {
                 const args = try allocator.alloc(*const Expr, app.args.len);
                 var deps: u55 = 0;
                 for (app.args, args) |arg, *out| {
-                    out.* = (try self.surfaceOf(allocator, theorem, parser, arg, holes)) orelse {
+                    out.* = (try self.surfaceOf(allocator, theorem, parser, arg, holes, written, forms)) orelse {
                         allocator.free(args);
                         return null;
                     };
@@ -388,6 +475,9 @@ pub const Unknowns = struct {
     ) !void {
         if (theorem.parser_vars.count() == self.var_surfaces_seen) return;
         self.var_surfaces.clearRetainingCapacity();
+        // A value left unwritten for want of a variable's surface may be
+        // written now.
+        self.written.clearRetainingCapacity();
         var it = theorem.parser_vars.iterator();
         while (it.next()) |entry| {
             try self.var_surfaces.put(allocator, entry.value_ptr.hashKey(), entry.key_ptr.*);

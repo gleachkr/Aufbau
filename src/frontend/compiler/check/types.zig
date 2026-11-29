@@ -105,15 +105,16 @@ pub const LineAssertion = union(enum) {
     implicit_whole_conclusion,
 
     /// Interns a holey assertion once, with its line holes, for the
-    /// matchers (`Holes.HoleyLine`).
+    /// matchers (`Holes.HoleyLine`); a node in `known` as it holds it.
     pub fn fromParsed(
         theorem: *TheoremContext,
         env: *const GlobalEnv,
         parsed: Holes.ParsedAssertion,
+        known: ?*const Holes.LineForms,
     ) !LineAssertion {
         return switch (parsed) {
             .concrete => |expr_id| .{ .concrete = expr_id },
-            .holey => |expr| .{ .holey = try Holes.HoleyLine.init(theorem, env, expr) },
+            .holey => |expr| .{ .holey = try Holes.HoleyLine.init(theorem, env, expr, known) },
         };
     }
 };

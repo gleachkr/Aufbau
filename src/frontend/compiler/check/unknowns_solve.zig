@@ -64,6 +64,7 @@ pub const Inputs = struct {
 
 /// Solve the block's named unknowns and bind the solved ones in `out`.
 pub fn solve(inputs: Inputs, out: *Unknowns.Unknowns) !void {
+    out.theorem = inputs.theorem;
     if (!mayHoldHoles(&inputs.theory.parser, inputs.lines)) return;
     var solver = Solver{ .inputs = inputs, .read = &out.statements };
     defer solver.deinit();
@@ -213,10 +214,18 @@ const Solver = struct {
     seen: Seen = .{},
     resolved: std.AutoHashMapUnmanaged(ExprId, ExprId) = .empty,
     /// App nodes whose resolved form holds no open variable, found by
-    /// `occurs` outside a trial. Only a trial's bindings are ever undone,
+    /// the occurs check outside a trial. Only a trial's bindings are ever undone,
     /// and a node stays so as more is bound, so a chain of values each
     /// built on the last is walked once, not once per binding.
     ground: std.AutoHashMapUnmanaged(ExprId, void) = .empty,
+    /// Each variable bound outside a trial, and the open variables its
+    /// value reaches, in order: `occurs` reads a bound variable's set
+    /// instead of walking its value again, so a chain of values each built
+    /// on the last costs one step per binding. A set goes out of date as
+    /// its members are bound; it is brought up to date when next read.
+    /// The sets live in `reach_arena`.
+    reach: std.AutoHashMapUnmanaged(ExprId, []const ExprId) = .empty,
+    reach_arena: ?std.heap.ArenaAllocator = null,
     /// The pass's own variables, and what each is bound to.
     variables: std.AutoHashMapUnmanaged(ExprId, Slot) = .empty,
     /// Counts the waiting equations made outside a trial (`Slot.touched`).
@@ -316,6 +325,8 @@ const Solver = struct {
         self.seen.set.deinit(allocator);
         self.resolved.deinit(allocator);
         self.ground.deinit(allocator);
+        self.reach.deinit(allocator);
+        if (self.reach_arena) |*arena| arena.deinit();
         self.idle_steps.deinit(allocator);
         self.statements.deinit(allocator);
         self.work.deinit(allocator);
@@ -1588,7 +1599,12 @@ const Solver = struct {
     }
 
     fn bind(self: *Solver, variable: ExprId, value: ExprId) !void {
-        if (try self.occurs(variable, value)) return error.Clash;
+        // A trial's bindings are undone, so only a binding made outside one
+        // keeps the set of open variables its value reaches.
+        const reaches: ?[]const ExprId = if (self.in_trial) null else try self.openVariables(value);
+        if (reaches) |open| {
+            if (std.mem.indexOfScalar(ExprId, open, variable) != null) return error.Clash;
+        } else if (try self.occurs(variable, value)) return error.Clash;
         const env = &self.inputs.theory.env;
         const theorem = self.inputs.theorem;
         const want = try SurfaceExpr.exprIdSortName(theorem, env, variable);
@@ -1603,7 +1619,93 @@ const Solver = struct {
         if (allowed != std.math.maxInt(u55)) try self.restrict(value, allowed);
         if (self.in_trial) try self.trail.append(self.inputs.allocator, variable);
         self.variables.getPtr(variable).?.binding = value;
+        if (reaches) |open| try self.reach.put(self.inputs.allocator, variable, open);
         self.progress += 1;
+    }
+
+    /// The open variables `expr` reaches, each once and in order, read
+    /// outside a trial. A bound variable's are its set in `reach`.
+    fn openVariables(self: *Solver, expr: ExprId) std.mem.Allocator.Error![]const ExprId {
+        var found: std.ArrayListUnmanaged(ExprId) = .empty;
+        defer found.deinit(self.inputs.allocator);
+        var visited: std.AutoHashMapUnmanaged(ExprId, bool) = .empty;
+        defer visited.deinit(self.inputs.allocator);
+        _ = try self.collectOpen(expr, &found, &visited);
+        return self.keepSet(found.items);
+    }
+
+    /// Add to `found` the open variables `expr` reaches; whether there is
+    /// one. `visited` holds the app nodes walked, with that answer.
+    fn collectOpen(
+        self: *Solver,
+        expr: ExprId,
+        found: *std.ArrayListUnmanaged(ExprId),
+        visited: *std.AutoHashMapUnmanaged(ExprId, bool),
+    ) std.mem.Allocator.Error!bool {
+        const allocator = self.inputs.allocator;
+        if (self.variables.getPtr(expr)) |slot| {
+            if (slot.binding == null) {
+                try found.append(allocator, expr);
+                return true;
+            }
+            const reached = try self.reachOf(expr);
+            try found.appendSlice(allocator, reached);
+            return reached.len != 0;
+        }
+        const app = switch (self.inputs.theorem.interner.node(expr).*) {
+            .app => |app| app,
+            else => return false,
+        };
+        if (self.ground.contains(expr)) return false;
+        if (visited.get(expr)) |open| return open;
+        var open = false;
+        for (app.args) |arg| {
+            if (try self.collectOpen(arg, found, visited)) open = true;
+        }
+        try visited.put(allocator, expr, open);
+        if (!open) try self.ground.put(allocator, expr, {});
+        return open;
+    }
+
+    /// The open variables the value of `variable`, bound outside a trial,
+    /// reaches: its set in `reach`, brought up to date.
+    fn reachOf(self: *Solver, variable: ExprId) std.mem.Allocator.Error![]const ExprId {
+        const allocator = self.inputs.allocator;
+        const known = self.reach.get(variable) orelse {
+            // Bound without a set (`restrict`'s narrowing).
+            const open = try self.openVariables(self.variables.get(variable).?.binding.?);
+            try self.reach.put(allocator, variable, open);
+            return open;
+        };
+        for (known) |member| {
+            if (self.variables.get(member).?.binding != null) break;
+        } else return known;
+        var found: std.ArrayListUnmanaged(ExprId) = .empty;
+        defer found.deinit(allocator);
+        for (known) |member| {
+            if (self.variables.get(member).?.binding == null) {
+                try found.append(allocator, member);
+            } else {
+                try found.appendSlice(allocator, try self.reachOf(member));
+            }
+        }
+        const open = try self.keepSet(found.items);
+        try self.reach.put(allocator, variable, open);
+        return open;
+    }
+
+    /// `found` sorted, each once, in `reach_arena`.
+    fn keepSet(self: *Solver, found: []ExprId) std.mem.Allocator.Error![]const ExprId {
+        if (found.len == 0) return &.{};
+        std.mem.sort(ExprId, found, {}, std.sort.asc(ExprId));
+        var kept: usize = 1;
+        for (found[1..]) |id| {
+            if (id == found[kept - 1]) continue;
+            found[kept] = id;
+            kept += 1;
+        }
+        if (self.reach_arena == null) self.reach_arena = std.heap.ArenaAllocator.init(self.inputs.allocator);
+        return self.reach_arena.?.allocator().dupe(ExprId, found[0..kept]);
     }
 
     fn occurs(self: *Solver, variable: ExprId, expr: ExprId) !bool {

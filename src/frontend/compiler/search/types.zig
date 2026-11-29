@@ -45,7 +45,7 @@ pub const Goal = union(enum) {
     ) !Check.LineAssertion {
         return switch (self) {
             .concrete => |expr| .{ .concrete = expr },
-            .holey => |expr| .{ .holey = try Check.HoleyLine.init(theorem, env, expr) },
+            .holey => |expr| .{ .holey = try Check.HoleyLine.init(theorem, env, expr, null) },
             .implicit_whole_conclusion => .implicit_whole_conclusion,
         };
     }

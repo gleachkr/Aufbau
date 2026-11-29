@@ -10,8 +10,8 @@
 //!   prefix operators, a conclusion grown one rule at a time behind holes,
 //!   and definitions that each apply the previous one twice;
 //! - sharing: doubling chains (`dup` on whole-line holes, on holey shapes,
-//!   inline, and through a definition), and an ACU context of identical
-//!   members.
+//!   inline, through a definition, and from an open goal, so every line's
+//!   shape keeps an unknown), and an ACU context of identical members.
 //!
 //! Every input goes through the compile target's oracles (checkPair). Too
 //! deep is fine as a diagnostic, never as a signal, and time and memory
@@ -47,6 +47,7 @@ const Shape = enum(u8) {
     holey_doubling,
     inline_doubling,
     def_doubling,
+    open_doubling,
     acu_copies,
 };
 
@@ -169,6 +170,19 @@ fn generate(shape: Shape, size: usize, mm0: *std.Io.Writer, auf: *std.Io.Writer)
             }
             for (size + 1..2 * size) |k| try auf.print("l{d}: $ _w $ by fst [l{d}]\n", .{ k, k - 1 });
             try auf.print("l{d}: $ top $ by fst [l{d}]\n", .{ 2 * size, 2 * size - 1 });
+        },
+        .open_doubling => {
+            // As `def_doubling`, from an open goal: line k's shape is the
+            // open goal's hole doubled k times, a DAG of size k that must
+            // be written and interned as one.
+            try mm0.writeAll("theorem thm: $ top $;\n");
+            try header(auf);
+            try auf.writeAll("l1: $ _w $ by ?\n");
+            for (2..size + 2) |k| try auf.print("l{d}: $ _w $ by dupd [l{d}]\n", .{ k, k - 1 });
+            for (size + 2..2 * size + 1) |k| try auf.print("l{d}: $ _w $ by fst [l{d}]\n", .{ k, k - 1 });
+            try auf.print("l{d}: $ top $ by fst [l{d}]\n", .{ 2 * size + 1, 2 * size });
+            // An open goal does not compile.
+            return false;
         },
         .inline_doubling => {
             try mm0.writeAll("theorem thm: $ top $;\n");

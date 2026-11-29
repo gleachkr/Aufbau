@@ -93,6 +93,12 @@ pub const ParsedAssertion = union(enum) {
     holey: *const Expr,
 };
 
+/// What a line's surface nodes are interned as when the walk knows it
+/// already: the parts the pre-pass wrote into a line (`Unknowns`), each
+/// open part as the line hole that stands for it on every line. Lines
+/// that show the same part then intern it once between them.
+pub const LineForms = std.AutoHashMapUnmanaged(*const Expr, ExprId);
+
 /// A holey assertion in both forms: as written, for diagnostics and fills,
 /// and interned once with a line hole for each hole (`internWithLineHoles`),
 /// for the matchers.
@@ -102,15 +108,17 @@ pub const HoleyLine = struct {
     /// hole for it would cost every unhinted inline step.
     interned: ?ExprId,
 
+    /// `surface` interned, its nodes in `known` as `known` holds them.
     pub fn init(
         theorem: *TheoremContext,
         env: *const GlobalEnv,
         surface: *const Expr,
+        known: ?*const LineForms,
     ) !HoleyLine {
         if (surface.* == .hole) return .{ .surface = surface, .interned = null };
         return .{
             .surface = surface,
-            .interned = try internWithLineHoles(theorem, env, surface) orelse
+            .interned = try SurfaceExpr.internHoleyKnown(theorem, env, surface, known, {}, mintLineHole) orelse
                 return error.UnknownSort,
         };
     }

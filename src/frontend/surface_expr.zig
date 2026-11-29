@@ -108,7 +108,8 @@ pub fn containsStructuralHole(
 /// Intern a holey surface into `theorem`, with `mint(context, theorem,
 /// sort_name, name)` in place of each hole (`name` is a named unknown's
 /// token, null for an anonymous hole). Null when a hole's sort is unknown or
-/// `mint` declines it. A hole-free subtree is interned as parsed.
+/// `mint` declines it. A node the surface shares is interned once: a hole
+/// met twice is one mint, and a shared part costs one walk.
 pub fn internHoley(
     theorem: *TheoremContext,
     env: *const GlobalEnv,
@@ -116,23 +117,52 @@ pub fn internHoley(
     context: anytype,
     comptime mint: fn (@TypeOf(context), *TheoremContext, []const u8, ?[]const u8) anyerror!?ExprId,
 ) anyerror!?ExprId {
-    if (!containsHole(expr)) return try theorem.internParsedExpr(expr);
-    switch (expr.*) {
-        .hole => |hole| {
+    return internHoleyKnown(theorem, env, expr, null, context, mint);
+}
+
+/// `internHoley`, with each node `known` holds interned as it holds it.
+pub fn internHoleyKnown(
+    theorem: *TheoremContext,
+    env: *const GlobalEnv,
+    expr: *const Expr,
+    known: ?*const std.AutoHashMapUnmanaged(*const Expr, ExprId),
+    context: anytype,
+    comptime mint: fn (@TypeOf(context), *TheoremContext, []const u8, ?[]const u8) anyerror!?ExprId,
+) anyerror!?ExprId {
+    var interned: std.AutoHashMapUnmanaged(*const Expr, ExprId) = .empty;
+    defer interned.deinit(theorem.allocator);
+    return internHoleyIn(theorem, env, expr, known, context, mint, &interned);
+}
+
+fn internHoleyIn(
+    theorem: *TheoremContext,
+    env: *const GlobalEnv,
+    expr: *const Expr,
+    known: ?*const std.AutoHashMapUnmanaged(*const Expr, ExprId),
+    context: anytype,
+    comptime mint: fn (@TypeOf(context), *TheoremContext, []const u8, ?[]const u8) anyerror!?ExprId,
+    interned: *std.AutoHashMapUnmanaged(*const Expr, ExprId),
+) anyerror!?ExprId {
+    if (known) |forms| if (forms.get(expr)) |id| return id;
+    if (interned.get(expr)) |id| return id;
+    const id = switch (expr.*) {
+        .variable => try theorem.internParsedExpr(expr),
+        .hole => |hole| blk: {
             const sort_name = sortNameById(env, hole.sort) orelse return null;
-            return try mint(context, theorem, sort_name, hole.name);
+            break :blk (try mint(context, theorem, sort_name, hole.name)) orelse return null;
         },
-        .variable => unreachable,
-        .term => |term| {
+        .term => |term| blk: {
             const args = try theorem.allocator.alloc(ExprId, term.args.len);
             defer theorem.allocator.free(args);
             for (term.args, 0..) |arg, idx| {
-                args[idx] = (try internHoley(theorem, env, arg, context, mint)) orelse
+                args[idx] = (try internHoleyIn(theorem, env, arg, known, context, mint, interned)) orelse
                     return null;
             }
-            return try theorem.interner.internApp(term.id, args);
+            break :blk try theorem.interner.internApp(term.id, args);
         },
-    }
+    };
+    try interned.put(theorem.allocator, expr, id);
+    return id;
 }
 
 /// Intern a holey surface with each hole replaced by its sort's structural
