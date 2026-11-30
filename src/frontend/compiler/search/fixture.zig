@@ -20,6 +20,7 @@ const Holes = @import("../holes.zig");
 const DiagnosticSink = @import("../diagnostic_sink.zig").DiagnosticSink;
 const Analyze = @import("../pipeline/analyze.zig");
 const TheoryState = @import("../theory_state.zig").TheoryState;
+const tactic = @import("./tactic.zig");
 const Goal = types.Goal;
 const Context = types.Context;
 const NameExprMap = types.NameExprMap;
@@ -46,6 +47,7 @@ pub fn fixtureForSourceTarget(
     proof_src: []const u8,
     target: SourceTarget,
     known_bodies: ?ProofScript.KnownBodies,
+    tactics: ?*const tactic.Registry,
 ) !Fixture {
     // The analysis walk, which recovers from a broken statement or local
     // item by dropping it, so a broken statement earlier in the file
@@ -53,7 +55,7 @@ pub fn fixtureForSourceTarget(
     // checks no proof, so an unfinished one before the target is no trouble.
     // Its proof stream is lenient like the target's parse, so the target
     // lemma's span matches.
-    const point = try Analyze.blockPoint(allocator, mm0_src, proof_src, target.block, known_bodies);
+    const point = try Analyze.blockPoint(allocator, mm0_src, proof_src, target.block, known_bodies, tactics);
     return .{
         .theory = point.theory,
         .assertion = point.assertion,
@@ -109,6 +111,7 @@ pub fn searchContext(
         .parser = &fixture.theory.parser,
         .env = &fixture.theory.env,
         .registry = &fixture.theory.registry,
+        .provider_states = &fixture.theory.provider_states,
         .rule_catalog = &fixture.theory.rule_catalog,
         .fresh_bindings = &fixture.theory.fresh_bindings,
         .freshen_bindings = &fixture.theory.freshen_bindings,

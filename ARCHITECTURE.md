@@ -1147,8 +1147,11 @@ metadata for:
 - structural ACUI combiner metadata, indexed by head term
 - normalization specs for theorem applications
 - fallback and alpha rules
-- `@auto` forward, eager, and bridge enrollment
-- `@conversion` theorem/definition enrollment and directed `@compute` rules
+
+Annotations only the search tactics read are not here. `@auto`,
+`@conversion` and `@compute` are directives their tactic providers register
+(`compiler/search/tactic.zig`, `compiler/search/auto_rules.zig`,
+`compiler/search/conversion/rules.zig`); what they record is kept per theory in `TheoryState.provider_states`.
 
 ### Normalizer
 

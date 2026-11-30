@@ -26,7 +26,13 @@ pub const ProofScript = mm0.ProofScript;
 
 pub const RewriteRegistry = mm0.RewriteRegistry.RewriteRegistry;
 
-pub const ConversionRole = mm0.RewriteRegistry.ConversionRole;
+pub const tactic = mm0.CompilerSupport.Search.tactic;
+
+pub const AutoRules = mm0.CompilerSupport.Search.auto_rules.AutoRules;
+
+pub const ConversionRules = mm0.CompilerSupport.Search.conversion_rules.ConversionRules;
+
+pub const ConversionRole = mm0.CompilerSupport.Search.conversion_rules.ConversionRole;
 
 pub const CompilerMetadata = mm0.CompilerSupport.Metadata;
 
@@ -83,6 +89,8 @@ pub fn replaceOnceOwned(
 pub const AnnotatedMetadata = struct {
     env: FrontendEnv.GlobalEnv,
     registry: RewriteRegistry,
+    /// What the built-in providers' directives recorded.
+    states: tactic.States,
     fresh_bindings: std.AutoHashMap(
         u32,
         []const CompilerMetadata.FreshDecl,
@@ -100,7 +108,10 @@ pub fn processAnnotatedMetadata(
     src: []const u8,
 ) !AnnotatedMetadata {
     var parser = MM0Parser.init(src, allocator);
+    const providers = try allocator.create(tactic.Registry);
+    providers.* = try tactic.Registry.initBuiltin(allocator);
     var result = AnnotatedMetadata{
+        .states = try tactic.States.init(allocator, providers),
         .env = FrontendEnv.GlobalEnv.init(allocator),
         .registry = RewriteRegistry.init(allocator),
         .fresh_bindings = std.AutoHashMap(
@@ -137,6 +148,7 @@ pub fn processAnnotatedMetadata(
                     null,
                     &result.env,
                     &result.registry,
+                    &result.states,
                     term_stmt,
                     parser.last_annotations,
                     parser.last_annotation_spans,
@@ -150,6 +162,7 @@ pub fn processAnnotatedMetadata(
                     &parser,
                     &result.env,
                     &result.registry,
+                    &result.states,
                     &result.fresh_bindings,
                     &result.freshen_bindings,
                     &result.views,

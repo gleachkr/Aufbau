@@ -40,7 +40,7 @@ pub fn ofBlock(
     var found: HoleInferenceSink = .{ .allocator = allocator, .fills = fills };
     errdefer found.deinit();
 
-    var point = Analyze.blockPoint(work, mm0_src, proof_src, block, known_bodies) catch |err| switch (err) {
+    var point = Analyze.blockPoint(work, mm0_src, proof_src, block, known_bodies, null) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return found,
     };

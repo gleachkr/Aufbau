@@ -34,8 +34,28 @@ pub const WarningSnapshot = struct {
     }
 };
 
-pub const TermRecoverySnapshot = struct {
+const ProviderStates = @import("../search/tactic.zig").States;
+
+/// The annotation data a declaration may add to, copied before it.
+const AnnotationSnapshot = struct {
     registry: RewriteRegistry,
+    provider_states: ProviderStates,
+
+    fn capture(allocator: std.mem.Allocator, state: *const TheoryState) !AnnotationSnapshot {
+        return .{
+            .registry = try state.registry.clone(allocator),
+            .provider_states = try state.provider_states.clone(allocator),
+        };
+    }
+
+    fn restore(self: AnnotationSnapshot, state: *TheoryState) void {
+        state.registry = self.registry;
+        state.provider_states = self.provider_states;
+    }
+};
+
+pub const TermRecoverySnapshot = struct {
+    annotations: AnnotationSnapshot,
     term_count: usize,
 
     pub fn capture(
@@ -43,7 +63,7 @@ pub const TermRecoverySnapshot = struct {
         state: *const TheoryState,
     ) !TermRecoverySnapshot {
         return .{
-            .registry = try state.registry.clone(allocator),
+            .annotations = try AnnotationSnapshot.capture(allocator, state),
             .term_count = state.env.terms.items.len,
         };
     }
@@ -52,7 +72,7 @@ pub const TermRecoverySnapshot = struct {
         self: TermRecoverySnapshot,
         state: *TheoryState,
     ) void {
-        state.registry = self.registry;
+        self.annotations.restore(state);
     }
 
     pub fn discardTerm(
@@ -71,11 +91,11 @@ pub const TermRecoverySnapshot = struct {
 /// Taken just before a declaration is registered, to undo what a failed
 /// registration left behind. Its @fresh, @freshen and @view entries are
 /// stored under the new rule's id only, so undoing them is removing that
-/// id. The registry is copied only when the declaration has directives:
-/// without any, registration writes to the registry only once every check
-/// has passed (`RewriteRegistry.checkDeclaredMember`).
+/// id. The annotation data is copied only when the declaration has
+/// directives: without any, registration writes to the registry only once
+/// every check has passed (`RewriteRegistry.checkDeclaredMember`).
 pub const AssertionRecoverySnapshot = struct {
-    registry: ?RewriteRegistry,
+    annotations: ?AnnotationSnapshot,
     rule_count: usize,
 
     pub fn capture(
@@ -84,8 +104,8 @@ pub const AssertionRecoverySnapshot = struct {
         annotations: []const []const u8,
     ) !AssertionRecoverySnapshot {
         return .{
-            .registry = if (Metadata.hasDirective(annotations))
-                try state.registry.clone(allocator)
+            .annotations = if (Metadata.hasDirective(annotations))
+                try AnnotationSnapshot.capture(allocator, state)
             else
                 null,
             .rule_count = state.env.rules.items.len,
@@ -96,7 +116,7 @@ pub const AssertionRecoverySnapshot = struct {
         self: AssertionRecoverySnapshot,
         state: *TheoryState,
     ) void {
-        if (self.registry) |registry| state.registry = registry;
+        if (self.annotations) |annotations| annotations.restore(state);
         const rule_id: u32 = @intCast(self.rule_count);
         _ = state.fresh_bindings.remove(rule_id);
         _ = state.freshen_bindings.remove(rule_id);

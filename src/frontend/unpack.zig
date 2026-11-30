@@ -167,7 +167,7 @@ fn blockPoint(
     block: ProofBlock,
     known_bodies: ?ProofScript.KnownBodies,
 ) std.mem.Allocator.Error!?Analyze.BlockPoint {
-    return Analyze.blockPoint(allocator, mm0_src, proof_src, block, known_bodies) catch |err| switch (err) {
+    return Analyze.blockPoint(allocator, mm0_src, proof_src, block, known_bodies, null) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return null,
     };

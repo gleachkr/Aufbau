@@ -6,6 +6,9 @@ const FrontendEnv = helpers.FrontendEnv;
 const MM0Parser = helpers.MM0Parser;
 const RewriteRegistry = helpers.RewriteRegistry;
 const ConversionRole = helpers.ConversionRole;
+const tactic = helpers.tactic;
+const AutoRules = helpers.AutoRules;
+const ConversionRules = helpers.ConversionRules;
 const CompilerMetadata = helpers.CompilerMetadata;
 const readProofCase = helpers.readProofCase;
 const processAnnotatedMetadata = helpers.processAnnotatedMetadata;
@@ -247,10 +250,10 @@ test "compiler stores auto forward annotations" {
     const rule_id = metadata.env.getRuleId("top_i") orelse {
         return error.MissingRule;
     };
-    try std.testing.expect(metadata.registry.isAutoForwardRule(rule_id));
+    try std.testing.expect(metadata.states.get(AutoRules).?.isForward(rule_id));
     try std.testing.expectEqual(
         @as(usize, 1),
-        metadata.registry.autoForwardRuleCount(),
+        metadata.states.get(AutoRules).?.forwardCount(),
     );
 }
 
@@ -272,11 +275,11 @@ test "compiler stores auto eager annotations (default priority)" {
     };
     try std.testing.expectEqual(
         @as(?u8, 1),
-        metadata.registry.eagerPriority(rule_id),
+        metadata.states.get(AutoRules).?.eagerPriority(rule_id),
     );
     try std.testing.expectEqual(
         @as(usize, 1),
-        metadata.registry.autoEagerRuleCount(),
+        metadata.states.get(AutoRules).?.eagerCount(),
     );
 }
 
@@ -298,7 +301,7 @@ test "compiler stores auto eager annotations with explicit priority" {
     };
     try std.testing.expectEqual(
         @as(?u8, 3),
-        metadata.registry.eagerPriority(rule_id),
+        metadata.states.get(AutoRules).?.eagerPriority(rule_id),
     );
 }
 
@@ -357,7 +360,7 @@ test "compiler accepts auto bridge on a rule with a hypothesis" {
     defer arena.deinit();
     var metadata = try processAnnotatedMetadata(arena.allocator(), mm0_src);
     const rule_id = metadata.env.getRuleId("mp") orelse return error.MissingRule;
-    try std.testing.expect(metadata.registry.isAutoBridgeRule(rule_id));
+    try std.testing.expect(metadata.states.get(AutoRules).?.isBridge(rule_id));
 }
 
 test "compiler rejects auto bridge on a hypothesis-free rule" {
@@ -389,10 +392,10 @@ test "compiler accepts tab-separated auto forward annotations" {
     const rule_id = metadata.env.getRuleId("top_i") orelse {
         return error.MissingRule;
     };
-    try std.testing.expect(metadata.registry.isAutoForwardRule(rule_id));
+    try std.testing.expect(metadata.states.get(AutoRules).?.isForward(rule_id));
     try std.testing.expectEqual(
         @as(usize, 1),
-        metadata.registry.autoForwardRuleCount(),
+        metadata.states.get(AutoRules).?.forwardCount(),
     );
 }
 
@@ -468,7 +471,7 @@ test "compiler stores conversion annotations with direction flags" {
     defer arena.deinit();
 
     var metadata = try processAnnotatedMetadata(arena.allocator(), mm0_src);
-    const rules = metadata.registry.conversionRules();
+    const rules = metadata.states.get(ConversionRules).?.conversions.items;
     try std.testing.expectEqual(@as(usize, 2), rules.len);
 
     const comm_id = metadata.env.getRuleId("an_comm") orelse {
@@ -627,7 +630,7 @@ test "compiler enrolls conversion rules with hypotheses as premises" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var metadata = try processAnnotatedMetadata(arena.allocator(), mm0_src);
-    const rules = metadata.registry.conversionRules();
+    const rules = metadata.states.get(ConversionRules).?.conversions.items;
     try std.testing.expectEqual(@as(usize, 1), rules.len);
     try std.testing.expectEqual(@as(usize, 1), rules[0].premises.len);
     try std.testing.expect(rules[0].premises[0] == .binder);
@@ -685,7 +688,7 @@ test "compiler stores a valid alpha conversion annotation with its slots" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var metadata = try processAnnotatedMetadata(arena.allocator(), mm0_src);
-    const rules = metadata.registry.conversionRules();
+    const rules = metadata.states.get(ConversionRules).?.conversions.items;
     try std.testing.expectEqual(@as(usize, 1), rules.len);
     try std.testing.expect(rules[0].role == .alpha);
     try std.testing.expectEqual(@as(u32, 0), rules[0].alpha_old_slot);
@@ -780,7 +783,7 @@ test "compiler stores conversion role annotations as both-direction rules" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var metadata = try processAnnotatedMetadata(arena.allocator(), mm0_src);
-    const rules = metadata.registry.conversionRules();
+    const rules = metadata.states.get(ConversionRules).?.conversions.items;
     try std.testing.expectEqual(@as(usize, 2), rules.len);
 
     const an_id = metadata.env.term_names.get("an") orelse {
@@ -809,7 +812,7 @@ test "compiler accepts assoc certificates in either orientation" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var metadata = try processAnnotatedMetadata(arena.allocator(), mm0_src);
-    const rules = metadata.registry.conversionRules();
+    const rules = metadata.states.get(ConversionRules).?.conversions.items;
     try std.testing.expectEqual(@as(usize, 1), rules.len);
     try std.testing.expectEqual(ConversionRole.assoc, rules[0].role);
 }
@@ -830,7 +833,7 @@ test "compiler accepts one role certificate per law per operator" {
     var metadata = try processAnnotatedMetadata(arena.allocator(), mm0_src);
     try std.testing.expectEqual(
         @as(usize, 2),
-        metadata.registry.conversionRules().len,
+        metadata.states.get(ConversionRules).?.conversions.items.len,
     );
 }
 
@@ -943,7 +946,7 @@ test "compiler stores def conversion orientations" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var metadata = try processAnnotatedMetadata(arena.allocator(), mm0_src);
-    const rules = metadata.registry.defConversionRules();
+    const rules = metadata.states.get(ConversionRules).?.defs.items;
     try std.testing.expectEqual(@as(usize, 3), rules.len);
 
     const dup_id = metadata.env.term_names.get("dup") orelse {
@@ -1135,15 +1138,6 @@ fn registerEveryFamily(
     key: u32,
     sort_name: []const u8,
 ) !void {
-    const Registry = mm0.RewriteRegistry;
-    const rule = Registry.ConversionRule{
-        .rule_id = key,
-        .lhs = .{ .binder = 0 },
-        .rhs = .{ .binder = 0 },
-        .num_binders = 1,
-        .ltr = true,
-        .rtl = false,
-    };
     try registry.relations.put(sort_name, .{
         .sort_name = sort_name,
         .rel_term_name = "iff",
@@ -1178,16 +1172,32 @@ fn registerEveryFamily(
         .num_binders = 0,
     });
     try registry.fallbacks.put(key, key);
-    try registry.auto_forward_rules.put(key, {});
-    try registry.auto_eager_rules.put(key, 1);
     try registry.acui_by_head.put(key, .{
         .unit_term_name = "unit",
         .assoc_name = "assoc",
         .comm_name = null,
         .idem_name = null,
     });
-    try registry.conversions.append(registry.allocator, rule);
-    try registry.def_conversions.append(registry.allocator, .{
+}
+
+// One entry in every collection of the built-in providers' states.
+fn recordEveryProviderFamily(states: *const tactic.States, key: u32) !void {
+    const allocator = states.allocator;
+    const auto = states.get(AutoRules).?;
+    try auto.forward.put(allocator, key, {});
+    try auto.eager.put(allocator, key, 1);
+    try auto.bridge.put(allocator, key, {});
+    const rule: mm0.CompilerSupport.Search.conversion_rules.ConversionRule = .{
+        .rule_id = key,
+        .lhs = .{ .binder = 0 },
+        .rhs = .{ .binder = 0 },
+        .num_binders = 1,
+        .ltr = true,
+        .rtl = false,
+    };
+    const conversion = states.get(ConversionRules).?;
+    try conversion.conversions.append(allocator, rule);
+    try conversion.defs.append(allocator, .{
         .term_id = key,
         .lhs = .{ .binder = 0 },
         .rhs = .{ .binder = 0 },
@@ -1195,7 +1205,39 @@ fn registerEveryFamily(
         .fold = true,
         .unfold = false,
     });
-    try registry.computes.append(registry.allocator, rule);
+    try conversion.computes.append(allocator, rule);
+}
+
+fn expectEveryProviderFamilyCount(states: *const tactic.States, expected: usize) !void {
+    const expectEqual = std.testing.expectEqual;
+    const auto = states.get(AutoRules).?;
+    try expectEqual(expected, auto.forwardCount());
+    try expectEqual(expected, auto.eagerCount());
+    try expectEqual(expected, auto.bridge.count());
+    const conversion = states.get(ConversionRules).?;
+    try expectEqual(expected, conversion.conversions.items.len);
+    try expectEqual(expected, conversion.defs.items.len);
+    try expectEqual(expected, conversion.computes.items.len);
+}
+
+test "provider states clone is independent for every rule family" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    var providers = try tactic.Registry.initBuiltin(allocator);
+    const live = try tactic.States.init(allocator, &providers);
+    try recordEveryProviderFamily(&live, 1);
+    // What a failed declaration restores: later records must not reach it.
+    const snapshot = try live.clone(allocator);
+    try recordEveryProviderFamily(&live, 2);
+
+    try expectEveryProviderFamilyCount(&live, 2);
+    try expectEveryProviderFamilyCount(&snapshot, 1);
+    const conversion = snapshot.get(ConversionRules).?;
+    try std.testing.expectEqual(@as(u32, 1), conversion.conversions.items[0].rule_id);
+    try std.testing.expectEqual(@as(u32, 1), conversion.computes.items[0].rule_id);
+    try std.testing.expectEqual(@as(u32, 1), conversion.defs.items[0].term_id);
 }
 
 fn expectEveryFamilyCount(
@@ -1208,12 +1250,7 @@ fn expectEveryFamilyCount(
     try expectEqual(expected, registry.alpha_by_head.get(7).?.items.len);
     try expectEqual(expected, registry.congr_by_head.count());
     try expectEqual(expected, registry.fallbacks.count());
-    try expectEqual(expected, registry.auto_forward_rules.count());
-    try expectEqual(expected, registry.auto_eager_rules.count());
     try expectEqual(expected, registry.acui_by_head.count());
-    try expectEqual(expected, registry.conversionRules().len);
-    try expectEqual(expected, registry.defConversionRules().len);
-    try expectEqual(expected, registry.computeRules().len);
 }
 
 test "rewrite registry clone is independent for every rule family" {
@@ -1231,12 +1268,6 @@ test "rewrite registry clone is independent for every rule family" {
 
     try expectEveryFamilyCount(&live, 2);
     try expectEveryFamilyCount(&snapshot, 1);
-    try std.testing.expectEqual(@as(u32, 1), snapshot.conversionRules()[0].rule_id);
-    try std.testing.expectEqual(@as(u32, 1), snapshot.computeRules()[0].rule_id);
-    try std.testing.expectEqual(
-        @as(u32, 1),
-        snapshot.defConversionRules()[0].term_id,
-    );
     try std.testing.expectEqual(
         @as(u32, 1),
         snapshot.rewrites_by_head.get(7).?.items[0].rule_id,
@@ -1259,6 +1290,9 @@ test "auto forward annotation is unavailable before its rule" {
     var parser = MM0Parser.init(mm0_src, allocator);
     var env = FrontendEnv.GlobalEnv.init(allocator);
     var registry = RewriteRegistry.init(allocator);
+    var providers = try tactic.Registry.initBuiltin(allocator);
+    const states = try tactic.States.init(allocator, &providers);
+    const auto_rules = states.get(AutoRules).?;
     var fresh_bindings = std.AutoHashMap(
         u32,
         []const CompilerMetadata.FreshDecl,
@@ -1291,6 +1325,7 @@ test "auto forward annotation is unavailable before its rule" {
                     null,
                     &env,
                     &registry,
+                    &states,
                     term_stmt,
                     parser.last_annotations,
                     parser.last_annotation_spans,
@@ -1303,6 +1338,7 @@ test "auto forward annotation is unavailable before its rule" {
                     &parser,
                     &env,
                     &registry,
+                    &states,
                     &fresh_bindings,
                     &freshen_bindings,
                     &views,
@@ -1316,11 +1352,11 @@ test "auto forward annotation is unavailable before its rule" {
                     const early = env.getRuleId("early") orelse {
                         return error.MissingRule;
                     };
-                    try std.testing.expect(!registry.isAutoForwardRule(early));
+                    try std.testing.expect(!auto_rules.isForward(early));
                     try std.testing.expect(env.getRuleId("late") == null);
                     try std.testing.expectEqual(
                         @as(usize, 0),
-                        registry.autoForwardRuleCount(),
+                        auto_rules.forwardCount(),
                     );
                 }
             },
@@ -1328,5 +1364,5 @@ test "auto forward annotation is unavailable before its rule" {
     }
 
     const late = env.getRuleId("late") orelse return error.MissingRule;
-    try std.testing.expect(registry.isAutoForwardRule(late));
+    try std.testing.expect(auto_rules.isForward(late));
 }

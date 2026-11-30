@@ -1254,7 +1254,7 @@ test "a check keeps no inline conclusion from an aborted fallback attempt" {
     const arena = arena_state.allocator();
     const inline_start = std.mem.indexOf(u8, proof_src, "top_i []").?;
     const block = (try mm0.ProofScript.blockTouching(arena, proof_src, inline_start)).?;
-    var point = try mm0.CompilerSupport.Analyze.blockPoint(arena, mm0_src, proof_src, block, null);
+    var point = try mm0.CompilerSupport.Analyze.blockPoint(arena, mm0_src, proof_src, block, null, null);
     try point.checkAlone(arena, mm0_src, proof_src, block, .{ .inline_conclusions = &sink });
 
     // `outer_bad` elaborates the inline `top_i []` before its hypothesis

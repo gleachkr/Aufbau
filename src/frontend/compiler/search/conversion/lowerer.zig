@@ -19,6 +19,9 @@ const TheoremContext = expr_mod.TheoremContext;
 const ViewTrace = @import("../../../view_trace.zig");
 const rewrite_registry = @import("../../../rewrite_registry.zig");
 const ResolvedRelation = rewrite_registry.ResolvedRelation;
+const conversion_rules = @import("./rules.zig");
+const ConversionRules = conversion_rules.ConversionRules;
+const ConversionRule = conversion_rules.ConversionRule;
 const TemplateExpr = @import("../../../rules.zig").TemplateExpr;
 const templateBinderMask = @import("../../../rules.zig").templateBinderMask;
 const Context = types.Context;
@@ -1367,13 +1370,14 @@ pub const Lowerer = struct {
     fn conversionRuleById(
         self: *Lowerer,
         rule_id: u32,
-    ) ?rewrite_registry.ConversionRule {
-        for (self.context.registry.conversionRules()) |conv| {
+    ) ?ConversionRule {
+        const rules = ConversionRules.of(self.context.provider_states);
+        for (rules.conversions.items) |conv| {
             if (conv.rule_id == rule_id) return conv;
         }
         // `@compute` enrollments cite through the same rule id space and
         // lower identically (their unions are ordinary rule unions).
-        for (self.context.registry.computeRules()) |comp| {
+        for (rules.computes.items) |comp| {
             if (comp.rule_id == rule_id) return comp;
         }
         return null;
@@ -1425,7 +1429,7 @@ pub const Lowerer = struct {
         const rule_id = step.source.rule;
         const sides: struct { lhs: TemplateExpr, rhs: TemplateExpr } =
             if (conversion.defRuleTermId(rule_id)) |term_id| blk: {
-                const def_conv = self.context.registry.defConversionByTerm(
+                const def_conv = ConversionRules.of(self.context.provider_states).defByTerm(
                     term_id,
                 ) orelse return null;
                 break :blk .{ .lhs = def_conv.lhs, .rhs = def_conv.rhs };

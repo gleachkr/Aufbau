@@ -37,6 +37,7 @@ const CompilerDiag = @import("../../diag.zig");
 const CompilerContext = @import("../context.zig").CompilerContext;
 const CompilerLints = @import("../lints.zig");
 const TheoryState = @import("../theory_state.zig").TheoryState;
+const tactic = @import("../search/tactic.zig");
 const CheckMemo = @import("../check_memo.zig").CheckMemo;
 const Diagnostic = CompilerDiag.Diagnostic;
 const DiagnosticSource = CompilerDiag.DiagnosticSource;
@@ -209,6 +210,7 @@ pub fn registerTerm(
     parser: *const MM0Parser,
     env: *GlobalEnv,
     registry: *RewriteRegistry,
+    states: *const tactic.States,
     term_stmt: TermStmt,
     site: DeclarationSite,
 ) !void {
@@ -239,6 +241,7 @@ pub fn registerTerm(
             ctx,
             env,
             registry,
+            states,
             term_stmt,
             parser.last_annotations,
             parser.last_annotation_spans,
@@ -247,6 +250,7 @@ pub fn registerTerm(
             ctx,
             env,
             registry,
+            states,
             term_stmt,
             item.annotations,
             &.{},
@@ -319,6 +323,7 @@ pub fn registerAssertion(
         &theory.parser,
         env,
         &theory.registry,
+        &theory.provider_states,
         &theory.fresh_bindings,
         &theory.freshen_bindings,
         &theory.views,
@@ -815,6 +820,7 @@ pub fn processLocalProofItem(
             &theory.parser,
             &theory.env,
             &theory.registry,
+            &theory.provider_states,
             def,
             emit,
         ),
@@ -1016,6 +1022,7 @@ pub fn processLocalDefItem(
     parser: *MM0Parser,
     env: *GlobalEnv,
     registry: *RewriteRegistry,
+    states: *const tactic.States,
     def: DefItem,
     emit: ?*Output,
 ) !void {
@@ -1082,6 +1089,7 @@ pub fn processLocalDefItem(
         parser,
         env,
         registry,
+        states,
         term_stmt,
         .{ .proof = .{
             .annotations = def.annotations,

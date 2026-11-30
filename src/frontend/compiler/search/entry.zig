@@ -16,6 +16,7 @@ const RuleApplication = ProofScript.RuleApplication;
 const Ref = ProofScript.Ref;
 const CompilerContext = @import("../context.zig").CompilerContext;
 const Check = @import("../check.zig");
+const AutoRules = @import("./auto_rules.zig").AutoRules;
 const Goal = types.Goal;
 const Context = types.Context;
 const NameExprMap = types.NameExprMap;
@@ -84,7 +85,7 @@ pub fn generateTopLevel(
     // `@auto forward` rules.
     var derived_pool: ?types.DerivedPool = null;
     defer if (derived_pool) |*dpool| dpool.deinit();
-    if (session.context.registry.autoForwardRuleCount() > 0) {
+    if (AutoRules.of(session.context.provider_states).forwardCount() > 0) {
         derived_pool = try saturateForward(session, theorem, &work_theorem, options);
     }
 

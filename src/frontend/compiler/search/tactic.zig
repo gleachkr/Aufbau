@@ -7,12 +7,21 @@
 //! (`proof_script.isSearchPlaceholderRuleName`); which names mean something
 //! is decided here, at run time.
 //!
-//! A `Provider` is a module that registers any number of tactics. The
-//! providers compiled in are listed in `providers.zig`; a host may also
-//! build a `Registry` from providers of its own.
+//! A `Provider` is a module that registers any number of tactics, and the
+//! annotation directives (`@auto`) that feed them. The providers compiled
+//! in are listed in `providers.zig`; a host may also build a `Registry`
+//! from providers of its own.
+//!
+//! A directive is read during every walk of a theory, compile included: it
+//! validates its declaration and records what its tactics need in the
+//! provider's `States` slot. An annotation no provider registered is
+//! unknown, and warns.
 
 const std = @import("std");
+const Allocator = std.mem.Allocator;
 const SourceSuggestions = @import("./types.zig").SourceSuggestions;
+const GlobalEnv = @import("../../env.zig").GlobalEnv;
+const RewriteRegistry = @import("../../rewrite_registry.zig").RewriteRegistry;
 
 /// The call a tactic runs in: the marker, its goal, and the theory and
 /// proof around it (`source.zig`).
@@ -47,7 +56,108 @@ pub const Tactic = struct {
     }
 };
 
-pub const RegisterError = std.mem.Allocator.Error || error{DuplicateTactic};
+/// What a declaration is, for the directives that may annotate it.
+pub const Attach = enum { term, assertion };
+
+/// The declaration a directive annotates, and the theory so far.
+pub const DirectiveSite = struct {
+    env: *const GlobalEnv,
+    /// The annotations the checker reads (`@relation`, `@acui`, ...).
+    registry: *const RewriteRegistry,
+    /// Where the handler records; `states.allocator` lives as long.
+    states: *const States,
+    attach: Attach,
+    /// The annotated declaration's name, already in `env`.
+    name: []const u8,
+    /// The annotation's text after the directive's name.
+    args: []const u8,
+};
+
+pub const Directive = struct {
+    /// As written, with its `@`: `@auto`.
+    name: []const u8,
+    /// One line for a completion list.
+    summary: []const u8,
+    /// The declarations it may annotate.
+    term: bool = false,
+    assertion: bool = false,
+    /// Handed back to `handle`.
+    ctx: ?*anyopaque = null,
+    /// Validate and record one annotation. An error rejects the
+    /// declaration.
+    handle: *const fn (ctx: ?*anyopaque, site: *const DirectiveSite) anyerror!void,
+
+    pub fn attaches(self: *const Directive, attach: Attach) bool {
+        return switch (attach) {
+            .term => self.term,
+            .assertion => self.assertion,
+        };
+    }
+};
+
+/// A provider's data about one theory: what its directives recorded for
+/// its tactics. The spec's address is the key the data is found under.
+pub const StateSpec = struct {
+    /// An empty state.
+    create: *const fn (allocator: Allocator) Allocator.Error!*anyopaque,
+    /// An independent copy. A failed declaration is undone by putting back
+    /// the copy taken before it.
+    clone: *const fn (state: *const anyopaque, allocator: Allocator) Allocator.Error!*anyopaque,
+};
+
+/// The spec of a state type `T`: a struct whose fields all default (the
+/// empty state) and that has `clone(*const T, Allocator) Allocator.Error!T`.
+/// `T` keeps it as `pub const state_spec`, which is what `States.get`
+/// looks for.
+pub fn stateSpec(comptime T: type) StateSpec {
+    const fns = struct {
+        fn create(allocator: Allocator) Allocator.Error!*anyopaque {
+            const state = try allocator.create(T);
+            state.* = .{};
+            return state;
+        }
+        fn clone(state: *const anyopaque, allocator: Allocator) Allocator.Error!*anyopaque {
+            const from: *const T = @ptrCast(@alignCast(state));
+            const copy = try allocator.create(T);
+            copy.* = try from.clone(allocator);
+            return copy;
+        }
+    };
+    return .{ .create = fns.create, .clone = fns.clone };
+}
+
+/// One theory's provider states, a slot per `StateSpec` of the registry.
+/// Nothing is freed singly: `allocator` is the theory's arena.
+pub const States = struct {
+    allocator: Allocator,
+    registry: *const Registry,
+    slots: []*anyopaque,
+
+    pub fn init(allocator: Allocator, registry: *const Registry) Allocator.Error!States {
+        const slots = try allocator.alloc(*anyopaque, registry.states.items.len);
+        for (slots, registry.states.items) |*slot, spec| slot.* = try spec.create(allocator);
+        return .{ .allocator = allocator, .registry = registry, .slots = slots };
+    }
+
+    pub fn clone(self: *const States, allocator: Allocator) Allocator.Error!States {
+        const slots = try allocator.alloc(*anyopaque, self.slots.len);
+        for (slots, self.slots, self.registry.states.items) |*slot, state, spec| {
+            slot.* = try spec.clone(state, allocator);
+        }
+        return .{ .allocator = allocator, .registry = self.registry, .slots = slots };
+    }
+
+    /// The state of type `T`; null when no provider of the registry
+    /// registered `T.state_spec`.
+    pub fn get(self: *const States, comptime T: type) ?*T {
+        for (self.registry.states.items, self.slots) |spec, state| {
+            if (spec == &T.state_spec) return @ptrCast(@alignCast(state));
+        }
+        return null;
+    }
+};
+
+pub const RegisterError = Allocator.Error || error{ DuplicateTactic, DuplicateDirective };
 
 pub const Provider = struct {
     name: []const u8,
@@ -57,11 +167,14 @@ pub const Provider = struct {
     register: *const fn (registry: *Registry, ctx: ?*anyopaque) RegisterError!void,
 };
 
-/// The tactics a host offers, in the order they were registered. The
-/// descriptors' strings belong to their providers and outlive the registry.
+/// The tactics and directives a host offers, in the order they were
+/// registered. The descriptors' strings and the state specs belong to
+/// their providers and outlive the registry.
 pub const Registry = struct {
     allocator: std.mem.Allocator,
     tactics: std.ArrayListUnmanaged(Tactic) = .empty,
+    directives: std.ArrayListUnmanaged(Directive) = .empty,
+    states: std.ArrayListUnmanaged(*const StateSpec) = .empty,
 
     pub fn init(
         allocator: std.mem.Allocator,
@@ -80,6 +193,8 @@ pub const Registry = struct {
 
     pub fn deinit(self: *Registry) void {
         self.tactics.deinit(self.allocator);
+        self.directives.deinit(self.allocator);
+        self.states.deinit(self.allocator);
         self.* = undefined;
     }
 
@@ -95,6 +210,28 @@ pub const Registry = struct {
             if (std.mem.eql(u8, tactic.marker, marker)) return tactic;
         }
         return null;
+    }
+
+    pub fn addDirective(self: *Registry, directive: Directive) RegisterError!void {
+        std.debug.assert(std.mem.startsWith(u8, directive.name, "@"));
+        if (self.findDirective(directive.name) != null) return error.DuplicateDirective;
+        try self.directives.append(self.allocator, directive);
+    }
+
+    /// The directive written `name` (`@auto`), if one is registered.
+    pub fn findDirective(self: *const Registry, name: []const u8) ?*const Directive {
+        for (self.directives.items) |*directive| {
+            if (std.mem.eql(u8, directive.name, name)) return directive;
+        }
+        return null;
+    }
+
+    /// Give every theory a state of `spec`. Adding one twice is one state.
+    pub fn addState(self: *Registry, spec: *const StateSpec) RegisterError!void {
+        for (self.states.items) |existing| {
+            if (existing == spec) return;
+        }
+        try self.states.append(self.allocator, spec);
     }
 };
 

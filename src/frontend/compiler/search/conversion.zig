@@ -24,6 +24,7 @@ const ArgInfo = @import("../../parse_recovery.zig").ArgInfo;
 const Context = types.Context;
 const NameExprMap = types.NameExprMap;
 const lowering = @import("./conversion/lowerer.zig");
+const ConversionRules = @import("./conversion/rules.zig").ConversionRules;
 const Lowerer = lowering.Lowerer;
 
 /// The certificates backing one AC-absorbed operator: the `@conversion
@@ -51,7 +52,8 @@ fn buildAcCerts(
         assoc_forward: bool = true,
     };
     var partial: std.AutoArrayHashMapUnmanaged(u32, Partial) = .{};
-    for (context.registry.conversionRules()) |conv| {
+    const enrolled = ConversionRules.of(context.provider_states);
+    for (enrolled.conversions.items) |conv| {
         if (conv.role == .none or conv.role == .alpha) continue;
         const head = conv.head_term_id orelse continue;
         const gop = try partial.getOrPut(work, head);
@@ -170,6 +172,7 @@ pub fn run(
     opts: Options,
 ) !Result {
     var result = Result{};
+    const enrolled = ConversionRules.of(context.provider_states);
 
     // Heads certified assoc+comm absorb those laws into bag interning;
     // their certificate theorems are cited by the lowering instead of
@@ -195,7 +198,7 @@ pub fn run(
     // shared by both orientations; the dep gate uses them to admit only
     // matches the verifier's disjointness conditions can accept.
     var rules: std.ArrayListUnmanaged(egraph.Rule) = .empty;
-    for (context.registry.conversionRules()) |conv| {
+    for (enrolled.conversions.items) |conv| {
         if (conv.role != .none and conv.role != .alpha) {
             const head = conv.head_term_id orelse continue;
             if (ac_certs.contains(head)) continue;
@@ -260,7 +263,7 @@ pub fn run(
     // arg rides the same restriction machinery as theorem dep conditions
     // (an arg is declared before the dummies exist, so no dep bit can
     // license an occurrence).
-    for (context.registry.defConversionRules()) |def_conv| {
+    for (enrolled.defs.items) |def_conv| {
         if (def_conv.term_id & def_rule_tag != 0) continue;
         const decl = &context.env.terms.items[def_conv.term_id];
         var restricted = try ruleRestrictions(work, decl.args);
@@ -300,7 +303,7 @@ pub fn run(
     // slots and dep restrictions ride the same machinery as general
     // rules; the fold's shared apply path runs the same dep gate, and a
     // dep-deferred designated redex stays unconsumed.
-    for (context.registry.computeRules()) |comp| {
+    for (enrolled.computes.items) |comp| {
         const decl = &context.env.rules.items[comp.rule_id];
         const restricted = try ruleRestrictions(work, decl.args);
         try rules.append(work, .{
@@ -314,12 +317,12 @@ pub fn run(
             .compute = true,
         });
     }
-    result.compute_rule_count = context.registry.computeRules().len;
+    result.compute_rule_count = enrolled.computes.items.len;
     result.rule_count = rules.items.len;
     result.ac_heads = ac_certs.count();
     {
         var partial: std.AutoArrayHashMapUnmanaged(u32, void) = .{};
-        for (context.registry.conversionRules()) |conv| {
+        for (enrolled.conversions.items) |conv| {
             if (conv.role == .none or conv.role == .alpha) continue;
             const head = conv.head_term_id orelse continue;
             if (ac_certs.contains(head)) continue;

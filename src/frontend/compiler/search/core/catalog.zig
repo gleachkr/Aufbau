@@ -66,6 +66,7 @@ const RuleDecl = @import("../../../env.zig").RuleDecl;
 const Context = @import("../types.zig").Context;
 const Terms = @import("./terms.zig").Terms;
 const TermIndex = @import("./term_index.zig").TermIndex;
+const AutoRules = @import("../auto_rules.zig").AutoRules;
 
 pub const Role = enum { closer, bridge, safe, unsafe };
 
@@ -218,6 +219,7 @@ pub fn build(allocator: std.mem.Allocator, context: *const Context, terms: *cons
         lists.deinit(allocator);
     }
     const count = @min(context.available_rule_count, context.env.rules.items.len);
+    const auto_rules = AutoRules.of(context.provider_states);
     for (0..count) |idx| {
         const rule_id: u32 = @intCast(idx);
         var entry = (try admit(allocator, context, rule_id)) orelse continue;
@@ -227,9 +229,9 @@ pub fn build(allocator: std.mem.Allocator, context: *const Context, terms: *cons
         entry.specificity = @intCast(@min(rigidApps(context, concl), std.math.maxInt(u8)));
         if (rule.hyps.len == 0) {
             entry.role = .closer;
-        } else if (context.registry.isAutoBridgeRule(rule_id)) {
+        } else if (auto_rules.isBridge(rule_id)) {
             entry.role = .bridge;
-        } else if (context.registry.eagerPriority(rule_id)) |priority| {
+        } else if (auto_rules.eagerPriority(rule_id)) |priority| {
             entry.role = .safe;
             entry.priority = priority;
         }

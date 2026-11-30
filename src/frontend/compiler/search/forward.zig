@@ -53,6 +53,7 @@ const OpenTerms = @import("../inference/open_terms.zig");
 const MetaStore = @import("./meta_store.zig").MetaStore;
 const pretty_print = @import("../../pretty_print.zig");
 const interner_view = @import("../../interner_view.zig");
+const AutoRules = @import("./auto_rules.zig").AutoRules;
 
 const Context = types.Context;
 const SearchCounters = types.SearchCounters;
@@ -129,6 +130,7 @@ pub fn saturate(
         context.available_rule_count,
         context.env.rules.items.len,
     );
+    const auto_rules = AutoRules.of(context.provider_states);
     var frontier_start: usize = 0;
     var layer: usize = 1;
     saturation: while (layer <= options.max_forward_layers) : (layer += 1) {
@@ -137,7 +139,7 @@ pub fn saturate(
         const facts_before = sat.derived.items.len;
         for (0..rule_limit) |rule_idx| {
             const rule_id: u32 = @intCast(rule_idx);
-            if (!context.registry.isAutoForwardRule(rule_id)) continue;
+            if (!auto_rules.isForward(rule_id)) continue;
             sat.fireRule(rule_id, frontier_start, layer_sources) catch |err|
                 switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,

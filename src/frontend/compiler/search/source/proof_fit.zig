@@ -33,7 +33,7 @@ pub fn keptInProof(
     if (items.len == 0) return items;
     // The text the block is checked in changes only inside the block, so
     // one walk to it serves every check.
-    var point = Analyze.blockPoint(allocator, mm0_src, proof_src, block, known_bodies) catch |err| switch (err) {
+    var point = Analyze.blockPoint(allocator, mm0_src, proof_src, block, known_bodies, null) catch |err| switch (err) {
         error.OutOfMemory => return err,
         // The search's own fixture took this walk; it cannot fail here.
         else => return items,

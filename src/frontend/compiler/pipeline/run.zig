@@ -24,7 +24,7 @@ pub fn run(
     allocator: std.mem.Allocator,
     emit: ?*Output,
 ) !void {
-    var theory = TheoryState.init(allocator, self.source);
+    var theory = try TheoryState.init(allocator, self.source, self.tactics);
     const parser = &theory.parser;
     const env = &theory.env;
     // Snapshot pretty-printed statements on every exit path, while the parser
@@ -160,6 +160,7 @@ pub fn run(
                     parser,
                     env,
                     &theory.registry,
+                    &theory.provider_states,
                     filled_term_stmt,
                     .mm0,
                 ) catch |err| {

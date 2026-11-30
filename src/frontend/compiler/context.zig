@@ -21,6 +21,7 @@ const TheoremContext = ExprModule.TheoremContext;
 const MM0Parser = @import("../parse_recovery.zig").MM0Parser;
 const Inference = @import("./inference.zig");
 const ArenaAllocator = @import("../arena_allocator.zig").ArenaAllocator;
+const TacticRegistry = @import("./search/tactic.zig").Registry;
 
 pub const HoleInference = struct {
     span: Span,
@@ -445,6 +446,9 @@ pub const CompilerContext = struct {
     /// Set while a search trims a suggestion's bindings; null otherwise.
     binding_oracle: ?*BindingOracle = null,
     statement_sink: ?*StatementSink = null,
+    /// The host's tactic providers, whose directives a walk reads; null
+    /// takes those compiled in (`TheoryState.init`).
+    tactics: ?*const TacticRegistry = null,
     unknown_value_sink: ?*UnknownValueSink = null,
     inference_stats_sink: ?*InferenceStatsSink = null,
     /// Work ceiling installed by a budgeted search for the duration of one

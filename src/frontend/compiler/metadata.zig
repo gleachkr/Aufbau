@@ -12,6 +12,7 @@ const MathSpan = @import("../parse_recovery.zig").MathSpan;
 const MM0Parser = @import("../parse_recovery.zig").MM0Parser;
 const SortStmt = @import("../parse_recovery.zig").SortStmt;
 const TermStmt = @import("../parse_recovery.zig").TermStmt;
+const tactic = @import("./search/tactic.zig");
 
 pub const ViewDecl = CompilerViews.ViewDecl;
 pub const FreshDecl = FreshSelect.FreshDecl;
@@ -22,10 +23,12 @@ pub const SortVarRegistry = CompilerVars.SortVarRegistry;
 const DiagnosticSource = CompilerDiag.DiagnosticSource;
 const Span = @import("../proof_script.zig").Span;
 
-/// A `--|` annotation the compiler knows: the declarations it may attach to,
-/// and its LSP completion detail (null keeps it out of completion). The one
-/// list the unknown-annotation warnings and the LSP completions derive from;
-/// a comptime check below ties the rewrite registry's dispatch to it.
+/// A `--|` annotation the compiler itself reads: the declarations it may
+/// attach to, and its LSP completion detail (null keeps it out of
+/// completion). The unknown-annotation warnings and the LSP completions
+/// derive from this list and the directives the tactic providers register
+/// (`tactic.Directive`: `@auto`, `@conversion`, `@compute`); a comptime
+/// check below ties the rewrite registry's dispatch to the list.
 pub const Annotation = struct {
     name: []const u8,
     sort: bool = false,
@@ -50,12 +53,9 @@ pub const known_annotations = [_]Annotation{
     .{ .name = "@fresh", .assertion = true, .detail = "freshness theorem" },
     .{ .name = "@hole", .sort = true, .detail = "proof hole" },
     .{ .name = "@unknown", .sort = true, .detail = "named unknown prefix" },
-    .{ .name = "@auto", .assertion = true, .detail = "search automation" },
     .{ .name = "@freshen", .assertion = true, .detail = "fresh-binder repair" },
     .{ .name = "@alpha", .assertion = true, .detail = "bound-variable renaming rule" },
     .{ .name = "@fallback", .assertion = true, .detail = "search fallback rule" },
-    .{ .name = "@conversion", .term = true, .assertion = true, .detail = "conversion? equation" },
-    .{ .name = "@compute", .assertion = true, .detail = "directed computation rule" },
     .{ .name = "@dummy", .assertion = true, .detail = null },
     .{ .name = "@syntax", .sort = true, .term = true, .assertion = true, .detail = null },
 };
@@ -113,6 +113,7 @@ pub fn processSortMetadata(
     warnUnknownAnnotations(
         ctx,
         known_sort_directives,
+        null,
         .mm0,
         sort_stmt.name,
         annotations,
@@ -125,6 +126,7 @@ pub fn processTermMetadata(
     ctx: ?*CompilerContext,
     env: *GlobalEnv,
     registry: *RewriteRegistry,
+    states: *const tactic.States,
     term_stmt: TermStmt,
     annotations: []const []const u8,
     annotation_spans: []const MathSpan,
@@ -133,6 +135,7 @@ pub fn processTermMetadata(
         ctx,
         env,
         registry,
+        states,
         term_stmt,
         annotations,
         annotation_spans,
@@ -148,6 +151,7 @@ pub fn processTermMetadataAt(
     ctx: ?*CompilerContext,
     env: *GlobalEnv,
     registry: *RewriteRegistry,
+    states: *const tactic.States,
     term_stmt: TermStmt,
     annotations: []const []const u8,
     annotation_spans: []const MathSpan,
@@ -156,9 +160,7 @@ pub fn processTermMetadataAt(
 ) !void {
     for (annotations, 0..) |ann, idx| {
         const directive = annotationDirective(ann) orelse continue;
-        if (std.mem.eql(u8, directive, "@acui") or
-            std.mem.eql(u8, directive, "@conversion"))
-        {
+        if (std.mem.eql(u8, directive, "@acui")) {
             try registry.processAnnotations(
                 env,
                 term_stmt.name,
@@ -166,10 +168,12 @@ pub fn processTermMetadataAt(
                 if (idx < annotation_spans.len) annotation_spans[idx .. idx + 1] else &.{},
             );
         }
+        try runProviderDirective(env, registry, states, .term, term_stmt.name, ann);
     }
     warnUnknownAnnotations(
         ctx,
         known_term_directives,
+        .{ .registry = states.registry, .attach = .term },
         source,
         term_stmt.name,
         annotations,
@@ -184,6 +188,7 @@ pub fn processAssertionMetadata(
     parser: *MM0Parser,
     env: *GlobalEnv,
     registry: *RewriteRegistry,
+    states: *const tactic.States,
     fresh_bindings: *std.AutoHashMap(u32, []const FreshDecl),
     freshen_bindings: *std.AutoHashMap(u32, []const FreshenDecl),
     views: *std.AutoHashMap(u32, ViewDecl),
@@ -196,7 +201,17 @@ pub fn processAssertionMetadata(
     if (env.getRuleId(assertion.name)) |rule_id| {
         try registry.checkDeclaredMember(env, rule_id);
     }
-    try registry.processAnnotations(env, assertion.name, annotations, annotation_spans);
+    // One annotation at a time, in source order: a provider's directive
+    // may read what an earlier annotation of the declaration registered.
+    for (annotations, 0..) |ann, idx| {
+        try registry.processAnnotations(
+            env,
+            assertion.name,
+            annotations[idx .. idx + 1],
+            if (idx < annotation_spans.len) annotation_spans[idx .. idx + 1] else &.{},
+        );
+        try runProviderDirective(env, registry, states, .assertion, assertion.name, ann);
+    }
     try FreshSelect.processFreshAnnotations(
         allocator,
         parser,
@@ -217,6 +232,7 @@ pub fn processAssertionMetadata(
     warnUnknownAnnotations(
         ctx,
         known_assertion_directives,
+        .{ .registry = states.registry, .attach = .assertion },
         source,
         assertion.name,
         annotations,
@@ -272,9 +288,39 @@ pub fn warnDroppedProofAnnotations(
     }
 }
 
+/// Hand `annotation` to the provider directive it names, if one is
+/// registered for this kind of declaration.
+fn runProviderDirective(
+    env: *const GlobalEnv,
+    registry: *const RewriteRegistry,
+    states: *const tactic.States,
+    attach: tactic.Attach,
+    stmt_name: []const u8,
+    annotation: []const u8,
+) !void {
+    const name = annotationDirective(annotation) orelse return;
+    const directive = states.registry.findDirective(name) orelse return;
+    if (!directive.attaches(attach)) return;
+    try directive.handle(directive.ctx, &.{
+        .env = env,
+        .registry = registry,
+        .states = states,
+        .attach = attach,
+        .name = stmt_name,
+        .args = annotation[name.len..],
+    });
+}
+
+/// The provider directives that may annotate one kind of declaration.
+const ProviderDirectives = struct {
+    registry: *const tactic.Registry,
+    attach: tactic.Attach,
+};
+
 fn warnUnknownAnnotations(
     ctx: ?*CompilerContext,
     known: []const []const u8,
+    provided: ?ProviderDirectives,
     source: DiagnosticSource,
     stmt_name: []const u8,
     annotations: []const []const u8,
@@ -286,6 +332,11 @@ fn warnUnknownAnnotations(
         const directive = annotationDirective(ann) orelse continue;
         for (known) |known_directive| {
             if (std.mem.eql(u8, directive, known_directive)) continue :outer;
+        }
+        if (provided) |p| {
+            if (p.registry.findDirective(directive)) |found| {
+                if (found.attaches(p.attach)) continue :outer;
+            }
         }
         compiler.addWarning(.{
             .kind = .generic,

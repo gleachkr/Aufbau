@@ -23,6 +23,7 @@ const CheckedLine = CheckedIr.CheckedLine;
 const Inference = @import("../inference.zig");
 const Check = @import("../check.zig");
 const CompilerVars = @import("../vars.zig");
+const ProviderStates = @import("./tactic.zig").States;
 
 pub const NameExprMap = Check.NameExprMap;
 pub const LabelIndexMap = Check.LabelIndexMap;
@@ -74,6 +75,9 @@ pub const Context = struct {
     parser: *MM0Parser,
     env: *const GlobalEnv,
     registry: *RewriteRegistry,
+    /// What the providers' directives recorded (`AutoRules.of`,
+    /// `ConversionRules.of`).
+    provider_states: *const ProviderStates,
     rule_catalog: *RuleCatalog.Catalog,
     fresh_bindings: *const std.AutoHashMap(u32, []const FreshDecl),
     freshen_bindings: *const std.AutoHashMap(u32, []const FreshenDecl),

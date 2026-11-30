@@ -106,7 +106,7 @@ fn fixtureForMm0(
     include_trailing_rules: bool,
 ) !Fixture {
     var fixture: Fixture = .{
-        .theory = TheoryState.init(allocator, mm0_src),
+        .theory = try TheoryState.init(allocator, mm0_src, null),
         .assertion = undefined,
         .available_rule_count = 0,
     };
@@ -131,6 +131,7 @@ fn fixtureForMm0(
                 &theory.parser,
                 &theory.env,
                 &theory.registry,
+                &theory.provider_states,
                 term_stmt,
                 .mm0,
             ),

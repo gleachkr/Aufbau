@@ -1033,7 +1033,30 @@ fn appendAnnotationCompletions(
             .sort_text = directive.sort_text,
         });
     }
+    // The tactic providers' directives, after the compiler's own.
+    var registry = try tactic_mod.Registry.initBuiltin(allocator);
+    defer registry.deinit();
+    for (registry.directives.items, 0..) |directive, idx| {
+        try list.append(allocator, .{
+            .label = directive.name,
+            .kind = .annotation,
+            .detail = directive.summary,
+            .replacement = replacement,
+            .replacement_text = directive.name,
+            .sort_text = provider_directive_sort_texts[@min(idx, provider_directive_sort_texts.len - 1)],
+        });
+    }
 }
+
+/// Sort keys that keep the providers' directives in registry order.
+/// Static, as a completion item owns no strings.
+const provider_directive_sort_texts = blk: {
+    var texts: [10][]const u8 = undefined;
+    for (&texts, 0..) |*text, idx| {
+        text.* = std.fmt.comptimePrint("11 {d:0>2}", .{idx});
+    }
+    break :blk texts;
+};
 
 fn appendKeywordCompletions(
     list: *std.ArrayListUnmanaged(CompletionItem),

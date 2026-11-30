@@ -35,6 +35,19 @@ calls the tactic's `run`. A host passes its registry in
 The completion list, the placeholder notices and parameter validation read
 the same registry.
 
+A provider also registers the annotation directives that feed its tactics
+(`tactic.Directive`): `@auto` for the search provider (`auto_rules.zig`),
+`@conversion` and `@compute` for the conversion provider
+(`conversion/rules.zig`). Every walk of a theory reads them, compile
+included (`metadata.zig`), so a bad one is a compile error; an annotation
+no provider registered is unknown and warns. What a directive records lives
+in the theory, one state per provider (`tactic.States`, held as
+`TheoryState.provider_states` and copied with the rewrite registry when a
+failed declaration is undone); a tactic finds its own through
+`Context.provider_states`. The theory is built with the host's registry
+(`CompilerContext.tactics`, or the fixture's argument), the same one the
+marker is looked up in.
+
 `SourceSuggestionOptions` holds nothing of any one tactic. A tactic's
 settings reach it as parameters (`Site.params`: the host's
 `param_defaults` for it, then the marker's own) or through the provider
@@ -286,10 +299,10 @@ axiom weak ...        -- premises closed by facts only
 ```
 
 Exactly one mode is required (`error.InvalidAutoAnnotation` otherwise; `eager`
-takes an optional priority ≥ 1). Parsing lands in
-`RewriteRegistry.processAuto` (`rewrite_registry.zig`); the search queries
-`isAutoForwardRule` / `eagerPriority` / `isAutoBridgeRule` /
-`autoForwardRuleCount`. Annotating a rule never
+takes an optional priority ≥ 1). `@auto` is a directive of the search
+provider (`auto_rules.zig`): its handler records into the theory's
+`AutoRules`, which the search reads through `AutoRules.of` (`isForward` /
+`eagerPriority` / `isBridge` / `forwardCount`). Annotating a rule never
 changes *validity* (every proof still re-validates through the checker); it
 only changes the *search*, and `@auto eager` narrows it under the user's
 invertibility declaration, which the search trusts.
@@ -316,7 +329,7 @@ does not commit the goal, since its premises may need more than one step.
 
 ### `@auto bridge` — premises from facts in hand only
 
-A bridge rule (`auto_bridge_rules`; `weak`: `g ⊢ a > g , h ⊢ a`) needs a
+A bridge rule (`AutoRules.bridge`; `weak`: `g ⊢ a > g , h ⊢ a`) needs a
 hypothesis (`error.BridgeRuleHasNoHypotheses`). The annotation, not a shape
 test, chooses the rule: the compiler cannot check that weakening is
 admissible in the theory.
@@ -334,7 +347,7 @@ and its premise, with a fresh share, is a new goal each time.
 
 ### `@auto forward` — enrich the fact pool before the search
 
-Gated by `autoForwardRuleCount() > 0` in `entry.zig`; `forward.zig` fires
+Gated by `forwardCount() > 0` in `entry.zig`; `forward.zig` fires
 only enrolled rules. A forward rule matches its **hypotheses** against the
 ref pool and earlier layers (transparent-def unfolding allowed), solves the
 ordinary binders, leaves any binder the premises don't determine as a

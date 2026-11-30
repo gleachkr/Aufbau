@@ -22,6 +22,7 @@ const DiagnosticSink = @import("../diagnostic_sink.zig").DiagnosticSink;
 const Recovery = @import("recovery.zig");
 const Common = @import("common.zig");
 const TheoryState = @import("../theory_state.zig").TheoryState;
+const tactic = @import("../search/tactic.zig");
 
 const Diagnostic = CompilerDiag.Diagnostic;
 const WarningSnapshot = Recovery.WarningSnapshot;
@@ -78,9 +79,10 @@ const AnalysisState = struct {
         allocator: std.mem.Allocator,
         source: []const u8,
         proof_source: ?[]const u8,
-    ) AnalysisState {
+        tactics: ?*const tactic.Registry,
+    ) !AnalysisState {
         return .{
-            .theory = TheoryState.init(allocator, source),
+            .theory = try TheoryState.init(allocator, source, tactics),
             .invalid_assertions = InvalidRuleSet.init(allocator),
             .invalid_terms = InvalidRuleSet.init(allocator),
             .proof = if (proof_source) |proof|
@@ -155,16 +157,18 @@ pub const BlockPoint = struct {
 
 /// `analyzeToBlock` over `mm0_src` and `proof_src` in a context of its own,
 /// for a caller that checks or searches the one proof and reads no
-/// diagnostic of the walk.
+/// diagnostic of the walk. `tactics` is as for `TheoryState.init`.
 pub fn blockPoint(
     allocator: std.mem.Allocator,
     mm0_src: []const u8,
     proof_src: []const u8,
     block: TheoremBlock,
     known_bodies: ?ProofScript.KnownBodies,
+    tactics: ?*const tactic.Registry,
 ) !BlockPoint {
     var diagnostics = DiagnosticSink.init(mm0_src, proof_src);
     var context = CompilerContext.init(mm0_src, proof_src, .none, &diagnostics);
+    context.tactics = tactics;
     return analyzeToBlock(&context, allocator, block, known_bodies);
 }
 
@@ -183,10 +187,11 @@ pub fn analyzeToBlock(
     block: TheoremBlock,
     known_bodies: ?ProofScript.KnownBodies,
 ) !BlockPoint {
-    var state = AnalysisState.init(
+    var state = try AnalysisState.init(
         allocator,
         self.source,
         self.proof_source,
+        self.tactics,
     );
     if (state.proof) |*proof| proof.stream.parser.known_bodies = known_bodies;
     state.stop = block;
@@ -205,7 +210,7 @@ fn analyzeInternal(
     allocator: std.mem.Allocator,
     proof_source: ?[]const u8,
 ) !void {
-    var state = AnalysisState.init(allocator, self.source, proof_source);
+    var state = try AnalysisState.init(allocator, self.source, proof_source, self.tactics);
     if (self.editor.memo) |memo| {
         memo.beginRun(self);
         if (memo.active) if (state.proof) |*proof| {
@@ -611,6 +616,7 @@ fn analyzeLocalDefItem(
         &state.theory.parser,
         &state.theory.env,
         &state.theory.registry,
+        &state.theory.provider_states,
         def,
         null,
     ) catch |err| {
@@ -726,6 +732,7 @@ fn analyzeTermStatement(
         &state.theory.parser,
         &state.theory.env,
         &state.theory.registry,
+        &state.theory.provider_states,
         actual_stmt,
         .mm0,
     ) catch |err| {

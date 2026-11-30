@@ -103,6 +103,7 @@ pub fn suggestionsAtSourceOffset(
         proof_src,
         target,
         options.known_bodies,
+        options.tactics,
     );
     var sink = DiagnosticSink.init(mm0_src, proof_src);
     var compiler = CompilerContext.init(mm0_src, proof_src, .none, &sink);
@@ -215,11 +216,8 @@ pub fn suggestionsAtSourceOffset(
     if (!options.apply_at_offset and
         ProofScript.isSearchPlaceholderRuleName(target_application.rule_name))
     {
-        var builtin: tactic_mod.Registry = undefined;
-        const registry = options.tactics orelse blk: {
-            builtin = try tactic_mod.Registry.initBuiltin(work);
-            break :blk &builtin;
-        };
+        // The table the theory's directives were read with.
+        const registry = fixture.theory.provider_states.registry;
         // A marker that names no tactic is not a search target; the
         // placeholder notices report it.
         const tactic = registry.find(target_application.rule_name) orelse

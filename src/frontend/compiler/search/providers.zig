@@ -5,23 +5,29 @@ const tactic = @import("./tactic.zig");
 const source = @import("./source.zig");
 const tunables = @import("./tunables.zig");
 const types = @import("./types.zig");
+const auto_rules = @import("./auto_rules.zig");
+const conversion_rules = @import("./conversion/rules.zig");
 
 pub const all = [_]tactic.Provider{ search(null), conversion };
 
-/// `exact?` and `auto?`, on the search core. `config` is the host's
+/// `exact?` and `auto?`, on the search core, and the `@auto` directive
+/// that says how they may use a rule. `config` is the host's
 /// settings for it, which must outlive the registry; null takes the
 /// defaults.
 pub fn search(config: ?*types.CoreConfig) tactic.Provider {
     return .{ .name = "search", .ctx = config, .register = registerSearch };
 }
 
-/// `conversion?`, on the e-graph engine.
+/// `conversion?`, on the e-graph engine, and the `@conversion` and
+/// `@compute` directives that enroll its equations.
 pub const conversion: tactic.Provider = .{
     .name = "conversion",
     .register = registerConversion,
 };
 
 fn registerSearch(registry: *tactic.Registry, ctx: ?*anyopaque) tactic.RegisterError!void {
+    try registry.addState(&auto_rules.AutoRules.state_spec);
+    try registry.addDirective(auto_rules.directive);
     try registry.add(.{
         .marker = "auto?",
         .summary = "search: multi-step proof",
@@ -50,6 +56,9 @@ fn registerSearch(registry: *tactic.Registry, ctx: ?*anyopaque) tactic.RegisterE
 }
 
 fn registerConversion(registry: *tactic.Registry, _: ?*anyopaque) tactic.RegisterError!void {
+    try registry.addState(&conversion_rules.ConversionRules.state_spec);
+    try registry.addDirective(conversion_rules.conversion_directive);
+    try registry.addDirective(conversion_rules.compute_directive);
     try registry.add(.{
         .marker = "conversion?",
         .summary = "search: rewrite to a reference",
