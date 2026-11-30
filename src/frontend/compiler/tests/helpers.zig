@@ -28,11 +28,11 @@ pub const RewriteRegistry = mm0.RewriteRegistry.RewriteRegistry;
 
 pub const tactic = mm0.CompilerSupport.Search.tactic;
 
-pub const AutoRules = mm0.CompilerSupport.Search.auto_rules.AutoRules;
+pub const AutoRules = mm0.CompilerSupport.Tactics.search.auto_rules.AutoRules;
 
-pub const ConversionRules = mm0.CompilerSupport.Search.conversion_rules.ConversionRules;
+pub const ConversionRules = mm0.CompilerSupport.Tactics.conversion.rules.ConversionRules;
 
-pub const ConversionRole = mm0.CompilerSupport.Search.conversion_rules.ConversionRole;
+pub const ConversionRole = mm0.CompilerSupport.Tactics.conversion.rules.ConversionRole;
 
 pub const CompilerMetadata = mm0.CompilerSupport.Metadata;
 

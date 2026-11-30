@@ -11,7 +11,7 @@ const allocNoneSeeds = Fixtures.allocNoneSeeds;
 const Testing = DefOps.Testing;
 const MatchSession = Testing.MatchSession;
 
-const readProofCase = @import("../../compiler/search/fixture.zig").readProofCase;
+const readProofCase = @import("../../tactic/fixture.zig").readProofCase;
 
 fn expectCompareTransparent(
     src: []const u8,

@@ -21,7 +21,7 @@ const TheoremContext = ExprModule.TheoremContext;
 const MM0Parser = @import("../parse_recovery.zig").MM0Parser;
 const Inference = @import("./inference.zig");
 const ArenaAllocator = @import("../arena_allocator.zig").ArenaAllocator;
-const TacticRegistry = @import("./search/tactic.zig").Registry;
+const TacticRegistry = @import("../tactic/api.zig").Registry;
 
 pub const HoleInference = struct {
     span: Span,

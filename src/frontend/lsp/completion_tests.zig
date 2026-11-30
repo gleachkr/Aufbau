@@ -779,6 +779,7 @@ test "completion returns proof rules, references, and binders" {
 }
 
 test "a half-typed proof line does not blank its block" {
+    try @import("../tactics.zig").require("search");
     const mm0_text =
         \\provable sort wff;
         \\axiom use (p: wff): $ p $;
@@ -837,6 +838,8 @@ test "a half-typed proof line does not blank its block" {
 }
 
 test "a token holding a question mark completes only to search tactics" {
+    try @import("../tactics.zig").require("search");
+    try @import("../tactics.zig").require("conversion");
     const mm0_text =
         \\provable sort wff;
         \\axiom use (p: wff): $ p $;
@@ -893,6 +896,8 @@ test "a token holding a question mark completes only to search tactics" {
 }
 
 test "completion offers search tactics in rule and reference positions" {
+    try @import("../tactics.zig").require("search");
+    try @import("../tactics.zig").require("conversion");
     const mm0_text =
         \\provable sort wff;
         \\axiom use (p: wff): $ p $;

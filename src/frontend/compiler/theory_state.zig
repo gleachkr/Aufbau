@@ -11,7 +11,7 @@ const RewriteRegistry = @import("../rewrite_registry.zig").RewriteRegistry;
 const RuleCatalog = @import("./rule_catalog.zig");
 const Metadata = @import("./metadata.zig");
 const SortVarRegistry = @import("./vars.zig").SortVarRegistry;
-const tactic = @import("./search/tactic.zig");
+const tactic = @import("../tactic/api.zig");
 
 pub const FreshBindingMap = std.AutoHashMap(u32, []const Metadata.FreshDecl);
 pub const FreshenBindingMap = std.AutoHashMap(u32, []const Metadata.FreshenDecl);

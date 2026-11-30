@@ -236,6 +236,7 @@ test "compiler pinpoints unknown fallback rules" {
 }
 
 test "compiler stores auto forward annotations" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const mm0_src =
         \\provable sort wff;
         \\term top: wff;
@@ -258,6 +259,7 @@ test "compiler stores auto forward annotations" {
 }
 
 test "compiler stores auto eager annotations (default priority)" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const mm0_src =
         \\provable sort wff;
         \\term top: wff;
@@ -284,6 +286,7 @@ test "compiler stores auto eager annotations (default priority)" {
 }
 
 test "compiler stores auto eager annotations with explicit priority" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const mm0_src =
         \\provable sort wff;
         \\term top: wff;
@@ -306,6 +309,7 @@ test "compiler stores auto eager annotations with explicit priority" {
 }
 
 test "compiler rejects auto eager priority zero and trailing junk" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const zero_src =
         \\provable sort wff;
         \\term top: wff;
@@ -332,6 +336,7 @@ test "compiler rejects auto eager priority zero and trailing junk" {
 }
 
 test "compiler rejects auto eager on a witness-deferring rule" {
+    try mm0.CompilerSupport.Tactics.require("search");
     // `mp`'s antecedent `a` appears only in the hypotheses: a backward
     // application must defer it as an existential witness, so a depth-free
     // eager step would be a self-feeding cascade — annotation error.
@@ -350,6 +355,7 @@ test "compiler rejects auto eager on a witness-deferring rule" {
 }
 
 test "compiler accepts auto bridge on a rule with a hypothesis" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const mm0_src =
         \\provable sort wff;
         \\term im (p q: wff): wff;
@@ -364,6 +370,7 @@ test "compiler accepts auto bridge on a rule with a hypothesis" {
 }
 
 test "compiler rejects auto bridge on a hypothesis-free rule" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const mm0_src =
         \\provable sort wff;
         \\term top: wff;
@@ -379,6 +386,7 @@ test "compiler rejects auto bridge on a hypothesis-free rule" {
 }
 
 test "compiler accepts tab-separated auto forward annotations" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const mm0_src =
         "provable sort wff;\n" ++
         "term top: wff;\n" ++
@@ -400,6 +408,7 @@ test "compiler accepts tab-separated auto forward annotations" {
 }
 
 test "compiler rejects malformed auto annotations" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const mm0_src =
         \\provable sort wff;
         \\term top: wff;
@@ -427,6 +436,7 @@ test "compiler rejects malformed auto annotations" {
 }
 
 test "compiler rejects extra tab-separated auto annotation tokens" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const mm0_src =
         "provable sort wff;\n" ++
         "term top: wff;\n" ++
@@ -460,6 +470,7 @@ const conversion_mm0_prelude =
 ;
 
 test "compiler stores conversion annotations with direction flags" {
+    try mm0.CompilerSupport.Tactics.require("conversion");
     const mm0_src = conversion_mm0_prelude ++
         \\--| @conversion both
         \\axiom an_comm (a b: wff): $ iff (an a b) (an b a) $;
@@ -492,6 +503,7 @@ test "compiler stores conversion annotations with direction flags" {
 }
 
 test "compiler validates conversion annotation direction tokens" {
+    try mm0.CompilerSupport.Tactics.require("conversion");
     const cases = [_][]const u8{
         "--| @conversion",
         "--| @conversion sideways",
@@ -513,6 +525,7 @@ test "compiler validates conversion annotation direction tokens" {
 }
 
 test "compiler reports invalid compute annotations with spans" {
+    try mm0.CompilerSupport.Tactics.require("conversion");
     const cases = [_][]const u8{
         "@compute",
         "@compute sideways",
@@ -555,6 +568,7 @@ test "compiler reports invalid compute annotations with spans" {
 }
 
 test "compiler reports duplicate compute annotations with a span" {
+    try mm0.CompilerSupport.Tactics.require("conversion");
     const mm0_src = conversion_mm0_prelude ++
         \\--| @compute ltr
         \\--| @compute rtl
@@ -585,6 +599,7 @@ test "compiler reports duplicate compute annotations with a span" {
 }
 
 test "compiler rejects conversion conclusions that are not a relation" {
+    try mm0.CompilerSupport.Tactics.require("conversion");
     // Not a binary application at all.
     const shape_src = conversion_mm0_prelude ++
         \\--| @conversion ltr
@@ -623,6 +638,7 @@ test "compiler rejects conversion conclusions that are not a relation" {
 }
 
 test "compiler enrolls conversion rules with hypotheses as premises" {
+    try mm0.CompilerSupport.Tactics.require("conversion");
     const mm0_src = conversion_mm0_prelude ++
         \\--| @conversion ltr
         \\axiom an_cond (a b: wff) (h: $ a $): $ iff (an a b) (an b a) $;
@@ -637,6 +653,7 @@ test "compiler enrolls conversion rules with hypotheses as premises" {
 }
 
 test "compiler rejects a conversion role certificate with hypotheses" {
+    try mm0.CompilerSupport.Tactics.require("conversion");
     const mm0_src = conversion_mm0_prelude ++
         \\--| @conversion comm
         \\axiom an_cond (a b: wff) (h: $ a $): $ iff (an a b) (an b a) $;
@@ -650,6 +667,7 @@ test "compiler rejects a conversion role certificate with hypotheses" {
 }
 
 test "compiler rejects a conversion premise binder the match side never binds" {
+    try mm0.CompilerSupport.Tactics.require("conversion");
     const mm0_src = conversion_mm0_prelude ++
         \\--| @conversion ltr
         \\axiom an_cond (a b c: wff) (h: $ c $): $ iff (an a b) (an b a) $;
@@ -681,6 +699,7 @@ const alpha_annotation_prelude =
 ;
 
 test "compiler stores a valid alpha conversion annotation with its slots" {
+    try mm0.CompilerSupport.Tactics.require("conversion");
     const mm0_src = alpha_annotation_prelude ++
         \\--| @conversion alpha
         \\axiom all_alpha {x y: nat} (p: wff x): $ iff (all x p) (all y (sb x y p)) $;
@@ -696,6 +715,7 @@ test "compiler stores a valid alpha conversion annotation with its slots" {
 }
 
 test "compiler rejects malformed alpha conversion annotations" {
+    try mm0.CompilerSupport.Tactics.require("conversion");
     const cases = [_][]const u8{
         // The renamed pair sits at a REGULAR argument position of the
         // head: the egraph stores that position as a class, so the
@@ -733,6 +753,7 @@ test "compiler rejects malformed alpha conversion annotations" {
 }
 
 test "compiler rejects conversion orientations that cannot match or cover" {
+    try mm0.CompilerSupport.Tactics.require("conversion");
     // ltr on `iff a (an a a)`: the match side is a bare binder.
     const bare_src = conversion_mm0_prelude ++
         \\--| @conversion ltr
@@ -758,6 +779,7 @@ test "compiler rejects conversion orientations that cannot match or cover" {
 }
 
 test "compiler rejects duplicate conversion annotations" {
+    try mm0.CompilerSupport.Tactics.require("conversion");
     const mm0_src = conversion_mm0_prelude ++
         \\--| @conversion ltr
         \\--| @conversion rtl
@@ -772,6 +794,7 @@ test "compiler rejects duplicate conversion annotations" {
 }
 
 test "compiler stores conversion role annotations as both-direction rules" {
+    try mm0.CompilerSupport.Tactics.require("conversion");
     const mm0_src = conversion_mm0_prelude ++
         \\--| @conversion comm
         \\axiom an_comm (a b: wff): $ iff (an a b) (an b a) $;
@@ -803,6 +826,7 @@ test "compiler stores conversion role annotations as both-direction rules" {
 }
 
 test "compiler accepts assoc certificates in either orientation" {
+    try mm0.CompilerSupport.Tactics.require("conversion");
     const mm0_src = conversion_mm0_prelude ++
         \\--| @conversion assoc
         \\axiom an_assoc (a b c: wff):
@@ -818,6 +842,7 @@ test "compiler accepts assoc certificates in either orientation" {
 }
 
 test "compiler accepts one role certificate per law per operator" {
+    try mm0.CompilerSupport.Tactics.require("conversion");
     // Distinct operators may each certify the same law — the per-operator
     // scoping is exactly what `@acui`'s one-combiner-per-sort rule forbids.
     const mm0_src = conversion_mm0_prelude ++
@@ -838,6 +863,7 @@ test "compiler accepts one role certificate per law per operator" {
 }
 
 test "compiler rejects role certificates on a registered relation head" {
+    try mm0.CompilerSupport.Tactics.require("conversion");
     // iff is classically assoc+comm, but certifying the relation itself
     // would intern every rel(lhs, rhs) pool fact as a bag, silently
     // disabling local-equation citation.
@@ -855,6 +881,7 @@ test "compiler rejects role certificates on a registered relation head" {
 }
 
 test "compiler rejects duplicate role certificates for one operator" {
+    try mm0.CompilerSupport.Tactics.require("conversion");
     const mm0_src = conversion_mm0_prelude ++
         \\--| @conversion comm
         \\axiom an_comm (a b: wff): $ iff (an a b) (an b a) $;
@@ -871,6 +898,7 @@ test "compiler rejects duplicate role certificates for one operator" {
 }
 
 test "compiler rejects malformed comm certificates" {
+    try mm0.CompilerSupport.Tactics.require("conversion");
     const cases = [_][]const u8{
         // Not swapped.
         "axiom bad (a b: wff): $ iff (an a b) (an a b) $;\n",
@@ -897,6 +925,7 @@ test "compiler rejects malformed comm certificates" {
 }
 
 test "compiler rejects malformed assoc certificates" {
+    try mm0.CompilerSupport.Tactics.require("conversion");
     const cases = [_][]const u8{
         // Commutativity shape under the assoc token.
         "axiom bad (a b c: wff): $ iff (an a b) (an b a) $;\n",
@@ -934,6 +963,7 @@ const def_conversion_prelude =
 ;
 
 test "compiler stores def conversion orientations" {
+    try mm0.CompilerSupport.Tactics.require("conversion");
     const mm0_src = def_conversion_prelude ++
         \\--| @conversion fold
         \\def dup (a: wff): wff = $ an a a $;
@@ -968,6 +998,7 @@ test "compiler stores def conversion orientations" {
 }
 
 test "compiler rejects unfold orientations on hidden-dummy defs" {
+    try mm0.CompilerSupport.Tactics.require("conversion");
     const tokens = [_][]const u8{ "unfold", "both" };
     for (tokens) |token| {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -986,6 +1017,7 @@ test "compiler rejects unfold orientations on hidden-dummy defs" {
 }
 
 test "compiler validates def conversion tokens and shapes" {
+    try mm0.CompilerSupport.Tactics.require("conversion");
     // A theorem-only token on a def.
     {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -1070,6 +1102,7 @@ test "compiler validates def conversion tokens and shapes" {
 }
 
 test "compiler rejects role certificates with bound binders" {
+    try mm0.CompilerSupport.Tactics.require("conversion");
     const mm0_src =
         \\delimiter $ ( ) $;
         \\sort var;
@@ -1091,6 +1124,7 @@ test "compiler rejects role certificates with bound binders" {
 }
 
 test "compiler reports conversion annotation diagnostics with spans" {
+    try mm0.CompilerSupport.Tactics.require("conversion");
     const mm0_src = conversion_mm0_prelude ++
         \\--| @conversion sideways
         \\axiom an_comm (a b: wff): $ iff (an a b) (an b a) $;
@@ -1119,6 +1153,7 @@ test "compiler reports conversion annotation diagnostics with spans" {
 }
 
 test "compiler rejects the removed auto trigger annotation" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const mm0_src =
         \\provable sort wff;
         \\sort ctx;
@@ -1187,7 +1222,7 @@ fn recordEveryProviderFamily(states: *const tactic.States, key: u32) !void {
     try auto.forward.put(allocator, key, {});
     try auto.eager.put(allocator, key, 1);
     try auto.bridge.put(allocator, key, {});
-    const rule: mm0.CompilerSupport.Search.conversion_rules.ConversionRule = .{
+    const rule: mm0.CompilerSupport.Tactics.conversion.rules.ConversionRule = .{
         .rule_id = key,
         .lhs = .{ .binder = 0 },
         .rhs = .{ .binder = 0 },
@@ -1221,6 +1256,8 @@ fn expectEveryProviderFamilyCount(states: *const tactic.States, expected: usize)
 }
 
 test "provider states clone is independent for every rule family" {
+    try mm0.CompilerSupport.Tactics.require("search");
+    try mm0.CompilerSupport.Tactics.require("conversion");
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
@@ -1275,6 +1312,7 @@ test "rewrite registry clone is independent for every rule family" {
 }
 
 test "auto forward annotation is unavailable before its rule" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const mm0_src =
         \\provable sort wff;
         \\term top: wff;

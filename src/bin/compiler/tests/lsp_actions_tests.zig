@@ -52,10 +52,9 @@ fn expectSearchOffers(
     marker: []const u8,
     expected_replacement: []const u8,
 ) !void {
-    const Search = mm0.CompilerSupport.Search;
     const offset = std.mem.indexOf(u8, proof_text, marker) orelse
         return error.MissingMarker;
-    var suggestions = try Search.suggestionsTuned(
+    var suggestions = try mm0.CompilerSupport.Tactics.search.suggestionsTuned(
         allocator,
         lsp_search_mm0_text,
         proof_text,
@@ -76,6 +75,7 @@ const lsp_search_exact_proof_text =
 ;
 
 test "LSP code action replaces exact placeholder" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const mm0_uri = "file:///tmp/lsp-code-action-exact.mm0";
     const proof_uri = "file:///tmp/lsp-code-action-exact.auf";
 
@@ -272,6 +272,7 @@ test "LSP survives proofs nested to the parser's limit and past it" {
 }
 
 test "LSP code action caches search results across identical requests" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const mm0_uri = "file:///tmp/lsp-code-action-cache.mm0";
     const proof_uri = "file:///tmp/lsp-code-action-cache.auf";
 
@@ -311,6 +312,7 @@ test "LSP code action caches search results across identical requests" {
 }
 
 test "LSP code action cache hits across different offsets on the same step" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const mm0_uri = "file:///tmp/lsp-code-action-cache-offset.mm0";
     const proof_uri = "file:///tmp/lsp-code-action-cache-offset.auf";
 
@@ -340,6 +342,7 @@ test "LSP code action cache hits across different offsets on the same step" {
 }
 
 test "LSP code action search cache is freed when the document closes" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const mm0_uri = "file:///tmp/lsp-code-action-cache-close.mm0";
     const proof_uri = "file:///tmp/lsp-code-action-cache-close.auf";
 
@@ -357,6 +360,7 @@ test "LSP code action search cache is freed when the document closes" {
 }
 
 test "LSP code action replaces entire placeholder application" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const mm0_uri = "file:///tmp/lsp-code-action-stale-ref.mm0";
     const proof_uri = "file:///tmp/lsp-code-action-stale-ref.auf";
     const proof_text =
@@ -382,6 +386,7 @@ test "LSP code action replaces entire placeholder application" {
 }
 
 test "LSP code action completes inline exact placeholder" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const mm0_uri = "file:///tmp/lsp-code-action-inline-exact.mm0";
     const proof_uri = "file:///tmp/lsp-code-action-inline-exact.auf";
     const proof_text =
@@ -428,6 +433,7 @@ test "LSP diagnostics ignore inline search placeholders" {
 }
 
 test "LSP placeholder status diagnostics upgrade after code action search" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const mm0_uri = "file:///tmp/lsp-status-diag.mm0";
     const proof_uri = "file:///tmp/lsp-status-diag.auf";
 
@@ -482,6 +488,7 @@ test "LSP placeholder status diagnostics upgrade after code action search" {
 }
 
 test "LSP placeholder status diagnostics report a search miss as error" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const mm0_uri = "file:///tmp/lsp-status-miss.mm0";
     const proof_uri = "file:///tmp/lsp-status-miss.auf";
     // `bot` has no proof rule, so the placeholder search runs to completion
@@ -524,6 +531,7 @@ test "LSP placeholder status diagnostics report a search miss as error" {
 }
 
 test "LSP code action offers a retry with raised limits after an auto? miss" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const mm0_uri = "file:///tmp/lsp-retry-miss.mm0";
     const proof_uri = "file:///tmp/lsp-retry-miss.auf";
     const proof_text =
@@ -567,6 +575,7 @@ test "LSP code action offers a retry with raised limits after an auto? miss" {
 }
 
 test "LSP placeholder diagnostics report invalid search parameters" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const mm0_uri = "file:///tmp/lsp-status-params.mm0";
     const proof_uri = "file:///tmp/lsp-status-params.auf";
     const mm0_text =
@@ -657,6 +666,7 @@ test "LSP placeholder diagnostics stay on bodies the check memo knows" {
 }
 
 test "LSP code action uses UTF-16 ranges after non-ASCII text" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const mm0_uri = "file:///tmp/lsp-code-action-utf16.mm0";
     const proof_uri = "file:///tmp/lsp-code-action-utf16.auf";
     const proof_text =
@@ -740,6 +750,7 @@ test "LSP code action is absent without sibling mm0" {
 }
 
 test "LSP code action uses prior local lemma in theorem search" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const mm0_uri = "file:///tmp/lsp-code-action-local-theorem.mm0";
     const proof_uri = "file:///tmp/lsp-code-action-local-theorem.auf";
     const proof_text =
@@ -772,6 +783,7 @@ test "LSP code action uses prior local lemma in theorem search" {
 }
 
 test "LSP code action works inside local lemma blocks" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const mm0_uri = "file:///tmp/lsp-code-action-local-target.mm0";
     const proof_uri = "file:///tmp/lsp-code-action-local-target.auf";
     const proof_text =
@@ -806,6 +818,7 @@ test "LSP code action works inside local lemma blocks" {
 }
 
 test "LSP code action excludes future local lemmas" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const mm0_uri = "file:///tmp/lsp-code-action-local-future.mm0";
     const proof_uri = "file:///tmp/lsp-code-action-local-future.auf";
     const proof_text =
@@ -835,6 +848,7 @@ test "LSP code action excludes future local lemmas" {
 }
 
 test "LSP code action uses open unsaved mm0 and proof documents" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const mm0_uri = "file:///tmp/lsp-code-action-unsaved.mm0";
     const proof_uri = "file:///tmp/lsp-code-action-unsaved.auf";
     const mm0_text =

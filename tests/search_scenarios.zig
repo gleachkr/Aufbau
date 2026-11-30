@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const Search = @import("mm0").CompilerSupport.Search;
+const SearchTactic = @import("mm0").CompilerSupport.Tactics.search;
 
 pub const Scenario = struct {
     name: []const u8,
@@ -17,7 +18,7 @@ pub const Scenario = struct {
     /// Mirrors the LSP/editor single-proof cap. `null` = uncapped (keeps all
     /// generation hotspots visible); the LSP path uses `1`.
     tactic_result_limit: ?usize = null,
-    generate: Search.GenerateOptions = .{},
+    generate: SearchTactic.GenerateOptions = .{},
     /// When false, the scenario is a latency probe with no required
     /// replacement (e.g. a hard `auto?` goal that exercises full iterative
     /// deepening).
@@ -1063,7 +1064,7 @@ pub fn run(
     const offset = std.mem.indexOf(u8, proof_src, scenario.marker) orelse {
         return error.MissingScenarioMarker;
     };
-    return try Search.suggestionsTuned(
+    return try SearchTactic.suggestionsTuned(
         allocator,
         mm0_src,
         proof_src,

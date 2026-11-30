@@ -5,6 +5,7 @@ const scenarios = @import("search_scenarios");
 const Search = mm0.CompilerSupport.Search;
 
 test "search scenarios return their expected suggestions" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const allocator = std.testing.allocator;
     var report: std.Io.Writer.Allocating = .init(allocator);
     defer report.deinit();

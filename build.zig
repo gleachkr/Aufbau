@@ -164,13 +164,45 @@ fn installWebDemoFixtures(b: *std.Build, step: *std.Build.Step) void {
 // checks that the test still exists under this name.
 const proof_case_loop_test = "compiler proof cases from files";
 
+/// The tactic providers a build can take (`-Dproviders`), in the order
+/// their tactics are offered. Each is a file under `src/frontend/tactics/`.
+const known_providers = [_][]const u8{ "search", "conversion" };
+
+/// The providers `-Dproviders=a,b` names, in `known_providers` order; all
+/// of them when the option is not given, none when it is empty.
+fn selectedProviders(b: *std.Build) []const []const u8 {
+    const requested = b.option(
+        []const u8,
+        "providers",
+        "Tactic providers to compile in, comma-separated (default: search,conversion; empty for none)",
+    ) orelse return &known_providers;
+    var names = std.mem.tokenizeScalar(u8, requested, ',');
+    while (names.next()) |name| {
+        for (known_providers) |known| {
+            if (std.mem.eql(u8, known, name)) break;
+        } else std.debug.panic("-Dproviders: no tactic provider named '{s}'", .{name});
+    }
+    var selected: std.ArrayListUnmanaged([]const u8) = .empty;
+    for (known_providers) |known| {
+        names.reset();
+        while (names.next()) |name| {
+            if (!std.mem.eql(u8, known, name)) continue;
+            selected.append(b.allocator, known) catch @panic("OOM");
+            break;
+        }
+    }
+    return selected.items;
+}
+
 fn addSearchBuildOptions(
     b: *std.Build,
     module: *std.Build.Module,
     enable_search_timers: bool,
+    providers: []const []const u8,
 ) void {
     const options = b.addOptions();
     options.addOption(bool, "enable_search_timers", enable_search_timers);
+    options.addOption([]const []const u8, "providers", providers);
     module.addOptions("build_options", options);
 }
 
@@ -185,6 +217,7 @@ pub fn build(b: *std.Build) void {
         "search-timers",
         "Enable proof-search timing counters",
     ) orelse true;
+    const providers = selectedProviders(b);
     const lsp_dep = b.dependency("lsp_kit", .{
         .target = target,
         .optimize = optimize,
@@ -196,7 +229,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
-    addSearchBuildOptions(b, mm0_lib, search_timers);
+    addSearchBuildOptions(b, mm0_lib, search_timers, providers);
 
     const wasm_target = b.resolveTargetQuery(.{
         .cpu_arch = .wasm32,
@@ -211,7 +244,7 @@ pub fn build(b: *std.Build) void {
         .target = wasm_target,
         .optimize = optimize,
     });
-    addSearchBuildOptions(b, mm0_wasm_lib, false);
+    addSearchBuildOptions(b, mm0_wasm_lib, false, providers);
 
     const verifier_module = b.createModule(.{
         .root_source_file = b.path("src/bin/verifier/main.zig"),
@@ -427,7 +460,7 @@ pub fn build(b: *std.Build) void {
     root_test_module.addImport("web_demo_fixtures", b.createModule(.{
         .root_source_file = b.path("tests/web_demo_fixtures.zig"),
     }));
-    addSearchBuildOptions(b, root_test_module, search_timers);
+    addSearchBuildOptions(b, root_test_module, search_timers, providers);
     root_test_module.addOptions("test_options", test_options);
 
     const root_tests = b.addTest(.{
@@ -682,6 +715,11 @@ pub fn build(b: *std.Build) void {
     );
     cli_smoke_step.dependOn(&abc_missing.step);
 
+    // `abc search` is tested on `exact?` and `auto?`: only in a build with
+    // the search provider.
+    const has_search = for (providers) |name| {
+        if (std.mem.eql(u8, name, "search")) break true;
+    } else false;
     // One marker found and one missed: every record, then exit status 4.
     const abc_search = b.addRunArtifact(compiler_exe);
     abc_search.setCwd(b.path("tests/cli"));
@@ -693,7 +731,7 @@ pub fn build(b: *std.Build) void {
             "search.auf:7  missed l1  exact?  missed\n" ++
             "1 found, 1 missed\n",
     );
-    cli_smoke_step.dependOn(&abc_search.step);
+    if (has_search) cli_smoke_step.dependOn(&abc_search.step);
 
     // A marker after a line that does not check is not searched (the line's
     // error fails the run).
@@ -717,7 +755,7 @@ pub fn build(b: *std.Build) void {
             "  | l1: $ Q $ by p []\n" ++
             "  |     ^^^^^\n",
     );
-    cli_smoke_step.dependOn(&abc_search_blocked.step);
+    if (has_search) cli_smoke_step.dependOn(&abc_search_blocked.step);
 
     // Markers in an imported theory's proof file and in an included file;
     // the root proof comes from standard input, and its include resolves
@@ -735,7 +773,7 @@ pub fn build(b: *std.Build) void {
             "<stdin>:9  main_s l1  exact?  missed\n" ++
             "2 found, 1 missed\n",
     );
-    cli_smoke_step.dependOn(&abc_search_multi.step);
+    if (has_search) cli_smoke_step.dependOn(&abc_search_multi.step);
 
     // `--fill` writes the proof file with its finds in place; the report
     // goes to standard error.
@@ -753,7 +791,7 @@ pub fn build(b: *std.Build) void {
             "search.auf:7  missed l1  exact?  missed\n" ++
             "1 found, 1 missed\n",
     );
-    cli_smoke_step.dependOn(&abc_search_fill.step);
+    if (has_search) cli_smoke_step.dependOn(&abc_search_fill.step);
 
     // `--fill` writes only the root proof file, and warns about each proof
     // it found elsewhere.
@@ -771,7 +809,7 @@ pub fn build(b: *std.Build) void {
         "a proof was found for base_q l1, but --fill writes only <stdin>\n" ++
         "abc: warning: multi/lemmas.auf:3: " ++
         "a proof was found for lq l1, but --fill writes only <stdin>\n" });
-    cli_smoke_step.dependOn(&abc_search_fill_multi.step);
+    if (has_search) cli_smoke_step.dependOn(&abc_search_fill_multi.step);
 
     // `--json`: one object per marker. Wall time varies, so match the
     // rest.
@@ -786,7 +824,7 @@ pub fn build(b: *std.Build) void {
     abc_search_json.addCheck(.{ .expect_stdout_match = "\"depth\":1," ++
         "\"rounds\":[]}\n" ++
         "{\"file\":\"search.auf\",\"line\":7," });
-    cli_smoke_step.dependOn(&abc_search_json.step);
+    if (has_search) cli_smoke_step.dependOn(&abc_search_json.step);
 
     // `-vv`: each search's cost and why it missed. The search core finds
     // `found`, and it tallies no rules.
@@ -800,7 +838,7 @@ pub fn build(b: *std.Build) void {
         "  cost: 0 candidates, " });
     abc_search_verbose.addCheck(.{ .expect_stdout_match = " ms wall\n" ++
         "  why: no rule application closes this goal" });
-    cli_smoke_step.dependOn(&abc_search_verbose.step);
+    if (has_search) cli_smoke_step.dependOn(&abc_search_verbose.step);
 
     // `--retry`: a miss whose report advises larger limits is searched
     // again with them, and the find replaces the marker.
@@ -815,7 +853,7 @@ pub fn build(b: *std.Build) void {
             "  st [rs [near []]]\n" ++
             "2 found, 0 missed\n",
     );
-    cli_smoke_step.dependOn(&abc_search_retry.step);
+    if (has_search) cli_smoke_step.dependOn(&abc_search_retry.step);
 
     // `--depth` limits each marker that sets no depth of its own.
     const abc_search_depth = b.addRunArtifact(compiler_exe);
@@ -829,7 +867,7 @@ pub fn build(b: *std.Build) void {
             "  retry: auto? (depth: 3, budget: 6)\n" ++
             "0 found, 2 missed\n",
     );
-    cli_smoke_step.dependOn(&abc_search_depth.step);
+    if (has_search) cli_smoke_step.dependOn(&abc_search_depth.step);
 
     // `--only` searches one theorem's markers; a marker's own depth wins
     // over `--depth`.
@@ -842,7 +880,7 @@ pub fn build(b: *std.Build) void {
             "  retry: auto? (depth: 3, budget: 6)\n" ++
             "0 found, 1 missed\n",
     );
-    cli_smoke_step.dependOn(&abc_search_only.step);
+    if (has_search) cli_smoke_step.dependOn(&abc_search_only.step);
 
     // `--json` lists the rounds before the last. Wall time varies, so
     // match the rest.
@@ -854,21 +892,21 @@ pub fn build(b: *std.Build) void {
         "\"suggestions\":[\"st [rs [near []]]\"]," });
     abc_search_retry_json.addCheck(.{ .expect_stdout_match = "\"rounds\":[{\"status\":\"missed\"," ++
         "\"retry\":\"auto? (depth: 3, budget: 6)\",\"ticks\":" });
-    cli_smoke_step.dependOn(&abc_search_retry_json.step);
+    if (has_search) cli_smoke_step.dependOn(&abc_search_retry_json.step);
 
     const abc_search_only_none = b.addRunArtifact(compiler_exe);
     abc_search_only_none.setCwd(b.path("tests/cli"));
     abc_search_only_none.addArgs(&.{ "search", "--only", "far:l2", "retry.mm0", "retry.auf" });
     abc_search_only_none.expectExitCode(1);
     abc_search_only_none.expectStdErrEqual("abc: no search marker matches --only far:l2\n");
-    cli_smoke_step.dependOn(&abc_search_only_none.step);
+    if (has_search) cli_smoke_step.dependOn(&abc_search_only_none.step);
 
     const abc_search_bad_depth = b.addRunArtifact(compiler_exe);
     abc_search_bad_depth.setCwd(b.path("tests/cli"));
     abc_search_bad_depth.addArgs(&.{ "search", "--depth", "0", "retry.mm0", "retry.auf" });
     abc_search_bad_depth.expectExitCode(1);
     abc_search_bad_depth.expectStdErrEqual("abc: 'depth' must be between 1 and 64\n");
-    cli_smoke_step.dependOn(&abc_search_bad_depth.step);
+    if (has_search) cli_smoke_step.dependOn(&abc_search_bad_depth.step);
 
     // The proof file from standard input, the MMB to standard output.
     const sorry_auf = "found\n-----\nl1: $ Q $ by use [p []]\n" ++

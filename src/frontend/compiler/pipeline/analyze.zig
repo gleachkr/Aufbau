@@ -22,7 +22,7 @@ const DiagnosticSink = @import("../diagnostic_sink.zig").DiagnosticSink;
 const Recovery = @import("recovery.zig");
 const Common = @import("common.zig");
 const TheoryState = @import("../theory_state.zig").TheoryState;
-const tactic = @import("../search/tactic.zig");
+const tactic = @import("../../tactic/api.zig");
 
 const Diagnostic = CompilerDiag.Diagnostic;
 const WarningSnapshot = Recovery.WarningSnapshot;

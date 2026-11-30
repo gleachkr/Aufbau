@@ -12,7 +12,7 @@ const MathSpan = @import("../parse_recovery.zig").MathSpan;
 const MM0Parser = @import("../parse_recovery.zig").MM0Parser;
 const SortStmt = @import("../parse_recovery.zig").SortStmt;
 const TermStmt = @import("../parse_recovery.zig").TermStmt;
-const tactic = @import("./search/tactic.zig");
+const tactic = @import("../tactic/api.zig");
 
 pub const ViewDecl = CompilerViews.ViewDecl;
 pub const FreshDecl = FreshSelect.FreshDecl;

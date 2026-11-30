@@ -1,15 +1,29 @@
 // The one test root that reaches `lib.zig` by relative path, so the inline
 // tests of library files run here and only here. Other roots consume the
 // library as the `mm0` module, whose tests Zig does not collect.
+const tactics = @import("./frontend/tactics.zig");
+
+comptime {
+    // A provider's tests run only in a build that has it (`-Dproviders`).
+    if (tactics.has("search")) {
+        _ = @import("./frontend/tactics/search/tests/root.zig");
+    }
+    if (tactics.has("conversion")) {
+        _ = @import("./frontend/tactics/conversion/egraph.zig");
+    }
+    if (tactics.has("conversion") and tactics.has("search")) {
+        _ = @import("./frontend/tactics/conversion/tests/root.zig");
+    }
+}
+
 comptime {
     _ = @import("./tests/root.zig");
     _ = @import("./tests/fresh.zig");
-    _ = @import("./frontend/compiler/search/tests/root.zig");
-    _ = @import("./frontend/compiler/search/egraph.zig");
-    _ = @import("./frontend/compiler/search/clipper.zig");
-    _ = @import("./frontend/compiler/search/tactic.zig");
-    _ = @import("./frontend/compiler/search/shape.zig");
-    _ = @import("./frontend/compiler/search/ref_index.zig");
+    _ = @import("./frontend/tactic/tests/root.zig");
+    _ = @import("./frontend/tactic/clipper.zig");
+    _ = @import("./frontend/tactic/api.zig");
+    _ = @import("./frontend/tactic/shape.zig");
+    _ = @import("./frontend/tactic/ref_index.zig");
     _ = @import("./frontend/lsp/index.zig");
     _ = @import("./frontend/lsp/snapshot_tests.zig");
     _ = @import("./frontend/lsp/completion_tests.zig");
@@ -34,7 +48,7 @@ comptime {
     _ = @import("./frontend/compiler/holes.zig");
     _ = @import("./frontend/compiler/check/checked_range.zig");
     _ = @import("./frontend/compiler/check/inline_hints.zig");
-    _ = @import("./frontend/compiler/search/meta_store.zig");
+    _ = @import("./frontend/tactic/meta_store.zig");
     _ = @import("./frontend/compiler/inference/open_terms.zig");
     _ = @import("./frontend/def_ops/mirror_support.zig");
     _ = @import("./frontend/normalizer.zig");

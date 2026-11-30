@@ -20,7 +20,7 @@ pub const ArgBinding = struct {
 /// One `name: INTEGER` entry in a search placeholder's argument list
 /// (`auto? (depth: 8, budget: 6)`). Purely syntactic here: which names are
 /// meaningful, and what their values mean, is the search layer's business
-/// (`search/tunables.zig`). Only placeholder applications accept this form;
+/// (`tactic/tunables.zig`). Only placeholder applications accept this form;
 /// real rule applications keep the strict `name := $ math $` grammar.
 pub const SearchParam = struct {
     name: []const u8,
@@ -1867,7 +1867,7 @@ pub fn isOpenGoalRuleName(name: []const u8) bool {
 }
 
 /// A tactic marker, `name?`: a search that a host runs and replaces by the
-/// proof it finds (`compiler/search/tactic.zig`). Any identifier may stand
+/// proof it finds (`tactic/api.zig`). Any identifier may stand
 /// before the `?`; which names are tactics is the host's registry's to say.
 /// `?` is not an identifier character, so no rule can have such a name.
 pub fn isSearchPlaceholderRuleName(name: []const u8) bool {

@@ -6,7 +6,7 @@ const Types = @import("types.zig");
 const model = @import("model.zig");
 const notation_model = @import("notation.zig");
 const Metadata = @import("../compiler/metadata.zig");
-const tactic_mod = @import("../compiler/search/tactic.zig");
+const tactic_mod = @import("../tactic/api.zig");
 
 const DocumentId = Types.DocumentId;
 const SourceRange = Types.SourceRange;
@@ -606,7 +606,7 @@ const tactic_sort_texts = blk: {
     break :blk texts;
 };
 
-/// The tactics (`compiler/search/tactic.zig`). They are legal wherever a
+/// The tactics (`tactic/api.zig`). They are legal wherever a
 /// rule name is, so they ride along with the rule completions instead of
 /// forming a context of their own, and they lead the list: a few fixed
 /// entries a reader can learn, ahead of the theory's rules.

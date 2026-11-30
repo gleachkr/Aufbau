@@ -14,7 +14,7 @@
 
 const std = @import("std");
 const ArenaAllocator = @import("./arena_allocator.zig").ArenaAllocator;
-const Search = @import("./compiler/search.zig");
+const Search = @import("./tactic.zig");
 const ProofScript = @import("./proof_script.zig");
 const CompilerModule = @import("./compiler.zig");
 

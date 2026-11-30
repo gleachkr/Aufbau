@@ -10,7 +10,7 @@ const std = @import("std");
 const statement_walks = [_][]const u8{
     "src/frontend/compiler/pipeline/run.zig",
     "src/frontend/compiler/pipeline/analyze.zig",
-    "src/frontend/compiler/search/tests/helpers.zig",
+    "src/frontend/tactic/tests/helpers.zig",
 };
 
 const common_path = "src/frontend/compiler/pipeline/common.zig";

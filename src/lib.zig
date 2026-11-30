@@ -46,7 +46,7 @@ pub const writeCompilerOmittedDiagnosticsSummary =
 pub const allocRender = @import("./frontend/text_util.zig").allocRender;
 /// Test support: reads `tests/proof_cases/<stem>.<ext>`.
 pub const readProofCase =
-    @import("./frontend/compiler/search/fixture.zig").readProofCase;
+    @import("./frontend/tactic/fixture.zig").readProofCase;
 pub const Frontend = struct {
     pub const Env = @import("./frontend/env.zig");
     pub const Expr = @import("./frontend/expr.zig");
@@ -61,7 +61,9 @@ pub const CompilerSupport = struct {
         @import("./frontend/compiler/diagnostic_sink.zig");
     pub const Inference = @import("./frontend/compiler/inference.zig");
     pub const Metadata = @import("./frontend/compiler/metadata.zig");
-    pub const Search = @import("./frontend/compiler/search.zig");
+    pub const Search = @import("./frontend/tactic.zig");
+    /// The tactic providers this build was compiled with.
+    pub const Tactics = @import("./frontend/tactics.zig");
     pub const SearchDriver = @import("./frontend/search_driver.zig");
     pub const Unpack = @import("./frontend/unpack.zig");
     pub const Views = @import("./frontend/views.zig");

@@ -103,7 +103,7 @@ The user-facing manual is an mdbook under `manual/`:
 
 Subsystem-level architecture notes live next to their code:
 
-- `src/frontend/compiler/search/ARCHITECTURE.md` for backward and conversion
+- `src/frontend/tactic/ARCHITECTURE.md` for backward and conversion
   search: pipelines, ACUI matching, COW ownership, and regression contracts
 
 The canonical language and binary specifications are maintained upstream:
@@ -232,7 +232,7 @@ conditions, and `diagnostics.zig` builds inference-failure diagnostics
 and notes. `open_terms.zig` (placeholder factories, the search leaf
 kinds and partial template instantiation) serves search and the
 checker's probes. The search metavariable store that interprets those
-leaves is `compiler/search/meta_store.zig`.
+leaves is `tactic/meta_store.zig`.
 
 `compiler/alpha_rewrite.zig` repairs `@freshen` alpha capture: it
 renames bound variables through `@alpha` rules and transports a ref
@@ -291,7 +291,7 @@ arena every frontend arena uses; Zig 0.17's `std.heap.ArenaAllocator` pays
 for atomics on each allocation, which the compiler, on one thread, does not
 need. It can also rewind to a mark, forgetting what was allocated since, for
 allocations that die in stack order. `src/trusted` keeps the std arena.
-`reclaiming_allocator.zig` backs one search call (`search/source.zig`):
+`reclaiming_allocator.zig` backs one search call (`tactic/source.zig`):
 power-of-two size classes with free lists over that arena, so a long search
 reuses what it frees, and `deinit` releases whatever is still live. A free
 must name the allocator, length and alignment the block was allocated with;
@@ -610,7 +610,7 @@ The drivers maintain the parser, frontend environment, and metadata
 registries. A search prepares its theory with the analysis walk itself:
 `analyzeToBlock` runs it up to the target theorem's statement or the
 target lemma's block, skipping the proofs before it unchecked and keeping
-every declared theorem and lemma in scope (`compiler/search/fixture.zig`
+every declared theorem and lemma in scope (`tactic/fixture.zig`
 calls it). It reads no proof line, so its parser passes over every body the
 caller says it knows (`ProofScript.KnownBodies`; the editor passes its
 snapshot's). `unpack.zig` walks the same way, then checks only the target's
@@ -693,7 +693,7 @@ the batch compile path (`compiler/pipeline/run.zig`) still parses
 strictly; every interactive path is lenient — the LSP indexer
 (`lsp/builder.zig`), the pipeline's analyze entry
 (`compiler/pipeline/analyze.zig`), and the search-tactic sources
-(`compiler/search/source.zig`, `compiler/search/fixture.zig`). A
+(`tactic/source.zig`, `tactic/fixture.zig`). A
 half-typed line is the normal state of a file being edited, and under
 the strict parser it costs the reader every completion, hover, and
 outline entry in the surrounding block rather than just that line's.
@@ -1150,8 +1150,8 @@ metadata for:
 
 Annotations only the search tactics read are not here. `@auto`,
 `@conversion` and `@compute` are directives their tactic providers register
-(`compiler/search/tactic.zig`, `compiler/search/auto_rules.zig`,
-`compiler/search/conversion/rules.zig`); what they record is kept per theory in `TheoryState.provider_states`.
+(`tactic/api.zig`, `tactics/search/auto_rules.zig`,
+`tactics/conversion/rules.zig`); what they record is kept per theory in `TheoryState.provider_states`.
 
 ### Normalizer
 
@@ -1329,26 +1329,38 @@ Because the verifier depends on it, it remains part of the trusted set.
 
 ## Proof search and conversion search
 
-`src/frontend/compiler/search.zig` exposes the search facade. Within the
-search directory, `root.zig` assembles the public API and `source.zig` is the
+The search is in two parts. `src/frontend/tactic/` is the framework: the
+tactic API (`tactic/api.zig`), the call at a source offset and the landing
+of what a tactic returns, an open goal's rule probe, and matching and
+indexing support. `src/frontend/tactics/` holds the tactic providers, one
+file and one directory each: `tactics/search.zig` (`exact?`, `auto?`,
+`@auto`) and `tactics/conversion.zig` (`conversion?`, `@conversion`,
+`@compute`). The framework imports no provider; `src/frontend/tactics.zig`
+lists the providers of the build. `zig build -Dproviders=search` compiles
+only the named ones (default: all; an empty list: none): a provider left
+out is not compiled, its markers are unknown tactics, its annotations are
+unknown annotations, and its tests do not run.
+
+`src/frontend/tactic.zig` exposes the search facade. Within `tactic/`,
+`root.zig` assembles the public API and `source.zig` is the
 source-offset adapter used by editor requests. `fixture.zig` builds the
 theory at a proof point through the analysis walk. Source queries use a per-call work arena
 and copy returned suggestions into the caller's allocator.
 
 There are distinct engines with different contracts:
 
-- `compiler/search/core/` is the search core behind `auto?` and `exact?`
+- `tactics/search/core/` is the search core behind `auto?` and `exact?`
   (one step): a goal-directed prover over witness variables, with iterative
-  deepening, a per-call budget and failure/success memos. `entry.zig` sets a
+  deepening, a per-call budget and failure/success memos. `tactics/search/entry.zig` sets a
   call up: the `@vars` pool and forward saturation.
   `apply.zig` probes each rule against the goal, for the completion filter
   and for the actions on an open goal `?`, which
-  `compiler/search/source/open_goal.zig` turns into edits: a fact cites each
+  `tactic/source/open_goal.zig` turns into edits: a fact cites each
   premise the goal and the written references fix and some fact states, and
   every other premise becomes a new `?`.
-- `conversion.zig` drives a separate e-graph. `egraph.zig` records justified
-  equality unions; `compiler/search/egraph/explain.zig` extracts explanations;
-  `compiler/search/conversion/lowerer.zig` renders proof-script steps.
+- `tactics/conversion/driver.zig` drives a separate e-graph. `egraph.zig` records justified
+  equality unions; `tactics/conversion/egraph/explain.zig` extracts explanations;
+  `tactics/conversion/lowerer.zig` renders proof-script steps.
 - `src/frontend/inference_solver.zig` solves omitted binders within one
   application; it is not the recursive proof-search driver.
 

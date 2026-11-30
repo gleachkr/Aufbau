@@ -767,6 +767,6 @@ l3: $ b $ by exact?      -- finds e.g.  ax_mp (a := $ a $, b := $ b $) [l1, l2]
 
 The search implementation and its internal design (the search core, ACUI
 context matching, forward saturation, the work-budget calibration) are documented for maintainers in
-`src/frontend/compiler/search/ARCHITECTURE.md`. This user-facing document
+`src/frontend/tactic/ARCHITECTURE.md`. This user-facing document
 deliberately stops at the boundary of *how you use it*; that file picks up
 where it leaves off.

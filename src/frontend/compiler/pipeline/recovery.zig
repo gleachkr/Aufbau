@@ -34,7 +34,7 @@ pub const WarningSnapshot = struct {
     }
 };
 
-const ProviderStates = @import("../search/tactic.zig").States;
+const ProviderStates = @import("../../tactic/api.zig").States;
 
 /// The annotation data a declaration may add to, copied before it.
 const AnnotationSnapshot = struct {

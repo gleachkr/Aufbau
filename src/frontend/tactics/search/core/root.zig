@@ -1,0 +1,561 @@
+//! The search core: a backward prover over the theory's own rules, in the
+//! shape of blast (`docs/design_notes/shared_witness.md`, revision 2).
+//!
+//! It searches ground goals with the rules whose conclusion fixes every
+//! binder but the quantifier witnesses and cuts (`catalog.zig`), over
+//! `@acui` bags matched member by member, commutative ones in any order
+//! and sequences in theirs (`terms.zig`),
+//! unfolding a definition in a goal or fact where its head does not match,
+//! and trying a goal in its `@rewrite` normal form. Its facts are the pool
+//! refs and the ground facts forward saturation derived from them, each
+//! standing for its recipe. A γ witness or cut is a witness variable closed
+//! by unification, a δ one (or a definition's dummy) an eigenvariable whose
+//! name waits until the proof needs one (`wvars.zig`). Each hole of a
+//! holey goal is a witness variable too, one the proof fills, and so is
+//! each unknown of an inline slot's goal.
+//!
+//! A run tries the proofs of one step first (`Prover.one_step`), then
+//! deepens. `exact?` stops after that pass, and takes every proof it finds
+//! (`Request.collect`) to rank them.
+//!
+//! The run works in a clone of the call's theorem, discarded at the end.
+//! The proof record is rendered as one `RuleApplication` tree with every
+//! binding explicit, a witness variable or eigenvariable left unbound
+//! named from its sort's `@vars` pool or the theorem's bound variables
+//! (`Prover.pool`), and the checker validates it once
+//! against the goal as written, holes and all (D5): the checker stays the
+//! only authority on what the core returns.
+
+const std = @import("std");
+const ArenaAllocator = @import("../../../arena_allocator.zig").ArenaAllocator;
+const ExprId = @import("../../../expr.zig").ExprId;
+const TheoremContext = @import("../../../expr.zig").TheoremContext;
+const ProofScript = @import("../../../proof_script.zig");
+const RuleApplication = ProofScript.RuleApplication;
+const CompilerContext = @import("../../../compiler/context.zig").CompilerContext;
+const types = @import("../../../tactic/types.zig");
+const Context = types.Context;
+const NameExprMap = types.NameExprMap;
+const SearchCounters = types.SearchCounters;
+const refs_mod = @import("../../../tactic/refs.zig");
+const forward = @import("../forward.zig");
+const candidate_mod = @import("../../../tactic/candidate.zig");
+const catalog_mod = @import("./catalog.zig");
+const Terms = @import("./terms.zig").Terms;
+const WVars = @import("./wvars.zig").WVars;
+const Keys = @import("./keys.zig").Keys;
+const TermIndex = @import("./term_index.zig").TermIndex;
+const prover_mod = @import("./prover.zig");
+const Prover = prover_mod.Prover;
+const Node = prover_mod.Node;
+const SurfaceExpr = @import("../../../surface_expr.zig");
+
+pub const Request = struct {
+    compiler: *CompilerContext,
+    context: *const Context,
+    /// The call's working theorem. The core works in a clone of it.
+    theorem: *const TheoremContext,
+    theorem_vars: *const NameExprMap,
+    /// The theorem the pool refs are stated in.
+    pool_theorem: *const TheoremContext,
+    pool: []const refs_mod.RefPoolEntry,
+    /// Facts forward saturation derived from the pool; those forward rules
+    /// derived that hold no universal meta join the pool facts.
+    derived: ?*types.DerivedPool = null,
+    /// A concrete or holey goal; the core abstains on an implicit one.
+    goal: types.Goal,
+    /// Null deepens until the budget runs out or a pass cuts nothing, so it
+    /// needs a budget (`GenerateOptions.coreDepth`).
+    max_depth: ?usize,
+    stack_guard_bytes: usize,
+    /// Search only for proofs of one step, which every run tries first: a
+    /// rule whose premises facts and closers close (`Prover.one_step`).
+    one_step: bool = false,
+    /// When set, every proof the checker accepts is added here and the
+    /// search goes on, as past a rejected one; the run then ends without
+    /// one (`Result.missed`).
+    collect: ?*std.ArrayListUnmanaged(RuleApplication) = null,
+    budget: ?*types.GlobalBudget,
+    counters: ?*SearchCounters,
+    /// Owns the returned application.
+    out: std.mem.Allocator,
+    scratch: std.mem.Allocator,
+};
+
+pub const Result = union(enum) {
+    /// The goal is outside what the core searches.
+    abstained,
+    /// No proof: either none within `max_depth`, every depth up to it
+    /// searched, or none at any depth (`exhausted`, `types.CoreEnd`).
+    missed: struct { exhausted: bool },
+    found: struct { application: RuleApplication, depth: usize },
+};
+
+pub fn run(request: Request) !Result {
+    var arena = ArenaAllocator.init(request.scratch);
+    defer arena.deinit();
+    var theorem = try request.theorem.clone();
+    defer theorem.deinit();
+    var wvars = WVars{
+        .allocator = request.scratch,
+        .arena = arena.allocator(),
+        .context = request.context,
+        .theorem = &theorem,
+    };
+    defer wvars.deinit();
+    var terms = try Terms.init(request.scratch, request.context, &theorem, &wvars);
+    defer terms.deinit();
+    const goal_expr = switch (request.goal) {
+        .concrete => |expr| expr,
+        .holey => |surface| (SurfaceExpr.internHoley(&theorem, request.context.env, surface, &wvars, mintHole) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return .abstained,
+        }) orelse return .abstained,
+        // An inline slot's goal, with an unknown where the enclosing rule
+        // leaves a binder open.
+        .implicit_whole_conclusion => |hint| blk: {
+            var memo = std.AutoHashMapUnmanaged(ExprId, ExprId).empty;
+            defer memo.deinit(request.scratch);
+            break :blk try holesForUnknowns(&theorem, &wvars, hint orelse return .abstained, &memo, request.scratch);
+        },
+    };
+    if (!try terms.supported(goal_expr)) return .abstained;
+    const goal = terms.canonical(goal_expr) catch |err| switch (err) {
+        error.Unsupported => return .abstained,
+        else => |e| return e,
+    };
+
+    var catalog = try catalog_mod.build(request.scratch, request.context, &terms);
+    defer catalog.deinit();
+    const facts = try poolFacts(request, &theorem, &terms, arena.allocator());
+    var fact_index = try TermIndex.init(request.scratch, facts.len);
+    defer fact_index.deinit();
+    for (facts) |fact| try fact_index.addExpr(&terms, fact.expr);
+    const fact_scratch = try arena.allocator().alloc(u64, fact_index.scratchLen());
+    var keys = Keys{
+        .allocator = request.scratch,
+        .arena = arena.allocator(),
+        .terms = &terms,
+        .wvars = &wvars,
+        .fact_vars = &.{},
+    };
+    defer keys.deinit();
+    keys.fact_vars = try factVariables(&keys, facts, arena.allocator());
+
+    var close_out = CloseOut{ .request = request, .theorem = &theorem, .wvars = &wvars };
+    var prover = Prover{
+        .allocator = request.scratch,
+        .arena = arena.allocator(),
+        .records = ArenaAllocator.init(request.scratch),
+        .context = request.context,
+        .terms = &terms,
+        .wvars = &wvars,
+        .keys = &keys,
+        .theorem_vars = request.theorem_vars,
+        .catalog = &catalog,
+        .facts = facts,
+        .fact_index = &fact_index,
+        .fact_scratch = fact_scratch,
+        .budget = request.budget,
+        .close_out = .{ .ctx = &close_out, .tryFn = CloseOut.tryRoot },
+        .stack_base = @frameAddress(),
+        .stack_guard_bytes = request.stack_guard_bytes,
+    };
+    defer prover.deinit();
+    close_out.prover = &prover;
+    defer if (request.counters) |c| {
+        c.core_nodes += prover.stats.nodes;
+        // A collected proof goes on as a rejected one does, but is none.
+        c.core_rejects += prover.stats.rejects - close_out.collected;
+    };
+
+    // The proofs of one step first: the commitment to a safe rule, or the
+    // order of the depths, could otherwise reach the goal only by a longer
+    // proof, or not within the budget.
+    prover.one_step = true;
+    if (request.counters) |c| c.gen_last_depth = 1;
+    if (try prover.solve(goal, 1)) {
+        return .{ .found = .{ .application = close_out.found.?, .depth = 1 } };
+    }
+    if (request.one_step) return .{ .missed = .{ .exhausted = true } };
+    prover.one_step = false;
+    prover.forget();
+
+    var depth: usize = 1;
+    while (request.max_depth == null or depth <= request.max_depth.?) : (depth += 1) {
+        if (request.counters) |c| c.gen_last_depth = depth;
+        if (try prover.solve(goal, depth)) {
+            return .{ .found = .{ .application = close_out.found.?, .depth = depth } };
+        }
+        if (prover.depth_cut) continue;
+        if (prover.relaxed) return .{ .missed = .{ .exhausted = true } };
+        prover.relax();
+        depth = 0;
+    }
+    return .{ .missed = .{ .exhausted = false } };
+}
+
+/// `expr` with a hole's wvar for each unknown it holds (a search meta), one
+/// per distinct unknown.
+fn holesForUnknowns(
+    theorem: *TheoremContext,
+    wvars: *WVars,
+    expr: ExprId,
+    memo: *std.AutoHashMapUnmanaged(ExprId, ExprId),
+    scratch: std.mem.Allocator,
+) !ExprId {
+    if (memo.get(expr)) |done| return done;
+    const result = switch (theorem.interner.node(expr).*) {
+        .variable => expr,
+        .placeholder => |pid| blk: {
+            const info = theorem.placeholderInfo(pid) orelse break :blk expr;
+            if (info.class != .meta) break :blk expr;
+            break :blk try wvars.mintHole(info.sort_name);
+        },
+        .app => |app| blk: {
+            const args = try scratch.alloc(ExprId, app.args.len);
+            defer scratch.free(args);
+            for (app.args, args) |arg, *out| out.* = try holesForUnknowns(theorem, wvars, arg, memo, scratch);
+            break :blk try theorem.interner.internApp(app.term_id, args);
+        },
+    };
+    try memo.put(scratch, expr, result);
+    return result;
+}
+
+/// Whether two rendered proofs are the same text.
+fn sameApplication(a: RuleApplication, b: RuleApplication) bool {
+    if (!std.mem.eql(u8, a.rule_name, b.rule_name)) return false;
+    if (a.arg_bindings.len != b.arg_bindings.len or a.refs.len != b.refs.len) return false;
+    for (a.arg_bindings, b.arg_bindings) |x, y| {
+        if (!std.mem.eql(u8, x.name, y.name) or !std.mem.eql(u8, x.formula.text, y.formula.text)) return false;
+    }
+    for (a.refs, b.refs) |x, y| {
+        if (!sameRef(x, y)) return false;
+    }
+    return true;
+}
+
+fn sameRef(a: ProofScript.Ref, b: ProofScript.Ref) bool {
+    return switch (a) {
+        .hyp => |x| b == .hyp and x.index == b.hyp.index and
+            std.mem.eql(u8, x.name orelse "", b.hyp.name orelse ""),
+        .line => |x| b == .line and std.mem.eql(u8, x.label, b.line.label),
+        .application => |x| b == .application and sameApplication(x, b.application),
+    };
+}
+
+/// A hole's wvar, minted before the search starts (`WVars.mintHole`).
+fn mintHole(wvars: *WVars, _: *TheoremContext, sort_name: []const u8, _: ?[]const u8) anyerror!?ExprId {
+    return try wvars.mintHole(sort_name);
+}
+
+/// The pool facts the core can close a goal with, canonical, then the
+/// ground facts forward rules derived, each standing for its recipe. Of
+/// several facts stating one expression only the first is kept: the others
+/// give the same proofs, citing another reference.
+fn poolFacts(request: Request, theorem: *TheoremContext, terms: *Terms, arena: std.mem.Allocator) ![]const prover_mod.Fact {
+    var facts = std.ArrayListUnmanaged(prover_mod.Fact).empty;
+    var stated = std.AutoHashMapUnmanaged(ExprId, void).empty;
+    defer stated.deinit(request.scratch);
+    for (request.pool) |entry| {
+        const expr = refs_mod.sourceRefExpr(request.context, request.pool_theorem, entry.ref) catch continue;
+        if (!try terms.supported(expr)) continue;
+        const canonical = terms.canonical(expr) catch |err| switch (err) {
+            error.Unsupported => continue,
+            else => |e| return e,
+        };
+        if ((try stated.getOrPut(request.scratch, canonical)).found_existing) continue;
+        try facts.append(arena, .{ .expr = canonical, .ref = entry.ref, .shape = try terms.shape(canonical) });
+    }
+    if (request.derived) |dpool| for (dpool.refs) |*dref| {
+        if (dref.has_universal_meta) continue;
+        if (!try terms.supported(dref.shape)) continue;
+        const canonical = terms.canonical(dref.shape) catch |err| switch (err) {
+            error.Unsupported => continue,
+            else => |e| return e,
+        };
+        if ((try stated.getOrPut(request.scratch, canonical)).found_existing) continue;
+        const application = (try forward.materializeApplication(
+            dpool,
+            request.context,
+            theorem,
+            request.theorem_vars,
+            null,
+            dref,
+            null,
+        )) orelse continue;
+        try facts.append(arena, .{
+            .expr = canonical,
+            .ref = .{ .application = application },
+            .shape = try terms.shape(canonical),
+        });
+    };
+    return facts.items;
+}
+
+/// The variables `facts` mention, sorted.
+fn factVariables(keys: *Keys, facts: []const prover_mod.Fact, arena: std.mem.Allocator) ![]const ExprId {
+    var out = std.ArrayListUnmanaged(ExprId).empty;
+    for (facts) |fact| {
+        for (try keys.variables(fact.expr)) |variable| {
+            if (std.mem.indexOfScalar(ExprId, out.items, variable) == null) try out.append(arena, variable);
+        }
+    }
+    std.mem.sort(ExprId, out.items, {}, std.sort.asc(ExprId));
+    return out.items;
+}
+
+/// Renders a finished proof record and checks it against the goal.
+const CloseOut = struct {
+    request: Request,
+    theorem: *TheoremContext,
+    wvars: *WVars,
+    /// Set once the prover exists; names come from its naming pools.
+    prover: *Prover = undefined,
+    /// Names of the wvars left unbound, by wvar index, during one render.
+    names: std.AutoHashMapUnmanaged(u32, ExprId) = .empty,
+    found: ?RuleApplication = null,
+    /// Close-outs `Request.collect` turned back: the proofs it took, and
+    /// later routes to them.
+    collected: usize = 0,
+
+    fn tryRoot(ctx: *anyopaque, root: *const Node) prover_mod.Error!bool {
+        const self: *CloseOut = @ptrCast(@alignCast(ctx));
+        // A pool fact that states the goal is no proof line; a derived
+        // fact that does is proved by the fact's recipe.
+        switch (root.step) {
+            .rule => {},
+            .ref => |ref| if (ref != .application) return false,
+        }
+        const request = self.request;
+        var namer = forward.Namer.init(request.scratch);
+        defer namer.deinit();
+        try namer.collectTheoremVars(self.theorem, request.theorem_vars);
+        defer self.names.clearAndFree(request.scratch);
+        const mark = self.wvars.mark();
+        defer self.wvars.rollback(mark);
+        if (!try self.nameEigens(root)) return false;
+        const application = switch (root.step) {
+            .rule => (try self.render(&namer, root)) orelse return false,
+            .ref => |ref| ref.application,
+        };
+        // Another route to a proof already collected is no other proof.
+        if (request.collect) |list| for (list.items) |known| {
+            if (sameApplication(known, application)) {
+                self.collected += 1;
+                return false;
+            }
+        };
+        if (request.counters) |c| c.full_try_candidate_calls += 1;
+        if (request.budget) |budget| try budget.spendCandidate();
+        var attempt = candidate_mod.probe(
+            request.compiler,
+            request.context,
+            application,
+            request.goal,
+            // The caller's theorem: the text holds no wvar, and each probe
+            // clones what it is given, here free of the run's placeholders.
+            request.theorem,
+            request.theorem_vars,
+            .{ .counters = request.counters },
+        ) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return false,
+        };
+        attempt.deinit();
+        if (request.collect) |list| {
+            try list.append(request.out, application);
+            self.collected += 1;
+            return false;
+        }
+        self.found = application;
+        return true;
+    }
+
+    /// `node` as an application with every binding explicit, or null when
+    /// a value has no source text (an unnamed binder or variable) or a
+    /// wvar has no admissible name.
+    fn render(self: *CloseOut, namer: *forward.Namer, node: *const Node) prover_mod.Error!?RuleApplication {
+        const request = self.request;
+        const step = node.step.rule;
+        const rule = &request.context.env.rules.items[step.rule_id];
+        const zero_span = ProofScript.Span{ .start = 0, .end = 0 };
+        const bindings = try request.out.alloc(ProofScript.ArgBinding, step.bindings.len);
+        for (bindings, step.bindings, 0..) |*binding, value, idx| {
+            const name = rule.arg_names[idx] orelse return null;
+            if (!try self.nameLeftovers(value)) return null;
+            const resolved = try self.wvars.deref(value, &self.names);
+            const text = (try namer.render(request.out, request.context, self.theorem, resolved)) orelse return null;
+            binding.* = .{
+                .name = name,
+                .name_span = zero_span,
+                .formula = .{ .text = text, .span = zero_span },
+                .span = zero_span,
+            };
+        }
+        const refs = try request.out.alloc(ProofScript.Ref, node.children.len);
+        for (refs, node.children) |*ref, child| {
+            ref.* = switch (child.?.step) {
+                .ref => |fact| fact,
+                .rule => .{ .application = (try self.render(namer, child.?)) orelse return null },
+            };
+        }
+        return RuleApplication{
+            .rule_name = rule.name,
+            .rule_span = zero_span,
+            .arg_bindings = bindings,
+            .refs_span = if (refs.len == 0) null else zero_span,
+            .refs = refs,
+            .span = zero_span,
+        };
+    }
+
+    /// Name every eigenvariable the proof leaves unbound, oldest first, with
+    /// the first variable of its sort's naming pool that, as named so far,
+    /// none of its introduction goal, those of the eigenvariables bound to
+    /// it, and the other arguments not depending on it of each step whose
+    /// bound binder it is (MM0's condition) mention. Two eigenvariables may
+    /// share a name when what neither must stay out of mentions the other.
+    /// False when one has no name.
+    fn nameEigens(self: *CloseOut, root: *const Node) prover_mod.Error!bool {
+        const scratch = self.request.scratch;
+        var leftovers = std.ArrayListUnmanaged(u32).empty;
+        defer leftovers.deinit(scratch);
+        try self.collectLeftovers(root, &leftovers);
+        const wvars = self.wvars;
+        var eigens = std.ArrayListUnmanaged(u32).empty;
+        defer eigens.deinit(scratch);
+        for (leftovers.items) |idx| {
+            if (wvars.isEigen(idx)) try eigens.append(scratch, idx);
+        }
+        // Indices grow with levels.
+        std.mem.sort(u32, eigens.items, {}, std.sort.asc(u32));
+        // What each must stay out of, in naming order.
+        var avoid = std.AutoArrayHashMapUnmanaged(u32, std.ArrayListUnmanaged(ExprId)).empty;
+        defer {
+            for (avoid.values()) |*list| list.deinit(scratch);
+            avoid.deinit(scratch);
+        }
+        for (eigens.items) |idx| try avoid.put(scratch, idx, .empty);
+        // An eigenvariable bound to one of them is in the log; the wvars of
+        // the branches the search left are not, and may be many.
+        for (avoid.keys(), avoid.values()) |idx, *list| {
+            const wvar = wvars.vars.items[idx];
+            try list.append(scratch, wvar.introduced_at.?);
+            try list.appendSlice(scratch, wvar.capture);
+        }
+        for (wvars.log.items) |entry| {
+            const bound = switch (entry) {
+                .bound => |bound| wvars.vars.items[bound],
+                else => continue,
+            };
+            const goal = bound.introduced_at orelse continue;
+            const list = avoid.getPtr(wvars.of(wvars.resolve(bound.expr)) orelse continue) orelse continue;
+            try list.append(scratch, goal);
+            try list.appendSlice(scratch, bound.capture);
+        }
+        if (!try self.collectBoundArgs(root, &avoid)) return false;
+        var shared = std.AutoHashMapUnmanaged(ExprId, void).empty;
+        defer shared.deinit(scratch);
+        for (avoid.keys(), avoid.values()) |idx, list| {
+            const wvar = wvars.vars.items[idx];
+            for (list.items) |*expr| expr.* = try wvars.deref(expr.*, &self.names);
+            const pool = try self.prover.pool(wvar.sort_name);
+            const name = outer: for (pool) |variable| {
+                if (!wvars.isBound(variable)) continue;
+                if (wvars.eigens.contains(variable) and !shared.contains(variable)) continue;
+                for (list.items) |expr| {
+                    if (wvars.mentions(expr, variable)) continue :outer;
+                }
+                // An older eigenvariable already named `variable` must not
+                // have this one in what it stays out of.
+                for (avoid.keys(), avoid.values()) |older, older_list| {
+                    if (older == idx) break;
+                    if (self.names.get(older).? != variable) continue;
+                    for (older_list.items) |expr| {
+                        if (wvars.mentions(expr, wvar.expr)) continue :outer;
+                    }
+                }
+                break variable;
+            } else {
+                // Every pool name is in use here: the miss report names
+                // the pool, as for the generation search.
+                if (pool.len != 0) if (self.request.counters) |c| {
+                    c.vars_pool_exhausted = .of(wvar.sort_name, pool.len);
+                };
+                return false;
+            };
+            try self.names.put(scratch, idx, name);
+            try shared.put(scratch, name, {});
+            try wvars.nameEigen(idx, name);
+        }
+        return true;
+    }
+
+    /// Add to `avoid` the arguments of each step of `node`'s proof that do
+    /// not depend on a bound binder the step fixes to one of its
+    /// eigenvariables. False when one of them holds that eigenvariable,
+    /// which no name can then keep out.
+    fn collectBoundArgs(
+        self: *CloseOut,
+        node: *const Node,
+        avoid: *std.AutoArrayHashMapUnmanaged(u32, std.ArrayListUnmanaged(ExprId)),
+    ) prover_mod.Error!bool {
+        switch (node.step) {
+            .ref => {},
+            .rule => |step| {
+                const args = self.request.context.env.rules.items[step.rule_id].args;
+                for (args, step.bindings, 0..) |arg, value, idx| {
+                    if (!arg.bound) continue;
+                    const eigen = self.wvars.of(self.wvars.resolve(value)) orelse continue;
+                    const list = avoid.getPtr(eigen) orelse continue;
+                    for (args, step.bindings, 0..) |other, other_value, other_idx| {
+                        if (other_idx == idx or other.deps & arg.deps != 0) continue;
+                        if (self.wvars.mentions(other_value, self.wvars.vars.items[eigen].expr)) return false;
+                        try list.append(self.request.scratch, other_value);
+                    }
+                }
+            },
+        }
+        for (node.children) |child| {
+            if (!try self.collectBoundArgs(child.?, avoid)) return false;
+        }
+        return true;
+    }
+
+    fn collectLeftovers(self: *CloseOut, node: *const Node, out: *std.ArrayListUnmanaged(u32)) prover_mod.Error!void {
+        switch (node.step) {
+            .ref => {},
+            .rule => |step| for (step.bindings) |value| {
+                try self.wvars.collectUnbound(self.request.scratch, value, out);
+            },
+        }
+        for (node.children) |child| try self.collectLeftovers(child.?, out);
+    }
+
+    /// Name each wvar `value` leaves unbound with the first variable of its
+    /// sort's naming pool it admits (`WVars.admits`), unless an earlier
+    /// binding already named it. False when one admits none. A hole's wvar
+    /// of a bag's sort takes the bag's unit instead: no step fixed it, so
+    /// any value does, and the unit is the least.
+    fn nameLeftovers(self: *CloseOut, value: ExprId) prover_mod.Error!bool {
+        const scratch = self.request.scratch;
+        var leftovers = std.ArrayListUnmanaged(u32).empty;
+        defer leftovers.deinit(scratch);
+        try self.wvars.collectUnbound(scratch, value, &leftovers);
+        for (leftovers.items) |idx| {
+            if (self.names.contains(idx)) continue;
+            const sort_name = self.wvars.vars.items[idx].sort_name;
+            if (self.wvars.vars.items[idx].hole) if (try self.prover.terms.unitOf(sort_name)) |unit| {
+                try self.names.put(scratch, idx, unit);
+                continue;
+            };
+            const name = for (try self.prover.pool(sort_name)) |variable| {
+                if (self.wvars.admits(idx, variable)) break variable;
+            } else return false;
+            try self.names.put(scratch, idx, name);
+        }
+        return true;
+    }
+};

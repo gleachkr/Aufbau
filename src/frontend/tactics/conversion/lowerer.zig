@@ -1,0 +1,2631 @@
+//! Explanation lowering for conversion?: turns an egraph explanation chain
+//! into proof lines, as a `tactic.Fragment` (split out of conversion.zig;
+//! the one construction site is conversion.zig's run()).
+//!
+//! On theories with `@rewrite` rules the lowering emits BIG STEPS: a rule
+//! step whose result spawns a rewrite cascade (a beta step's substitution
+//! ladder) absorbs the in-redex `@rewrite` steps that follow it into one
+//! line stated in rewrite-normalized form, which line-check conclusion
+//! normalization re-derives (see "Big-step grouping" below).
+
+const std = @import("std");
+const egraph = @import("./egraph.zig");
+const types = @import("../../tactic/types.zig");
+const Refs = @import("../../tactic/refs.zig");
+const ProofScript = @import("../../proof_script.zig");
+const Ref = ProofScript.Ref;
+const tactic = @import("../../tactic/api.zig");
+const Fragment = tactic.Fragment;
+const expr_mod = @import("../../expr.zig");
+const ExprId = expr_mod.ExprId;
+const TheoremContext = expr_mod.TheoremContext;
+const rewrite_registry = @import("../../rewrite_registry.zig");
+const ResolvedRelation = rewrite_registry.ResolvedRelation;
+const conversion_rules = @import("./rules.zig");
+const ConversionRules = conversion_rules.ConversionRules;
+const ConversionRule = conversion_rules.ConversionRule;
+const TemplateExpr = @import("../../rules.zig").TemplateExpr;
+const templateBinderMask = @import("../../rules.zig").templateBinderMask;
+const Context = types.Context;
+const no_span: ProofScript.Span = .{ .start = 0, .end = 0 };
+
+const conversion = @import("./driver.zig");
+const AcCert = conversion.AcCert;
+const AcCertMap = conversion.AcCertMap;
+const varIdForLeaf = conversion.varIdForLeaf;
+const flattenAcExpr = conversion.flattenAcExpr;
+const Normalizer = @import("../../normalizer.zig").Normalizer;
+const CheckedIr = @import("../../checked_ir.zig");
+const CheckedLine = CheckedIr.CheckedLine;
+const CompilerDiag = @import("../../diag.zig");
+const Matching = @import("../../compiler/check/matching.zig");
+
+/// A reference as it is written in a proof line: `#name`/`#index` for a
+/// hypothesis, the label for an earlier line. Depends on nothing but the
+/// allocator, so the driver can render one without a lowering attempt.
+pub fn renderRefText(
+    work: std.mem.Allocator,
+    ref: ProofScript.Ref,
+) ![]const u8 {
+    return switch (ref) {
+        .hyp => |hyp| if (hyp.name) |name|
+            try std.fmt.allocPrint(work, "#{s}", .{name})
+        else
+            try std.fmt.allocPrint(work, "#{d}", .{hyp.index}),
+        .line => |line| line.label,
+        .application => error.UnexpectedInlineRef,
+    };
+}
+
+/// Lowers one explanation into proof lines. Every emitted line asserts its
+/// full conclusion, so unification replay solves all rule binders — no
+/// explicit bindings are needed on any line.
+/// A congruence step through `head` that its `@congr` rule `rule_id`
+/// cannot justify: the rule's regular binder `arg_idx` may not mention
+/// its bound binder `bound_idx` (rule binder indices), yet the step needs
+/// it to.
+pub const BlockedCongr = struct {
+    head: u32,
+    rule_id: u32,
+    arg_idx: usize,
+    bound_idx: usize,
+};
+
+pub const Lowerer = struct {
+    work: std.mem.Allocator,
+    context: *const Context,
+    theorem: *TheoremContext,
+    eg: *egraph.EGraph,
+    pool: []const Refs.RefPoolEntry,
+    ac_certs: *const AcCertMap,
+    /// The goal formula as written: the endpoint the chain must reach
+    /// (the canonical comb rendering is aligned to it at the final seam).
+    goal_expr: ExprId,
+    target_line: ProofScript.ProofLine,
+    /// Set by `seedLabels`.
+    labels: ProofScript.FreshLabels = .{ .base = "" },
+    /// Safety valve: re-treeing seams are O(members²) lines each, so a
+    /// runaway chain aborts the ref instead of flooding the buffer.
+    lines_emitted: usize = 0,
+    align_depth: usize = 0,
+    /// Set when a null return came from an emission cap rather than a
+    /// structural gap — the driver reports the two differently.
+    cap_tripped: bool = false,
+    /// Set when a null return came from a chain step under a head term
+    /// with no registered `@congr` rule: the term id of that head. The
+    /// driver names it in the failure report — a rewrite under an
+    /// operator with no congruence rule can never be lifted into a
+    /// proof line, and the fix (annotate a congruence theorem) is the
+    /// theory author's, not the search's.
+    missing_congr: ?u32 = null,
+    /// Set when a null return came from a congruence step its `@congr`
+    /// rule's dependency restrictions forbid (see `emitCongrLine`); the
+    /// driver names the rule and binders in the failure report.
+    blocked_congr: ?BlockedCongr = null,
+    /// Lazily built checker-equivalent rewrite normalizer for big-step
+    /// grouping (see `tryBigStep`).
+    norm_state: ?*NormState = null,
+    /// Labels of already-emitted lines keyed by content (formula, rule,
+    /// references); see `emitLine`.
+    line_memo: std.StringHashMapUnmanaged(Ref) = .{},
+    /// The lines emitted so far, in order.
+    lines: std.ArrayListUnmanaged(tactic.NewLine) = .empty,
+
+    const NormState = struct {
+        /// Proof lines the normalizer emits as it reduces; discarded —
+        /// only the resulting expressions gate the grouping.
+        lines: std.ArrayListUnmanaged(CheckedLine) = .empty,
+        normalizer: Normalizer,
+    };
+
+    pub fn seedLabels(
+        self: *Lowerer,
+        block_lines: []const ProofScript.ProofLine,
+    ) !void {
+        self.labels = try .init(self.work, self.target_line.label, block_lines);
+    }
+
+    fn ruleName(self: *Lowerer, rule_id: u32) []const u8 {
+        return self.context.env.rules.items[rule_id].name;
+    }
+
+    fn relationForSort(self: *Lowerer, sort_name: []const u8) ?ResolvedRelation {
+        return self.context.registry.resolveRelation(
+            self.context.env,
+            sort_name,
+        );
+    }
+
+    /// Relation governing a term (by its head's return sort). Null for a
+    /// bare-variable term or an unrelated sort — both end the lowering.
+    fn relationForTerm(
+        self: *Lowerer,
+        term: *const egraph.Term,
+    ) ?ResolvedRelation {
+        const sort_name = self.sortOfTerm(term) orelse return null;
+        return self.relationForSort(sort_name);
+    }
+
+    fn sortOfTerm(self: *Lowerer, term: *const egraph.Term) ?[]const u8 {
+        switch (self.eg.nodes.items[term.node].node) {
+            .app => |app| {
+                return self.context.env.terms.items[app.term_id].ret_sort_name;
+            },
+            .bag => |bag| {
+                return self.context.env.terms.items[bag.term_id].ret_sort_name;
+            },
+            .leaf => |leaf| {
+                const var_id = varIdForLeaf(leaf);
+                return switch (var_id) {
+                    .theorem_var => |idx| blk: {
+                        if (idx >= self.theorem.arg_infos.len) break :blk null;
+                        break :blk self.theorem.arg_infos[idx].sort_name;
+                    },
+                    .dummy_var => null,
+                };
+            },
+        }
+    }
+
+    /// Rebuild a resolved term as an interned expression for rendering.
+    fn termToExpr(
+        self: *Lowerer,
+        term: *const egraph.Term,
+    ) error{ OutOfMemory, TooManyTheoremExprs }!?ExprId {
+        switch (self.eg.nodes.items[term.node].node) {
+            .leaf => |leaf| {
+                return try self.theorem.interner.internVar(varIdForLeaf(leaf));
+            },
+            // A bag term denotes the right-nested comb over its children.
+            .bag => |bag| {
+                var idx = term.children.len - 1;
+                var acc = (try self.termToExpr(
+                    term.children[idx].?,
+                )) orelse return null;
+                while (idx > 0) {
+                    idx -= 1;
+                    const child = (try self.termToExpr(
+                        term.children[idx].?,
+                    )) orelse return null;
+                    acc = try self.theorem.interner.internApp(
+                        bag.term_id,
+                        &.{ child, acc },
+                    );
+                }
+                return acc;
+            },
+            .app => |app| {
+                const args = try self.work.alloc(ExprId, app.children.len);
+                for (app.children, term.children, 0..) |child, sub, idx| {
+                    switch (child) {
+                        .bound => |leaf| {
+                            args[idx] = try self.theorem.interner.internVar(
+                                varIdForLeaf(leaf),
+                            );
+                        },
+                        .class => {
+                            args[idx] = (try self.termToExpr(
+                                sub.?,
+                            )) orelse return null;
+                        },
+                    }
+                }
+                return try self.theorem.interner.internApp(app.term_id, args);
+            },
+        }
+    }
+
+    fn relExpr(
+        self: *Lowerer,
+        relation: ResolvedRelation,
+        lhs: *const egraph.Term,
+        rhs: *const egraph.Term,
+    ) !?ExprId {
+        const lhs_expr = (try self.termToExpr(lhs)) orelse return null;
+        const rhs_expr = (try self.termToExpr(rhs)) orelse return null;
+        return try self.relIds(relation, lhs_expr, rhs_expr);
+    }
+
+    fn relIds(
+        self: *Lowerer,
+        relation: ResolvedRelation,
+        lhs: ExprId,
+        rhs: ExprId,
+    ) !ExprId {
+        return try self.theorem.interner.internApp(
+            relation.rel_term_id,
+            &.{ lhs, rhs },
+        );
+    }
+
+    fn sortOfExpr(self: *Lowerer, expr: ExprId) ?[]const u8 {
+        switch (self.theorem.interner.node(expr).*) {
+            .app => |app| {
+                if (app.term_id >= self.context.env.terms.items.len) {
+                    return null;
+                }
+                return self.context.env.terms.items[app.term_id].ret_sort_name;
+            },
+            .variable => |var_id| return switch (var_id) {
+                .theorem_var => |idx| blk: {
+                    if (idx >= self.theorem.arg_infos.len) break :blk null;
+                    break :blk self.theorem.arg_infos[idx].sort_name;
+                },
+                .dummy_var => null,
+            },
+            .placeholder => return null,
+        }
+    }
+
+    /// Emit the line `<formula> by <rule> [refs...]` under a fresh label
+    /// and return a reference to it. A line identical to one already
+    /// emitted (same formula, rule, and references — chains repeat `refl`
+    /// siblings and re-cite the same rule instance at several positions)
+    /// returns the earlier line instead of re-emitting: a proof line is a
+    /// fact any later line may reference.
+    fn emitLine(
+        self: *Lowerer,
+        formula: ExprId,
+        rule_id: u32,
+        refs: []const Ref,
+    ) !?Ref {
+        var key = std.ArrayListUnmanaged(u8).empty;
+        try key.print(self.work, "{d}:{d}", .{ formula, rule_id });
+        for (refs) |ref| {
+            try key.print(self.work, ":{s}", .{try renderRefText(self.work, ref)});
+        }
+        if (self.line_memo.get(key.items)) |line| return line;
+        self.lines_emitted += 1;
+        if (self.lines_emitted > 4096) {
+            self.cap_tripped = true;
+            return null;
+        }
+        const label = try self.labels.next(self.work);
+        try self.lines.append(self.work, .{
+            .label = label,
+            .assertion = formula,
+            .by = try self.application(rule_id, refs),
+        });
+        const line: Ref = .{ .line = .{ .label = label, .span = no_span } };
+        try self.line_memo.put(self.work, key.items, line);
+        return line;
+    }
+
+    /// `rule [refs...]`, with no binding.
+    fn application(
+        self: *Lowerer,
+        rule_id: u32,
+        refs: []const Ref,
+    ) !ProofScript.RuleApplication {
+        return .{
+            .rule_name = self.ruleName(rule_id),
+            .rule_span = no_span,
+            .refs = try self.work.dupe(Ref, refs),
+            .span = no_span,
+        };
+    }
+
+    /// Replace the redex at `position` in `term`, verifying it matches
+    /// `before` structurally.
+    fn replaceAt(
+        self: *Lowerer,
+        term: *const egraph.Term,
+        position: []const u32,
+        before: *const egraph.Term,
+        after: *const egraph.Term,
+    ) error{OutOfMemory}!?*const egraph.Term {
+        if (position.len == 0) {
+            if (!egraph.termEql(self.eg, term, before)) return null;
+            return after;
+        }
+        const idx = position[0];
+        if (idx >= term.children.len) return null;
+        const child = term.children[idx] orelse return null;
+        const replaced = (try self.replaceAt(
+            child,
+            position[1..],
+            before,
+            after,
+        )) orelse return null;
+        const children = try self.work.dupe(?*const egraph.Term, term.children);
+        children[idx] = replaced;
+        const rebuilt = try self.work.create(egraph.Term);
+        rebuilt.* = .{ .node = term.node, .children = children };
+        return rebuilt;
+    }
+
+    /// Emit the proof of `rel(current, next)` for one step: the rule
+    /// instance, or the pool equation cited directly (through `symm` when
+    /// traversed backwards), lifted through one `@congr` application per
+    /// enclosing level with `refl` siblings, up to depth `lift_to` (0 =
+    /// the chain root). Returns the label proving the relation at that
+    /// level. A big-step group passes the driving step with `after`
+    /// replaced by the group's final redex, so the rule line may state a
+    /// rewrite-normalized result side.
+    fn emitStep(
+        self: *Lowerer,
+        step: egraph.Step,
+        full_before: *const egraph.Term,
+        full_after: *const egraph.Term,
+        lift_to: usize,
+    ) !?Ref {
+        if (step.bag != null) {
+            return try self.emitBagStep(step, full_before, full_after, lift_to);
+        }
+        const redex_relation = self.relationForTerm(step.before) orelse
+            self.relationForTerm(step.after) orelse return null;
+        var label: Ref = undefined;
+        switch (step.source) {
+            // Redex-level rule instance: a fresh line, since the rule
+            // proves any instance.
+            .rule => |rule_id| {
+                // A def step: the endpoints denote the same term up to
+                // transparent unfolding (the matched dummy witness is part
+                // of the stated formula), so one `refl` line states the
+                // boundary in traversal order and the checker closes it.
+                // No symm — refl is orientation-free here.
+                if (conversion.defRuleTermId(rule_id) != null) {
+                    const instance = (try self.relExpr(
+                        redex_relation,
+                        step.before,
+                        step.after,
+                    )) orelse return null;
+                    label = (try self.emitLine(
+                        instance,
+                        redex_relation.refl_id,
+                        &.{},
+                    )) orelse return null;
+                } else {
+                    const thm_lhs = if (step.needs_symm) step.after else step.before;
+                    const thm_rhs = if (step.needs_symm) step.before else step.after;
+                    const instance = (try self.relExpr(
+                        redex_relation,
+                        thm_lhs,
+                        thm_rhs,
+                    )) orelse return null;
+                    const premise_labels = (try self.emitPremises(step)) orelse {
+                        return null;
+                    };
+                    label = (try self.emitLine(
+                        instance,
+                        rule_id,
+                        premise_labels,
+                    )) orelse return null;
+                    if (step.needs_symm) {
+                        const flipped = (try self.relExpr(
+                            redex_relation,
+                            step.before,
+                            step.after,
+                        )) orelse return null;
+                        label = (try self.emitLine(
+                            flipped,
+                            redex_relation.symm_id,
+                            &.{label},
+                        )) orelse return null;
+                    }
+                }
+            },
+            // The pool entry asserts rel(before, after) — or its flip —
+            // in its own written form. Cite it (through symm when
+            // traversed backwards); when the chain's canonical renderings
+            // differ from the written sides (AC bags), align the seams.
+            .pool_equation => |pool_idx| {
+                label = self.pool[pool_idx].ref;
+                const written = Refs.sourceRefExpr(
+                    self.context,
+                    self.theorem,
+                    self.pool[pool_idx].ref,
+                ) catch return null;
+                const wapp = self.exprApp(written) orelse return null;
+                if (wapp.args.len != 2) return null;
+                var w_before = wapp.args[0];
+                var w_after = wapp.args[1];
+                if (step.needs_symm) {
+                    w_before = wapp.args[1];
+                    w_after = wapp.args[0];
+                    label = (try self.emitLine(
+                        try self.relIds(redex_relation, w_before, w_after),
+                        redex_relation.symm_id,
+                        &.{label},
+                    )) orelse return null;
+                }
+                const before_expr = (try self.termToExpr(
+                    step.before,
+                )) orelse return null;
+                const after_expr = (try self.termToExpr(
+                    step.after,
+                )) orelse return null;
+                if (before_expr != w_before and
+                    !(try self.acuiAbsorbs(
+                        redex_relation.sort_name,
+                        before_expr,
+                        w_before,
+                    )))
+                {
+                    const pre = (try self.alignEmit(
+                        before_expr,
+                        w_before,
+                        redex_relation.sort_name,
+                    )) orelse return null;
+                    label = (try self.emitLine(
+                        try self.relIds(redex_relation, before_expr, w_after),
+                        redex_relation.trans_id,
+                        &.{ pre, label },
+                    )) orelse return null;
+                }
+                if (w_after != after_expr and
+                    !(try self.acuiAbsorbs(
+                        redex_relation.sort_name,
+                        w_after,
+                        after_expr,
+                    )))
+                {
+                    const post = (try self.alignEmit(
+                        w_after,
+                        after_expr,
+                        redex_relation.sort_name,
+                    )) orelse return null;
+                    label = (try self.emitLine(
+                        try self.relIds(
+                            redex_relation,
+                            before_expr,
+                            after_expr,
+                        ),
+                        redex_relation.trans_id,
+                        &.{ label, post },
+                    )) orelse return null;
+                }
+            },
+            // A splice re-tree: both endpoints carry the same member
+            // multiset, so the whole step is one AC seam alignment.
+            .ac_flatten => {
+                const before_expr = (try self.termToExpr(
+                    step.before,
+                )) orelse return null;
+                const after_expr = (try self.termToExpr(
+                    step.after,
+                )) orelse return null;
+                label = (try self.alignEmit(
+                    before_expr,
+                    after_expr,
+                    redex_relation.sort_name,
+                )) orelse return null;
+            },
+        }
+
+        // Congruence lifting, innermost level first.
+        var depth = step.position.len;
+        while (depth > lift_to) {
+            depth -= 1;
+            const before_parent = termAt(full_before, step.position[0..depth]) orelse
+                return null;
+            const after_parent = termAt(full_after, step.position[0..depth]) orelse
+                return null;
+            label = (try self.emitParentCongruence(
+                before_parent,
+                after_parent,
+                step.position[depth],
+                label,
+            )) orelse return null;
+        }
+        return label;
+    }
+
+    /// Lines proving a conditional-rule step's premises, one label per
+    /// hypothesis in rule order, for the rule line's reference list. A
+    /// fact premise is the pool entry carried across its e-class: the
+    /// sub-chain proves `rel(written entry, premise instance)` (the same
+    /// chain-and-lift emission as the main proof), then the sort's
+    /// transport turns the entry into the instance; an identical instance
+    /// cites the entry outright. An equational premise is its sub-chain
+    /// alone (`refl` when the sides already coincide). Null aborts the
+    /// step (a cap or an unliftable sub-step).
+    fn emitPremises(
+        self: *Lowerer,
+        step: egraph.Step,
+    ) EmitError!?[]const Ref {
+        if (step.premises.len == 0) return &.{};
+        const labels = try self.work.alloc(Ref, step.premises.len);
+        for (step.premises, 0..) |premise, idx| {
+            const to_expr = (try self.termToExpr(premise.to)) orelse {
+                return null;
+            };
+            switch (premise.kind) {
+                .fact => {
+                    const ref = self.pool[premise.pool_index].ref;
+                    const ref_label = ref;
+                    const written = Refs.sourceRefExpr(
+                        self.context,
+                        self.theorem,
+                        ref,
+                    ) catch return null;
+                    const relation = self.relationForSort(
+                        self.sortOfExpr(to_expr) orelse return null,
+                    ) orelse return null;
+                    const chain = switch (try self.emitChain(
+                        relation,
+                        premise.from,
+                        written,
+                        to_expr,
+                        premise.steps,
+                    )) {
+                        .label => |label| label,
+                        .empty => {
+                            labels[idx] = ref_label;
+                            continue;
+                        },
+                        .failed => return null,
+                    };
+                    const transport_id = relation.transport_id orelse {
+                        return null;
+                    };
+                    labels[idx] = (try self.emitLine(
+                        to_expr,
+                        transport_id,
+                        &.{ chain, ref_label },
+                    )) orelse return null;
+                },
+                .equation => {
+                    const from_expr = (try self.termToExpr(premise.from)) orelse {
+                        return null;
+                    };
+                    const relation = self.relationForTerm(premise.from) orelse {
+                        return null;
+                    };
+                    labels[idx] = switch (try self.emitChain(
+                        relation,
+                        premise.from,
+                        from_expr,
+                        to_expr,
+                        premise.steps,
+                    )) {
+                        .label => |label| label,
+                        .empty => (try self.emitLine(
+                            try self.relIds(relation, from_expr, from_expr),
+                            relation.refl_id,
+                            &.{},
+                        )) orelse return null,
+                        .failed => return null,
+                    };
+                },
+            }
+        }
+        return labels;
+    }
+
+    /// One `@congr` application: `rel(f(..a..), f(..b..))` from the child
+    /// proof at `changed_idx` and `refl` lines for every other regular arg.
+    fn emitCongruence(
+        self: *Lowerer,
+        before_parent: *const egraph.Term,
+        after_parent: *const egraph.Term,
+        changed_idx: u32,
+        child_label: Ref,
+    ) !?Ref {
+        const app = switch (self.eg.nodes.items[before_parent.node].node) {
+            .app => |app| app,
+            .leaf => return null,
+            .bag => return null,
+        };
+        const congr_rule = self.congrRule(app.term_id) orelse return null;
+        const decl = &self.context.env.terms.items[app.term_id];
+
+        var ref_labels: std.ArrayListUnmanaged(Ref) = .empty;
+        for (decl.args, 0..) |arg_info, idx| {
+            if (arg_info.bound) continue;
+            if (idx == changed_idx) {
+                try ref_labels.append(self.work, child_label);
+                continue;
+            }
+            // Unchanged sibling: refl for the argument's sort.
+            const sibling = before_parent.children[idx].?;
+            const relation = self.relationForSort(arg_info.sort_name) orelse
+                return null;
+            const refl_formula = (try self.relExpr(
+                relation,
+                sibling,
+                sibling,
+            )) orelse return null;
+            const refl_label = (try self.emitLine(
+                refl_formula,
+                relation.refl_id,
+                &.{},
+            )) orelse return null;
+            try ref_labels.append(self.work, refl_label);
+        }
+
+        return try self.emitCongrLine(
+            app.term_id,
+            congr_rule,
+            (try self.termToExpr(before_parent)) orelse return null,
+            (try self.termToExpr(after_parent)) orelse return null,
+            ref_labels.items,
+        );
+    }
+
+    /// Emit the `@congr` line `rel(from, to)` over two applications of
+    /// `head` by its rule `congr_rule` (see `congrRule`), citing one proof
+    /// per regular argument. Every congruence line the lowerer writes
+    /// goes through here. Null when the instance breaks the rule's
+    /// dependencies: a regular argument mentions a bound one the rule's
+    /// binders keep apart (`[x := a] e` with `a` mentioning `x`, under an
+    /// `sb_congr` whose `a1 a2` omit `x`). The reference then misses
+    /// cleanly instead of writing a line the checker rejects.
+    fn emitCongrLine(
+        self: *Lowerer,
+        head: u32,
+        congr_rule: u32,
+        from: ExprId,
+        to: ExprId,
+        ref_labels: []const Ref,
+    ) AlignErr!?Ref {
+        const decl = &self.context.env.terms.items[head];
+        const from_args = (self.exprApp(from) orelse return null).args;
+        const to_args = (self.exprApp(to) orelse return null).args;
+        if (from_args.len != decl.args.len or to_args.len != decl.args.len) {
+            return null;
+        }
+        // Binder layout as enrollment validates it: one binder per bound
+        // argument, an old/new pair per regular one, in argument order.
+        var bindings: std.ArrayListUnmanaged(ExprId) = .empty;
+        for (decl.args, from_args, to_args) |arg_info, old, new| {
+            try bindings.append(self.work, old);
+            if (!arg_info.bound) try bindings.append(self.work, new);
+        }
+        const violation = CheckedIr.ruleDepViolation(
+            self.context.env,
+            self.theorem,
+            congr_rule,
+            bindings.items,
+        ) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // An argument the checker could not classify: decline
+            // rather than emit a line it would reject.
+            else => return null,
+        };
+        if (violation) |detail| {
+            // Named only when one side of the clash is the bound binder
+            // and the other the regular binder that may not mention it;
+            // two bound binders given one variable restrict nothing a
+            // theory author could relax.
+            if (self.blocked_congr == null and
+                detail.first_rule_bound != detail.second_rule_bound)
+            {
+                self.blocked_congr = if (detail.first_rule_bound) .{
+                    .head = head,
+                    .rule_id = congr_rule,
+                    .arg_idx = detail.second_arg_idx,
+                    .bound_idx = detail.first_arg_idx,
+                } else .{
+                    .head = head,
+                    .rule_id = congr_rule,
+                    .arg_idx = detail.first_arg_idx,
+                    .bound_idx = detail.second_arg_idx,
+                };
+            }
+            return null;
+        }
+        const relation = self.relationForSort(decl.ret_sort_name) orelse
+            return null;
+        return try self.emitLine(
+            try self.relIds(relation, from, to),
+            congr_rule,
+            ref_labels,
+        );
+    }
+
+    /// The `@congr` rule lifting through `head`; null records the head
+    /// as the gap the miss report names.
+    fn congrRule(self: *Lowerer, head: u32) ?u32 {
+        const congr = self.context.registry.congr_by_head.get(head) orelse {
+            self.missing_congr = head;
+            return null;
+        };
+        return congr.rule_id;
+    }
+
+    // --- AC re-treeing -------------------------------------------------
+    //
+    // Bag interning makes AC equality definitional inside the egraph; the
+    // proof debt comes due here. Chain formulas render bags as canonical
+    // right-nested combs, and every seam between a canonical comb and
+    // another tree of the same members (the written goal/reference, a rule
+    // instance's own shape, a cited pool equation) is discharged by an
+    // explicit chain of comm/assoc certificate steps.
+
+    const Prim = enum { comm, assoc_ltr, assoc_rtl };
+
+    /// A lifted child rewrite: the proving label and the rebuilt root.
+    const Rewritten = struct { label: Ref, root: ExprId };
+
+    /// Error set for the mutually recursive alignment family (emitLine's
+    /// inferred set plus the interner's).
+    const AlignErr = @typeInfo(
+        @typeInfo(@TypeOf(emitLine)).@"fn".return_type.?,
+    ).error_union.error_set || error{ OutOfMemory, TooManyTheoremExprs };
+
+    fn exprApp(
+        self: *Lowerer,
+        expr: ExprId,
+    ) ?@TypeOf(self.theorem.interner.node(expr).app) {
+        return switch (self.theorem.interner.node(expr).*) {
+            .app => |app| app,
+            else => null,
+        };
+    }
+
+    fn exprAt(self: *Lowerer, root: ExprId, path: []const u32) ?ExprId {
+        var current = root;
+        for (path) |idx| {
+            const app = self.exprApp(current) orelse return null;
+            if (idx >= app.args.len) return null;
+            current = app.args[idx];
+        }
+        return current;
+    }
+
+    fn replaceExprAt(
+        self: *Lowerer,
+        root: ExprId,
+        path: []const u32,
+        replacement: ExprId,
+    ) error{ OutOfMemory, TooManyTheoremExprs }!?ExprId {
+        if (path.len == 0) return replacement;
+        const app = self.exprApp(root) orelse return null;
+        const idx = path[0];
+        if (idx >= app.args.len) return null;
+        const sub = (try self.replaceExprAt(
+            app.args[idx],
+            path[1..],
+            replacement,
+        )) orelse return null;
+        const args = try self.work.dupe(ExprId, app.args);
+        args[idx] = sub;
+        return try self.theorem.interner.internApp(app.term_id, args);
+    }
+
+    /// Canonical form of an expression under the certified AC laws:
+    /// members of certified heads flatten, canonicalize recursively, sort
+    /// by interned id, and right-nest. Two expressions are alignable iff
+    /// their canonical forms intern identically.
+    fn canonKey(
+        self: *Lowerer,
+        expr: ExprId,
+    ) error{ OutOfMemory, TooManyTheoremExprs }!ExprId {
+        switch (self.theorem.interner.node(expr).*) {
+            .variable, .placeholder => return expr,
+            .app => |app| {
+                if (app.args.len == 2 and
+                    self.ac_certs.contains(app.term_id))
+                {
+                    var members: std.ArrayListUnmanaged(ExprId) = .empty;
+                    try flattenAcExpr(
+                        self.work,
+                        self.theorem,
+                        app.term_id,
+                        expr,
+                        &members,
+                    );
+                    const keys = try self.work.alloc(
+                        ExprId,
+                        members.items.len,
+                    );
+                    for (members.items, 0..) |member, idx| {
+                        keys[idx] = try self.canonKey(member);
+                    }
+                    std.mem.sort(ExprId, keys, {}, std.sort.asc(ExprId));
+                    var idx = keys.len - 1;
+                    var acc = keys[idx];
+                    while (idx > 0) {
+                        idx -= 1;
+                        acc = try self.theorem.interner.internApp(
+                            app.term_id,
+                            &.{ keys[idx], acc },
+                        );
+                    }
+                    return acc;
+                }
+                const args = try self.work.alloc(ExprId, app.args.len);
+                for (app.args, 0..) |arg, idx| {
+                    args[idx] = try self.canonKey(arg);
+                }
+                return try self.theorem.interner.internApp(
+                    app.term_id,
+                    args,
+                );
+            },
+        }
+    }
+
+    /// Replace the subexpression at `path` and lift the child's proof to
+    /// the root through one `@congr` line per level with refl siblings.
+    fn liftExprLabel(
+        self: *Lowerer,
+        root: ExprId,
+        path: []const u32,
+        replacement: ExprId,
+        child_label: Ref,
+    ) AlignErr!?Rewritten {
+        if (path.len == 0) {
+            return .{ .label = child_label, .root = replacement };
+        }
+        const app = self.exprApp(root) orelse return null;
+        const idx = path[0];
+        if (idx >= app.args.len) return null;
+        const sub = (try self.liftExprLabel(
+            app.args[idx],
+            path[1..],
+            replacement,
+            child_label,
+        )) orelse return null;
+        const args = try self.work.dupe(ExprId, app.args);
+        args[idx] = sub.root;
+        const new_root = try self.theorem.interner.internApp(
+            app.term_id,
+            args,
+        );
+        const congr_rule = self.congrRule(app.term_id) orelse return null;
+        const decl = &self.context.env.terms.items[app.term_id];
+        var ref_labels: std.ArrayListUnmanaged(Ref) = .empty;
+        for (decl.args, app.args, 0..) |arg_info, old_arg, i| {
+            if (arg_info.bound) continue;
+            if (i == idx) {
+                try ref_labels.append(self.work, sub.label);
+                continue;
+            }
+            const child_rel = self.relationForSort(
+                arg_info.sort_name,
+            ) orelse return null;
+            const refl_label = (try self.emitLine(
+                try self.relIds(child_rel, old_arg, old_arg),
+                child_rel.refl_id,
+                &.{},
+            )) orelse return null;
+            try ref_labels.append(self.work, refl_label);
+        }
+        const label = (try self.emitCongrLine(
+            app.term_id,
+            congr_rule,
+            root,
+            new_root,
+            ref_labels.items,
+        )) orelse return null;
+        return .{ .label = label, .root = new_root };
+    }
+
+    /// Apply one certified law at `path`, emit its certificate line (with
+    /// symm when traversed against the theorem's orientation), and lift it
+    /// to the root. Returns the proving label and the rewritten root.
+    fn emitPrimAt(
+        self: *Lowerer,
+        head: u32,
+        cert: AcCert,
+        root: ExprId,
+        path: []const u32,
+        prim: Prim,
+    ) AlignErr!?Rewritten {
+        const redex = self.exprAt(root, path) orelse return null;
+        const ra = self.exprApp(redex) orelse return null;
+        if (ra.term_id != head or ra.args.len != 2) return null;
+        var redex_after: ExprId = undefined;
+        var rule_id: u32 = undefined;
+        var needs_symm = false;
+        switch (prim) {
+            .comm => {
+                redex_after = try self.theorem.interner.internApp(
+                    head,
+                    &.{ ra.args[1], ra.args[0] },
+                );
+                rule_id = cert.comm_rule_id;
+            },
+            .assoc_ltr => {
+                const inner = self.exprApp(ra.args[0]) orelse return null;
+                if (inner.term_id != head) return null;
+                const right = try self.theorem.interner.internApp(
+                    head,
+                    &.{ inner.args[1], ra.args[1] },
+                );
+                redex_after = try self.theorem.interner.internApp(
+                    head,
+                    &.{ inner.args[0], right },
+                );
+                rule_id = cert.assoc_rule_id;
+                needs_symm = !cert.assoc_forward;
+            },
+            .assoc_rtl => {
+                const inner = self.exprApp(ra.args[1]) orelse return null;
+                if (inner.term_id != head) return null;
+                const left = try self.theorem.interner.internApp(
+                    head,
+                    &.{ ra.args[0], inner.args[0] },
+                );
+                redex_after = try self.theorem.interner.internApp(
+                    head,
+                    &.{ left, inner.args[1] },
+                );
+                rule_id = cert.assoc_rule_id;
+                needs_symm = cert.assoc_forward;
+            },
+        }
+        const relation = self.relationForSort(
+            self.sortOfExpr(redex) orelse return null,
+        ) orelse return null;
+        var label: Ref = undefined;
+        if (needs_symm) {
+            label = (try self.emitLine(
+                try self.relIds(relation, redex_after, redex),
+                rule_id,
+                &.{},
+            )) orelse return null;
+            label = (try self.emitLine(
+                try self.relIds(relation, redex, redex_after),
+                relation.symm_id,
+                &.{label},
+            )) orelse return null;
+        } else {
+            label = (try self.emitLine(
+                try self.relIds(relation, redex, redex_after),
+                rule_id,
+                &.{},
+            )) orelse return null;
+        }
+        return try self.liftExprLabel(root, path, redex_after, label);
+    }
+
+    fn joinChain(
+        self: *Lowerer,
+        relation: ResolvedRelation,
+        base_from: ExprId,
+        chain: ?Ref,
+        step_label: Ref,
+        current: ExprId,
+    ) !?Ref {
+        const prev = chain orelse return step_label;
+        return try self.emitLine(
+            try self.relIds(relation, base_from, current),
+            relation.trans_id,
+            &.{ prev, step_label },
+        );
+    }
+
+    fn collectAcLeaves(
+        self: *Lowerer,
+        head: u32,
+        expr: ExprId,
+        path: []const u32,
+        members: *std.ArrayListUnmanaged(ExprId),
+        paths: *std.ArrayListUnmanaged([]const u32),
+    ) error{OutOfMemory}!void {
+        const app = self.exprApp(expr);
+        if (app != null and app.?.term_id == head and app.?.args.len == 2) {
+            const left = try self.work.alloc(u32, path.len + 1);
+            @memcpy(left[0..path.len], path);
+            left[path.len] = 0;
+            try self.collectAcLeaves(head, app.?.args[0], left, members, paths);
+            const right = try self.work.alloc(u32, path.len + 1);
+            @memcpy(right[0..path.len], path);
+            right[path.len] = 1;
+            try self.collectAcLeaves(head, app.?.args[1], right, members, paths);
+            return;
+        }
+        try members.append(self.work, expr);
+        try paths.append(self.work, path);
+    }
+
+    /// First spine position whose left child shares the head (the next
+    /// left-to-right rotation toward the right-nested comb), or null when
+    /// the tree is already a right comb.
+    fn findLtrRedex(
+        self: *Lowerer,
+        head: u32,
+        expr: ExprId,
+    ) !?[]const u32 {
+        var path: std.ArrayListUnmanaged(u32) = .empty;
+        var current = expr;
+        while (true) {
+            const app = self.exprApp(current) orelse return null;
+            if (app.term_id != head or app.args.len != 2) return null;
+            const left = self.exprApp(app.args[0]);
+            if (left != null and left.?.term_id == head and
+                left.?.args.len == 2)
+            {
+                return path.items;
+            }
+            try path.append(self.work, 1);
+            current = app.args[1];
+        }
+    }
+
+    fn rotateLtr(
+        self: *Lowerer,
+        head: u32,
+        root: ExprId,
+        path: []const u32,
+    ) !?ExprId {
+        const redex = self.exprAt(root, path) orelse return null;
+        const ra = self.exprApp(redex) orelse return null;
+        const inner = self.exprApp(ra.args[0]) orelse return null;
+        if (ra.term_id != head or inner.term_id != head) return null;
+        const right = try self.theorem.interner.internApp(
+            head,
+            &.{ inner.args[1], ra.args[1] },
+        );
+        const rotated = try self.theorem.interner.internApp(
+            head,
+            &.{ inner.args[0], right },
+        );
+        return try self.replaceExprAt(root, path, rotated);
+    }
+
+    /// Swap the spine members at positions `s` and `s+1` of a `count`-wide
+    /// right comb (three primitive steps, or one comm for the tail pair).
+    fn emitCombSwap(
+        self: *Lowerer,
+        head: u32,
+        cert: AcCert,
+        relation: ResolvedRelation,
+        base_from: ExprId,
+        chain: *?Ref,
+        current_in: ExprId,
+        s: usize,
+        count: usize,
+    ) !?ExprId {
+        var current = current_in;
+        var path: std.ArrayListUnmanaged(u32) = .empty;
+        for (0..s) |_| try path.append(self.work, 1);
+        if (s + 2 == count) {
+            const stepped = (try self.emitPrimAt(
+                head,
+                cert,
+                current,
+                path.items,
+                .comm,
+            )) orelse return null;
+            current = stepped.root;
+            chain.* = (try self.joinChain(
+                relation,
+                base_from,
+                chain.*,
+                stepped.label,
+                current,
+            )) orelse return null;
+            return current;
+        }
+        var stepped = (try self.emitPrimAt(
+            head,
+            cert,
+            current,
+            path.items,
+            .assoc_rtl,
+        )) orelse return null;
+        current = stepped.root;
+        chain.* = (try self.joinChain(
+            relation,
+            base_from,
+            chain.*,
+            stepped.label,
+            current,
+        )) orelse return null;
+        try path.append(self.work, 0);
+        stepped = (try self.emitPrimAt(
+            head,
+            cert,
+            current,
+            path.items,
+            .comm,
+        )) orelse return null;
+        current = stepped.root;
+        chain.* = (try self.joinChain(
+            relation,
+            base_from,
+            chain.*,
+            stepped.label,
+            current,
+        )) orelse return null;
+        _ = path.pop();
+        stepped = (try self.emitPrimAt(
+            head,
+            cert,
+            current,
+            path.items,
+            .assoc_ltr,
+        )) orelse return null;
+        current = stepped.root;
+        chain.* = (try self.joinChain(
+            relation,
+            base_from,
+            chain.*,
+            stepped.label,
+            current,
+        )) orelse return null;
+        return current;
+    }
+
+    /// Emit a proof of `rel(from, to)` for two expressions equal modulo
+    /// the certified AC laws, recursively under congruence. Emits refl for
+    /// identical expressions. Null aborts the ref (clean miss).
+    /// `sort_hint` supplies the sort when the expression itself cannot
+    /// (a dummy variable has no interned sort); the congruent descent
+    /// passes each child's declared arg sort.
+    fn alignEmit(
+        self: *Lowerer,
+        from: ExprId,
+        to: ExprId,
+        sort_hint: ?[]const u8,
+    ) AlignErr!?Ref {
+        if (self.align_depth >= 64) {
+            self.cap_tripped = true;
+            return null;
+        }
+        self.align_depth += 1;
+        defer self.align_depth -= 1;
+        const relation = self.relationForSort(
+            self.sortOfExpr(from) orelse sort_hint orelse return null,
+        ) orelse return null;
+        if (from == to) {
+            return try self.emitLine(
+                try self.relIds(relation, from, from),
+                relation.refl_id,
+                &.{},
+            );
+        }
+        const fa = self.exprApp(from) orelse return null;
+        const ta = self.exprApp(to) orelse return null;
+        if (fa.term_id != ta.term_id) return null;
+        if (fa.args.len == 2 and self.ac_certs.get(fa.term_id) != null) {
+            const cert = self.ac_certs.get(fa.term_id).?;
+            return try self.alignAc(fa.term_id, cert, relation, from, to);
+        }
+        // Congruent descent: one @congr line over child alignments.
+        const congr_rule = self.congrRule(fa.term_id) orelse return null;
+        const decl = &self.context.env.terms.items[fa.term_id];
+        if (decl.args.len != fa.args.len or fa.args.len != ta.args.len) {
+            return null;
+        }
+        var ref_labels: std.ArrayListUnmanaged(Ref) = .empty;
+        for (decl.args, fa.args, ta.args) |arg_info, fc, tc| {
+            if (arg_info.bound) {
+                if (fc != tc) return null;
+                continue;
+            }
+            const label = (try self.alignEmit(
+                fc,
+                tc,
+                arg_info.sort_name,
+            )) orelse return null;
+            try ref_labels.append(self.work, label);
+        }
+        return try self.emitCongrLine(
+            fa.term_id,
+            congr_rule,
+            from,
+            to,
+            ref_labels.items,
+        );
+    }
+
+    /// The AC seam engine: align two trees over one certified head with
+    /// equal member multisets. Route: align members in place, right-nest,
+    /// bubble into the target's member order, un-nest into the target's
+    /// exact shape.
+    fn alignAc(
+        self: *Lowerer,
+        head: u32,
+        cert: AcCert,
+        relation: ResolvedRelation,
+        from: ExprId,
+        to: ExprId,
+    ) AlignErr!?Ref {
+        var from_members: std.ArrayListUnmanaged(ExprId) = .empty;
+        var from_paths: std.ArrayListUnmanaged([]const u32) = .empty;
+        try self.collectAcLeaves(head, from, &.{}, &from_members, &from_paths);
+        var to_members: std.ArrayListUnmanaged(ExprId) = .empty;
+        var to_paths: std.ArrayListUnmanaged([]const u32) = .empty;
+        try self.collectAcLeaves(head, to, &.{}, &to_members, &to_paths);
+        const count = from_members.items.len;
+        if (to_members.items.len != count) return null;
+
+        // Pair members: exact expressions first, canonical forms second.
+        const pair = try self.work.alloc(?u32, count);
+        @memset(pair, null);
+        const taken = try self.work.alloc(bool, count);
+        @memset(taken, false);
+        for (0..count) |i| {
+            for (0..count) |j| {
+                if (taken[j]) continue;
+                if (from_members.items[i] == to_members.items[j]) {
+                    pair[i] = @intCast(j);
+                    taken[j] = true;
+                    break;
+                }
+            }
+        }
+        for (0..count) |i| {
+            if (pair[i] != null) continue;
+            const key = try self.canonKey(from_members.items[i]);
+            for (0..count) |j| {
+                if (taken[j]) continue;
+                if (key == try self.canonKey(to_members.items[j])) {
+                    pair[i] = @intCast(j);
+                    taken[j] = true;
+                    break;
+                }
+            }
+            if (pair[i] == null) return null;
+        }
+
+        var chain: ?Ref = null;
+        var current = from;
+        // Phase 1: align member expressions at their original positions
+        // (tree shape is preserved, so the recorded paths stay valid).
+        for (0..count) |i| {
+            const target_member = to_members.items[pair[i].?];
+            if (from_members.items[i] == target_member) continue;
+            const sub = (try self.alignEmit(
+                from_members.items[i],
+                target_member,
+                self.context.env.terms.items[head].args[0].sort_name,
+            )) orelse return null;
+            const lifted = (try self.liftExprLabel(
+                current,
+                from_paths.items[i],
+                target_member,
+                sub,
+            )) orelse return null;
+            current = lifted.root;
+            chain = (try self.joinChain(
+                relation,
+                from,
+                chain,
+                lifted.label,
+                current,
+            )) orelse return null;
+        }
+        // Phase 2: right-nest.
+        while (try self.findLtrRedex(head, current)) |path| {
+            const stepped = (try self.emitPrimAt(
+                head,
+                cert,
+                current,
+                path,
+                .assoc_ltr,
+            )) orelse return null;
+            current = stepped.root;
+            chain = (try self.joinChain(
+                relation,
+                from,
+                chain,
+                stepped.label,
+                current,
+            )) orelse return null;
+        }
+        // Phase 3: bubble the comb members into the target's order. After
+        // phase 1 the comb holds the target member expressions in the
+        // source's member order.
+        const arr = try self.work.alloc(ExprId, count);
+        for (0..count) |i| arr[i] = to_members.items[pair[i].?];
+        const want = to_members.items;
+        for (0..count) |i| {
+            if (arr[i] == want[i]) continue;
+            var j = i + 1;
+            while (j < count) : (j += 1) {
+                if (arr[j] == want[i]) break;
+            }
+            if (j == count) return null;
+            while (j > i) : (j -= 1) {
+                current = (try self.emitCombSwap(
+                    head,
+                    cert,
+                    relation,
+                    from,
+                    &chain,
+                    current,
+                    j - 1,
+                    count,
+                )) orelse return null;
+                std.mem.swap(ExprId, &arr[j - 1], &arr[j]);
+            }
+        }
+        // Phase 4: un-nest into `to`'s exact shape by reversing the plan
+        // that right-nests `to`.
+        var to_plan: std.ArrayListUnmanaged([]const u32) = .empty;
+        var sim = to;
+        while (try self.findLtrRedex(head, sim)) |path| {
+            try to_plan.append(self.work, path);
+            sim = (try self.rotateLtr(head, sim, path)) orelse return null;
+        }
+        if (sim != current) return null;
+        var k = to_plan.items.len;
+        while (k > 0) {
+            k -= 1;
+            const stepped = (try self.emitPrimAt(
+                head,
+                cert,
+                current,
+                to_plan.items[k],
+                .assoc_rtl,
+            )) orelse return null;
+            current = stepped.root;
+            chain = (try self.joinChain(
+                relation,
+                from,
+                chain,
+                stepped.label,
+                current,
+            )) orelse return null;
+        }
+        if (current != to) return null;
+        return chain orelse try self.emitLine(
+            try self.relIds(relation, from, to),
+            relation.refl_id,
+            &.{},
+        );
+    }
+
+    fn conversionRuleById(
+        self: *Lowerer,
+        rule_id: u32,
+    ) ?ConversionRule {
+        const rules = ConversionRules.of(self.context.provider_states);
+        for (rules.conversions.items) |conv| {
+            if (conv.rule_id == rule_id) return conv;
+        }
+        // `@compute` enrollments cite through the same rule id space and
+        // lower identically (their unions are ordinary rule unions).
+        for (rules.computes.items) |comp| {
+            if (comp.rule_id == rule_id) return comp;
+        }
+        return null;
+    }
+
+    fn instantiateTemplate(
+        self: *Lowerer,
+        template: TemplateExpr,
+        bindings: []const ?egraph.BindingValue,
+    ) error{ OutOfMemory, TooManyTheoremExprs }!?ExprId {
+        switch (template) {
+            .binder => |idx| {
+                const binding = bindings[idx] orelse return null;
+                return switch (binding) {
+                    .term => |term| try self.termToExpr(term),
+                    .bound => |leaf| try self.theorem.interner.internVar(
+                        varIdForLeaf(leaf),
+                    ),
+                };
+            },
+            .app => |app| {
+                const args = try self.work.alloc(ExprId, app.args.len);
+                for (app.args, 0..) |arg, idx| {
+                    args[idx] = (try self.instantiateTemplate(
+                        arg,
+                        bindings,
+                    )) orelse return null;
+                }
+                return try self.theorem.interner.internApp(
+                    app.term_id,
+                    args,
+                );
+            },
+        }
+    }
+
+    /// One extracted rewrite whose redex lives in a bag: the rule instance
+    /// in the theorem's own tree shape, wrapped with the extension comb,
+    /// aligned at both seams to the canonical comb renderings the chain
+    /// traverses, and lifted through the enclosing structure.
+    fn emitBagStep(
+        self: *Lowerer,
+        step: egraph.Step,
+        full_before: *const egraph.Term,
+        full_after: *const egraph.Term,
+        lift_to: usize,
+    ) !?Ref {
+        const info = step.bag.?;
+        const rule_id = step.source.rule;
+        const sides: struct { lhs: TemplateExpr, rhs: TemplateExpr } =
+            if (conversion.defRuleTermId(rule_id)) |term_id| blk: {
+                const def_conv = ConversionRules.of(self.context.provider_states).defByTerm(
+                    term_id,
+                ) orelse return null;
+                break :blk .{ .lhs = def_conv.lhs, .rhs = def_conv.rhs };
+            } else blk: {
+                const conv = self.conversionRuleById(rule_id) orelse {
+                    return null;
+                };
+                break :blk .{ .lhs = conv.lhs, .rhs = conv.rhs };
+            };
+        const lhs_inst = (try self.instantiateTemplate(
+            sides.lhs,
+            step.bindings,
+        )) orelse return null;
+        const rhs_inst = (try self.instantiateTemplate(
+            sides.rhs,
+            step.bindings,
+        )) orelse return null;
+        const redex_relation = self.relationForSort(
+            self.sortOfExpr(lhs_inst) orelse return null,
+        ) orelse return null;
+        var inst_before = lhs_inst;
+        var inst_after = rhs_inst;
+        if (step.needs_symm) {
+            inst_before = rhs_inst;
+            inst_after = lhs_inst;
+        }
+        var label: Ref = undefined;
+        if (conversion.defRuleTermId(rule_id) != null) {
+            // A def step lowers as one orientation-free `refl` line (see
+            // emitStep); the swap above already put the instances in
+            // traversal order.
+            label = (try self.emitLine(
+                try self.relIds(redex_relation, inst_before, inst_after),
+                redex_relation.refl_id,
+                &.{},
+            )) orelse return null;
+        } else {
+            const premise_labels = (try self.emitPremises(step)) orelse {
+                return null;
+            };
+            label = (try self.emitLine(
+                try self.relIds(redex_relation, lhs_inst, rhs_inst),
+                rule_id,
+                premise_labels,
+            )) orelse return null;
+            if (step.needs_symm) {
+                label = (try self.emitLine(
+                    try self.relIds(redex_relation, inst_before, inst_after),
+                    redex_relation.symm_id,
+                    &.{label},
+                )) orelse return null;
+            }
+        }
+
+        // Extension: complement of the matched member indices on a bag
+        // endpoint (both endpoints carry the same representatives).
+        var head: u32 = 0;
+        var ext_exprs: std.ArrayListUnmanaged(ExprId) = .empty;
+        const before_node = self.eg.nodes.items[step.before.node].node;
+        const after_node = self.eg.nodes.items[step.after.node].node;
+        if (before_node == .bag) {
+            head = before_node.bag.term_id;
+            for (step.before.children, 0..) |child, idx| {
+                if (std.mem.indexOfScalar(
+                    u32,
+                    info.matched_before,
+                    @intCast(idx),
+                ) != null) continue;
+                const expr = (try self.termToExpr(child.?)) orelse {
+                    return null;
+                };
+                try ext_exprs.append(self.work, expr);
+            }
+        } else if (after_node == .bag) {
+            head = after_node.bag.term_id;
+            for (step.after.children, 0..) |child, idx| {
+                if (std.mem.indexOfScalar(
+                    u32,
+                    info.matched_after,
+                    @intCast(idx),
+                ) != null) continue;
+                const expr = (try self.termToExpr(child.?)) orelse {
+                    return null;
+                };
+                try ext_exprs.append(self.work, expr);
+            }
+        } else {
+            return null;
+        }
+
+        var x_before = inst_before;
+        var x_after = inst_after;
+        var step_label = label;
+        if (ext_exprs.items.len != 0) {
+            var idx = ext_exprs.items.len - 1;
+            var ext_comb = ext_exprs.items[idx];
+            while (idx > 0) {
+                idx -= 1;
+                ext_comb = try self.theorem.interner.internApp(
+                    head,
+                    &.{ ext_exprs.items[idx], ext_comb },
+                );
+            }
+            x_before = try self.theorem.interner.internApp(
+                head,
+                &.{ inst_before, ext_comb },
+            );
+            x_after = try self.theorem.interner.internApp(
+                head,
+                &.{ inst_after, ext_comb },
+            );
+            const congr_rule = self.congrRule(head) orelse return null;
+            const ext_rel = self.relationForSort(
+                self.sortOfExpr(ext_comb) orelse return null,
+            ) orelse return null;
+            const refl_label = (try self.emitLine(
+                try self.relIds(ext_rel, ext_comb, ext_comb),
+                ext_rel.refl_id,
+                &.{},
+            )) orelse return null;
+            step_label = (try self.emitCongrLine(
+                head,
+                congr_rule,
+                x_before,
+                x_after,
+                &.{ label, refl_label },
+            )) orelse return null;
+        }
+
+        // Seam alignments to the canonical comb renderings.
+        const before_expr = (try self.termToExpr(step.before)) orelse {
+            return null;
+        };
+        const after_expr = (try self.termToExpr(step.after)) orelse {
+            return null;
+        };
+        const seam_rel = self.relationForSort(
+            self.sortOfExpr(before_expr) orelse return null,
+        ) orelse return null;
+        var chain = step_label;
+        if (before_expr != x_before and
+            !(try self.acuiAbsorbs(
+                seam_rel.sort_name,
+                before_expr,
+                x_before,
+            )))
+        {
+            const pre = (try self.alignEmit(
+                before_expr,
+                x_before,
+                seam_rel.sort_name,
+            )) orelse return null;
+            chain = (try self.emitLine(
+                try self.relIds(seam_rel, before_expr, x_after),
+                seam_rel.trans_id,
+                &.{ pre, chain },
+            )) orelse return null;
+        }
+        if (x_after != after_expr and
+            !(try self.acuiAbsorbs(
+                seam_rel.sort_name,
+                x_after,
+                after_expr,
+            )))
+        {
+            const post = (try self.alignEmit(
+                x_after,
+                after_expr,
+                seam_rel.sort_name,
+            )) orelse return null;
+            chain = (try self.emitLine(
+                try self.relIds(seam_rel, before_expr, after_expr),
+                seam_rel.trans_id,
+                &.{ chain, post },
+            )) orelse return null;
+        }
+
+        // Lift through the enclosing structure.
+        var depth = step.position.len;
+        while (depth > lift_to) {
+            depth -= 1;
+            const before_parent = termAt(
+                full_before,
+                step.position[0..depth],
+            ) orelse return null;
+            const after_parent = termAt(
+                full_after,
+                step.position[0..depth],
+            ) orelse return null;
+            chain = (try self.emitParentCongruence(
+                before_parent,
+                after_parent,
+                step.position[depth],
+                chain,
+            )) orelse return null;
+        }
+        return chain;
+    }
+
+    fn emitParentCongruence(
+        self: *Lowerer,
+        before_parent: *const egraph.Term,
+        after_parent: *const egraph.Term,
+        changed_idx: u32,
+        child_label: Ref,
+    ) !?Ref {
+        return switch (self.eg.nodes.items[before_parent.node].node) {
+            .bag => try self.emitBagCongruence(
+                before_parent,
+                after_parent,
+                changed_idx,
+                child_label,
+            ),
+            else => try self.emitCongruence(
+                before_parent,
+                after_parent,
+                changed_idx,
+                child_label,
+            ),
+        };
+    }
+
+    /// Congruence lift of one member proof through a bag's canonical
+    /// comb: binary `@congr` lines down the spine to the changed member.
+    fn emitBagCongruence(
+        self: *Lowerer,
+        before_parent: *const egraph.Term,
+        after_parent: *const egraph.Term,
+        changed_idx: u32,
+        child_label: Ref,
+    ) !?Ref {
+        const bag = switch (self.eg.nodes.items[before_parent.node].node) {
+            .bag => |bag| bag,
+            else => return null,
+        };
+        const head = bag.term_id;
+        const congr_rule = self.congrRule(head) orelse return null;
+        const count = before_parent.children.len;
+        if (after_parent.children.len != count) return null;
+        if (changed_idx >= count) return null;
+
+        // Suffix combs of both renderings.
+        const before_combs = try self.work.alloc(ExprId, count);
+        const after_combs = try self.work.alloc(ExprId, count);
+        var idx = count;
+        while (idx > 0) {
+            idx -= 1;
+            const bc = (try self.termToExpr(
+                before_parent.children[idx].?,
+            )) orelse return null;
+            const ac = (try self.termToExpr(
+                after_parent.children[idx].?,
+            )) orelse return null;
+            if (idx == count - 1) {
+                before_combs[idx] = bc;
+                after_combs[idx] = ac;
+            } else {
+                before_combs[idx] = try self.theorem.interner.internApp(
+                    head,
+                    &.{ bc, before_combs[idx + 1] },
+                );
+                after_combs[idx] = try self.theorem.interner.internApp(
+                    head,
+                    &.{ ac, after_combs[idx + 1] },
+                );
+            }
+        }
+
+        var label = child_label;
+        const m: usize = changed_idx;
+        // Sorts come from the head's declaration, not the expressions: a
+        // bare member can be a dummy variable, which has no interned sort.
+        const head_decl = &self.context.env.terms.items[head];
+        if (m != count - 1) {
+            const tail_rel = self.relationForSort(
+                head_decl.args[1].sort_name,
+            ) orelse return null;
+            const refl_tail = (try self.emitLine(
+                try self.relIds(
+                    tail_rel,
+                    before_combs[m + 1],
+                    before_combs[m + 1],
+                ),
+                tail_rel.refl_id,
+                &.{},
+            )) orelse return null;
+            label = (try self.emitCongrLine(
+                head,
+                congr_rule,
+                before_combs[m],
+                after_combs[m],
+                &.{ label, refl_tail },
+            )) orelse return null;
+        }
+        var i = m;
+        while (i > 0) {
+            i -= 1;
+            const member_expr = (try self.termToExpr(
+                before_parent.children[i].?,
+            )) orelse return null;
+            const member_rel = self.relationForSort(
+                head_decl.args[0].sort_name,
+            ) orelse return null;
+            const refl_member = (try self.emitLine(
+                try self.relIds(member_rel, member_expr, member_expr),
+                member_rel.refl_id,
+                &.{},
+            )) orelse return null;
+            label = (try self.emitCongrLine(
+                head,
+                congr_rule,
+                before_combs[i],
+                after_combs[i],
+                &.{ refl_member, label },
+            )) orelse return null;
+        }
+        return label;
+    }
+
+    // --- Big-step grouping ---------------------------------------------
+    //
+    // One elementary rewrite costs a whole stanza (rule instance, symm
+    // orientation, a congruence ladder to the root, a trans splice), so a
+    // fold step that spawns a substitution cascade emits steps x depth
+    // lines. But a cited rule's conclusion may be *stated in reduced
+    // form*: line-check conclusion normalization replays the `@rewrite`
+    // registry against it (the manual's `beta_step` idiom). Grouping
+    // exploits that — a driving rule step absorbs the in-redex `@rewrite`
+    // steps that follow it and emits ONE line whose result side is the
+    // rewrite normal form; the checker re-derives the absorbed cascade.
+
+    /// The lazily built checker-equivalent normalizer (the `@rewrite`
+    /// registry applied to fixpoint). The proof lines it emits are
+    /// discarded — only the resulting expressions gate the grouping.
+    fn normState(self: *Lowerer) !*NormState {
+        return self.norm_state orelse blk: {
+            const state = try self.work.create(NormState);
+            state.* = .{ .normalizer = undefined };
+            state.normalizer = Normalizer.init(
+                self.work,
+                self.theorem,
+                self.context.registry,
+                self.context.env,
+                &state.lines,
+            );
+            self.norm_state = state;
+            break :blk state;
+        };
+    }
+
+    /// The normalizer reset to a cold per-line state: empty cache and
+    /// zero step count, the way the checker starts every line. A warm
+    /// cache would hand back near-free normal forms the checker's own
+    /// budget could stop short of, so acceptance judged against one
+    /// long-lived cache can commit lines that later fail to check.
+    fn lineNormState(self: *Lowerer) !*NormState {
+        const state = try self.normState();
+        state.normalizer.cache.clearRetainingCapacity();
+        state.normalizer.step_count = 0;
+        return state;
+    }
+
+    /// Normal form under the checker's own line normalizer, replayed
+    /// cold (see `lineNormState`) to mirror the checker's per-line run.
+    fn rewriteNormalForm(self: *Lowerer, expr: ExprId) !ExprId {
+        const state = try self.lineNormState();
+        const result = try state.normalizer.normalize(expr);
+        return result.result_expr;
+    }
+
+    /// Whether a rule step can drive a big-step group: a plain (non-def,
+    /// non-bag) theorem citation whose result still carries `@rewrite`
+    /// residue, and whose intact stated side binds every binder the
+    /// reduced side mentions (a binder occurring only in rewritten-away
+    /// structure would leave the emitted line uninferable). False keeps
+    /// the elementary stanza.
+    fn canDriveBigStep(self: *Lowerer, step: egraph.Step) !bool {
+        if (step.bag != null) return false;
+        const rule_id = switch (step.source) {
+            .rule => |rule_id| rule_id,
+            else => return false,
+        };
+        if (conversion.defRuleTermId(rule_id) != null) return false;
+        if (!self.context.registry.hasRewriteRules()) return false;
+        // A symm-cited driver would state the group's normalized result
+        // on the rule line's MATCH side. The checker's inference walks
+        // the conclusion positionally, so a normalized match side is a
+        // structural clash before any binder can bind from the intact
+        // side — uninferable no matter what the normal forms agree on.
+        // The reversed dual lowering sees the same group forward, so
+        // nothing is lost by keeping the elementary stanza here.
+        if (step.needs_symm) return false;
+        // A conditional step lowers as its own line group in v1: its
+        // premise lines precede the rule line, and grouping would have
+        // to carry them onto the group's driver (see #240).
+        if (step.premises.len != 0) return false;
+        const conv = self.conversionRuleById(rule_id) orelse return false;
+        const intact = conv.lhs;
+        const reduced = conv.rhs;
+        const intact_mask = templateBinderMask(intact);
+        const reduced_mask = templateBinderMask(reduced);
+        // A binder index past the mask's width would under-count the
+        // coverage requirement; abstain from grouping rather than guess.
+        if (intact_mask.overflow or reduced_mask.overflow) return false;
+        if (intact_mask.mask & reduced_mask.mask != reduced_mask.mask) {
+            return false;
+        }
+        const after_expr = (try self.termToExpr(step.after)) orelse {
+            return false;
+        };
+        // A normalizer failure here (say, a missing @congr on a term the
+        // residue probe descends through) would be an error at check
+        // time too — decline the group and keep the elementary stanza.
+        const normal_form = self.rewriteNormalForm(after_expr) catch |err|
+            switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return false,
+            };
+        return normal_form != after_expr;
+    }
+
+    /// True when a step can fold into the enclosing big-step group: an
+    /// in-redex application of an `@rewrite`-enrolled rule, in either
+    /// direction — line-check normalization replays the forward ones, and
+    /// a backward detour is fine as long as the group's final form shares
+    /// the normal form (the commit gate checks exactly that). Anything
+    /// else (a def boundary, a pool citation, an AC re-tree, a step
+    /// outside the driving redex) ends the group.
+    fn isAbsorbableDebris(
+        self: *Lowerer,
+        step: egraph.Step,
+        driver_position: []const u32,
+    ) bool {
+        if (step.bag != null) return false;
+        const rule_id = switch (step.source) {
+            .rule => |rule_id| rule_id,
+            else => return false,
+        };
+        if (conversion.defRuleTermId(rule_id) != null) return false;
+        if (!std.mem.startsWith(u32, step.position, driver_position)) {
+            return false;
+        }
+        // The rewrite's match side sits on the `before` endpoint of a
+        // forward step and the `after` endpoint of a backward one.
+        return self.rewriteRuleAtHead(rule_id, step.before) or
+            self.rewriteRuleAtHead(rule_id, step.after);
+    }
+
+    fn rewriteRuleAtHead(
+        self: *Lowerer,
+        rule_id: u32,
+        term: *const egraph.Term,
+    ) bool {
+        const head = switch (self.eg.nodes.items[term.node].node) {
+            .app => |app| app.term_id,
+            else => return false,
+        };
+        for (self.context.registry.getRewriteRules(head)) |rule| {
+            if (rule.rule_id == rule_id) return true;
+        }
+        return false;
+    }
+
+    /// A committed big-step group: the root after every absorbed step,
+    /// the driving redex's result in rewrite-normalized form, and how
+    /// many steps the group consumed.
+    const BigStep = struct {
+        root: *const egraph.Term,
+        redex_after: *const egraph.Term,
+        consumed: usize,
+    };
+
+    /// Try to extend the driving step at `idx` into a big-step group:
+    /// absorb the following in-redex `@rewrite` steps and state one
+    /// conclusion whose result side is the rewrite normal form.
+    /// Committed only when the checker's own conversion ladder accepts
+    /// the stated line (see `checkerAcceptsBigStep`), so an
+    /// emitted big-step line always checks; anything short falls back to
+    /// the elementary stanzas.
+    fn tryBigStep(
+        self: *Lowerer,
+        steps: []const egraph.Step,
+        idx: usize,
+        first_next: *const egraph.Term,
+    ) !?BigStep {
+        const step = steps[idx];
+        if (!try self.canDriveBigStep(step)) return null;
+        var root = first_next;
+        var end = idx + 1;
+        while (end < steps.len and
+            self.isAbsorbableDebris(steps[end], step.position))
+        {
+            root = (try self.replaceAt(
+                root,
+                steps[end].position,
+                steps[end].before,
+                steps[end].after,
+            )) orelse break;
+            end += 1;
+        }
+        if (end == idx + 1) return null;
+        const redex_after = termAt(root, step.position) orelse return null;
+        if (!try self.checkerAcceptsBigStep(step, redex_after)) {
+            return null;
+        }
+        return .{
+            .root = root,
+            .redex_after = redex_after,
+            .consumed = end - idx,
+        };
+    }
+
+    /// The commit gate for a big-step group: replay the checker's own
+    /// acceptance test on the rule line the group will emit. That line
+    /// states the driving rule's conclusion with its result side replaced
+    /// by the group's final redex, and the checker relates the rule's
+    /// derived conclusion to it through `Matching.convertTo`. The gate
+    /// runs that ladder on the same pair, into a scratch line list, so
+    /// groups cannot form when the theory cannot replay them. It names no
+    /// hidden definition dummies (a probe must not allocate them), so it
+    /// may decline a group the checker would accept; the group's steps are
+    /// then emitted one by one.
+    fn checkerAcceptsBigStep(
+        self: *Lowerer,
+        step: egraph.Step,
+        redex_after: *const egraph.Term,
+    ) !bool {
+        const relation = self.relationForTerm(step.before) orelse
+            self.relationForTerm(step.after) orelse return false;
+        const before_expr = (try self.termToExpr(step.before)) orelse {
+            return false;
+        };
+        const after_expr = (try self.termToExpr(step.after)) orelse {
+            return false;
+        };
+        const redex_expr = (try self.termToExpr(redex_after)) orelse {
+            return false;
+        };
+        // Oriented the way emitStep states the rule line (the symm flip
+        // it appends for backward steps is an exact instance and always
+        // checks).
+        const stated = if (step.needs_symm)
+            try self.relIds(relation, redex_expr, before_expr)
+        else
+            try self.relIds(relation, before_expr, redex_expr);
+        const derived = if (step.needs_symm)
+            try self.relIds(relation, after_expr, before_expr)
+        else
+            try self.relIds(relation, before_expr, after_expr);
+        var checked = std.ArrayListUnmanaged(CheckedLine).empty;
+        defer {
+            CheckedIr.deinitLines(self.work, checked.items);
+            checked.deinit(self.work);
+        }
+        var scratch = CompilerDiag.Scratch.init(self.work);
+        defer scratch.deinit();
+        // The source line is never read: nothing the scratch lines prove
+        // is kept.
+        const accepted = Matching.convertTo(.{
+            .allocator = self.work,
+            .theorem = self.theorem,
+            .registry = self.context.registry,
+            .env = self.context.env,
+            .checked = &checked,
+            .scratch = &scratch,
+            .debug = .none,
+        }, .{ .ref = .{ .line = 0 } }, derived, stated) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return false,
+        };
+        return accepted != null;
+    }
+
+    /// True when the checker's own normalized validation closes the gap
+    /// between two renderings without an explicit seam proof: the theory
+    /// declares a structural (`@acui`) combiner, the formula relating the
+    /// sides resolves to a relation the checker can transport across, and
+    /// both sides share a normal form. Every line that spans a skipped
+    /// seam (a trans join, a congruence lift, the transported target)
+    /// binds its rule binders from cited references, so the stated-vs-
+    /// derived comparison is the only thing the checker must replay —
+    /// the normalized rung of the ladder `checkerAcceptsBigStep` runs.
+    fn acuiAbsorbs(
+        self: *Lowerer,
+        sort_hint: ?[]const u8,
+        from: ExprId,
+        to: ExprId,
+    ) !bool {
+        if (from == to) return true;
+        if (!self.context.registry.hasStructuralCombiners()) return false;
+        const relation = self.relationForSort(
+            self.sortOfExpr(from) orelse sort_hint orelse return false,
+        ) orelse return false;
+        const formula = try self.relIds(relation, from, to);
+        // A cold per-call replay of the checker's per-line run (see
+        // `lineNormState`); a normalizer failure would be an error at
+        // check time too, so it declines the skip rather than killing
+        // the whole lowering.
+        const state = try self.lineNormState();
+        const line_relation = state.normalizer.resolveRelationForExpr(
+            formula,
+        ) orelse return false;
+        if (line_relation.transport_id == null) return false;
+        const norm_from = state.normalizer.normalize(from) catch |err|
+            switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return false,
+            };
+        const norm_to = state.normalizer.normalize(to) catch |err|
+            switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return false,
+            };
+        return norm_from.result_expr == norm_to.result_expr;
+    }
+
+    /// A step whose redex endpoints share a normal form emits nothing:
+    /// AC re-tree splices and unit-law folds die here when the theory
+    /// declares the combiner `@acui`, and the checker re-derives the
+    /// rearrangement at whichever later line spans the gap.
+    fn stepAbsorbed(self: *Lowerer, step: egraph.Step) !bool {
+        if (!self.context.registry.hasStructuralCombiners()) return false;
+        const before_expr = (try self.termToExpr(step.before)) orelse {
+            return false;
+        };
+        const after_expr = (try self.termToExpr(step.after)) orelse {
+            return false;
+        };
+        const sort_hint = if (self.relationForTerm(step.before)) |relation|
+            relation.sort_name
+        else
+            null;
+        return self.acuiAbsorbs(sort_hint, before_expr, after_expr);
+    }
+
+    /// Produce the replacement text for the whole placeholder line: the
+    /// chain lines proving `rel(ref, goal)` followed by the original line
+    /// transported from the ref. Null aborts this ref (clean miss). The
+    /// chain's endpoints are the written reference and written goal; when
+    /// bags are in play the canonical comb renderings the chain traverses
+    /// are aligned to them at both seams.
+    pub fn lower(
+        self: *Lowerer,
+        ref: ProofScript.Ref,
+        ref_term: *const egraph.Term,
+        ref_expr: ExprId,
+        steps: []const egraph.Step,
+    ) !?Fragment {
+        return try self.lowerOriented(
+            ref,
+            ref_term,
+            ref_expr,
+            self.goal_expr,
+            steps,
+            false,
+        );
+    }
+
+    /// Reversed-orientation variant: walk the chain from the goal term to
+    /// the reference and flip the finished chain with one `symm` line.
+    /// When the reference is the reduced side (a `refl` line grounding a
+    /// computation), the given explanation traverses the fold backwards —
+    /// every rule through `symm`, each rule's rewrite cascade *preceding*
+    /// it — and no big-step group can form. The same steps reversed run in
+    /// the reducing direction, where each fold step is followed by its
+    /// cascade and big-step grouping collapses it. The driver lowers both
+    /// orientations and keeps the shorter emission.
+    pub fn lowerReversed(
+        self: *Lowerer,
+        ref: ProofScript.Ref,
+        goal_term: *const egraph.Term,
+        ref_expr: ExprId,
+        reversed_steps: []const egraph.Step,
+    ) !?Fragment {
+        return try self.lowerOriented(
+            ref,
+            goal_term,
+            self.goal_expr,
+            ref_expr,
+            reversed_steps,
+            true,
+        );
+    }
+
+    /// Equation goals: the target line itself asserts `rel(lhs, rhs)` for
+    /// a registered relation and both sides landed in one e-class, so the
+    /// lhs→rhs chain IS the goal — no pool reference, no transport. The
+    /// final line restates the target verbatim: `trans [refl(lhs), chain]`
+    /// forward, one `symm [chain]` when the chain was lowered reversed, or
+    /// a bare `refl` when the sides are structurally identical.
+    pub fn lowerEquation(
+        self: *Lowerer,
+        start_term: *const egraph.Term,
+        start_expr: ExprId,
+        end_expr: ExprId,
+        steps: []const egraph.Step,
+        reversed: bool,
+    ) !?Fragment {
+        const root_relation = self.relationForTerm(start_term) orelse {
+            return null;
+        };
+        const chain: ?Ref = switch (try self.emitChain(
+            root_relation,
+            start_term,
+            start_expr,
+            end_expr,
+            steps,
+        )) {
+            .label => |label| label,
+            .empty => null,
+            .failed => return null,
+        };
+        if (chain) |label| {
+            if (reversed) {
+                return try self.finish(root_relation.symm_id, &.{label});
+            } else {
+                const refl_label = (try self.emitLine(
+                    try self.relIds(root_relation, start_expr, start_expr),
+                    root_relation.refl_id,
+                    &.{},
+                )) orelse return null;
+                return try self.finish(
+                    root_relation.trans_id,
+                    &.{ refl_label, label },
+                );
+            }
+        } else {
+            return try self.finish(root_relation.refl_id, &.{});
+        }
+    }
+
+    fn lowerOriented(
+        self: *Lowerer,
+        ref: ProofScript.Ref,
+        start_term: *const egraph.Term,
+        start_expr: ExprId,
+        end_expr: ExprId,
+        steps: []const egraph.Step,
+        reversed: bool,
+    ) !?Fragment {
+        const root_relation = self.relationForTerm(start_term) orelse {
+            return null;
+        };
+        const transport_id = root_relation.transport_id orelse return null;
+        const ref_expr = if (reversed) end_expr else start_expr;
+
+        var chain_label: ?Ref = switch (try self.emitChain(
+            root_relation,
+            start_term,
+            start_expr,
+            end_expr,
+            steps,
+        )) {
+            .label => |label| label,
+            .empty => null,
+            .failed => return null,
+        };
+        // A reversed chain proves rel(goal, ref); the transport needs
+        // rel(ref, goal), so flip it once at the root.
+        if (reversed) {
+            if (chain_label) |prev| {
+                chain_label = (try self.emitLine(
+                    try self.relIds(root_relation, end_expr, start_expr),
+                    root_relation.symm_id,
+                    &.{prev},
+                )) orelse return null;
+            }
+        }
+        if (chain_label == null) {
+            // Zero steps: the two formulas are already structurally equal;
+            // transport still needs a relation proof, so emit refl.
+            chain_label = (try self.emitLine(
+                try self.relIds(root_relation, ref_expr, ref_expr),
+                root_relation.refl_id,
+                &.{},
+            )) orelse return null;
+        }
+
+        // The original line, verbatim label and assertion, transported.
+        return try self.finish(
+            transport_id,
+            &.{ chain_label.?, ref },
+        );
+    }
+
+    const Chain = union(enum) {
+        /// Label of the emitted line proving rel(start_expr, end_expr).
+        label: Ref,
+        /// No steps and no seams: the endpoints are structurally identical.
+        empty,
+        /// Emission aborted (a cap tripped or a step could not be lifted).
+        failed,
+    };
+
+    /// One open composition frame: the running trans-composed label at
+    /// `prefix`, spanning from the subterm as it stood when the frame
+    /// opened (rendered once as `start_expr`) to the running term's
+    /// subterm there. Frames stack strictly deeper, each prefix extending
+    /// the one below, and every step lands at or below the top frame's
+    /// prefix — so while a frame is open nothing above its prefix moves,
+    /// and lifting its label later needs only its own start snapshot.
+    const Frame = struct {
+        prefix: []const u32,
+        start_root: *const egraph.Term,
+        start_expr: ExprId,
+        label: ?Ref,
+    };
+
+    /// Lift a frame's label from its own prefix up to depth `target`,
+    /// one congruence per level, between the frame's start snapshot and
+    /// the running root.
+    fn liftFrameTo(
+        self: *Lowerer,
+        frame: Frame,
+        target: usize,
+        current: *const egraph.Term,
+    ) !?Ref {
+        var label = frame.label.?;
+        var depth = frame.prefix.len;
+        while (depth > target) {
+            depth -= 1;
+            const before_parent = termAt(
+                frame.start_root,
+                frame.prefix[0..depth],
+            ) orelse return null;
+            const after_parent = termAt(
+                current,
+                frame.prefix[0..depth],
+            ) orelse return null;
+            label = (try self.emitParentCongruence(
+                before_parent,
+                after_parent,
+                frame.prefix[depth],
+                label,
+            )) orelse return null;
+        }
+        return label;
+    }
+
+    /// Trans-join a label proving the frame's subterm onward onto the
+    /// frame's running label. `current` is the running root after the
+    /// joined piece's last step.
+    fn joinAtFrame(
+        self: *Lowerer,
+        frame: *Frame,
+        label: Ref,
+        current: *const egraph.Term,
+    ) !bool {
+        if (frame.label == null) {
+            frame.label = label;
+            return true;
+        }
+        const here = termAt(current, frame.prefix) orelse return false;
+        const relation = self.relationForTerm(here) orelse return false;
+        const end_expr = (try self.termToExpr(here)) orelse return false;
+        frame.label = (try self.emitLine(
+            try self.relIds(relation, frame.start_expr, end_expr),
+            relation.trans_id,
+            &.{ frame.label.?, label },
+        )) orelse return false;
+        return true;
+    }
+
+    /// A frame can open at `prefix` only if later joins there are
+    /// expressible: the subterm renders and its sort has a relation.
+    /// Returns the rendered start expression, null otherwise.
+    fn frameStartExpr(
+        self: *Lowerer,
+        root: *const egraph.Term,
+        prefix: []const u32,
+    ) !?ExprId {
+        const sub = termAt(root, prefix) orelse return null;
+        if (self.relationForTerm(sub) == null) return null;
+        return try self.termToExpr(sub);
+    }
+
+    /// Emit the trans-composed conversion chain from `start_term` to
+    /// `end_expr`: re-treeing seams at both ends, one stanza per step (with
+    /// big-step absorption), trans joins at the deepest shared position
+    /// (see `Frame`).
+    /// Reorder the extracted steps so each driver's in-redex `@rewrite`
+    /// debris sits directly behind it. Extraction interleaves child
+    /// alignments, so a driver's cascade is often split by steps in
+    /// sibling subtrees — which ends the big-step group early and
+    /// re-inflicts one full stanza per straggler. Steps at disjoint
+    /// positions commute (neither rewrites inside the other's redex), so
+    /// a debris step may move left across exactly those; a step at or
+    /// above a driver's redex replaces the subtree the group is
+    /// rewriting and ends its collection outright. Returns `steps`
+    /// itself when nothing moved.
+    fn consolidateGroups(
+        self: *Lowerer,
+        steps: []const egraph.Step,
+    ) ![]const egraph.Step {
+        if (steps.len < 3) return steps;
+        var out = try std.ArrayListUnmanaged(egraph.Step).initCapacity(
+            self.work,
+            steps.len,
+        );
+        const taken = try self.work.alloc(bool, steps.len);
+        @memset(taken, false);
+        var moved = false;
+        for (steps, 0..) |driver, i| {
+            if (taken[i]) continue;
+            out.appendAssumeCapacity(driver);
+            if (!(try self.canDriveBigStep(driver))) continue;
+            // Positions of scanned steps left in place; a later debris
+            // step may only cross steps it is disjoint with.
+            var blockers: std.ArrayListUnmanaged([]const u32) = .empty;
+            scan: for (steps[i + 1 ..], i + 1..) |cand, j| {
+                if (taken[j]) continue;
+                if (self.isAbsorbableDebris(cand, driver.position)) {
+                    for (blockers.items) |pos| {
+                        if (!positionsDisjoint(cand.position, pos)) {
+                            try blockers.append(self.work, cand.position);
+                            continue :scan;
+                        }
+                    }
+                    out.appendAssumeCapacity(cand);
+                    taken[j] = true;
+                    moved = moved or blockers.items.len != 0;
+                    continue;
+                }
+                if (!positionsDisjoint(cand.position, driver.position) and
+                    cand.position.len <= driver.position.len)
+                {
+                    break;
+                }
+                try blockers.append(self.work, cand.position);
+            }
+        }
+        return if (moved) out.items else steps;
+    }
+
+    /// Dry-run a step order over the running term: every step's `before`
+    /// endpoint must match at its position. Guards `consolidateGroups`
+    /// against any reordering subtlety — an order that does not replay
+    /// is discarded, never emitted.
+    fn chainApplies(
+        self: *Lowerer,
+        start_term: *const egraph.Term,
+        steps: []const egraph.Step,
+    ) !bool {
+        var current = start_term;
+        for (steps) |step| {
+            current = (try self.replaceAt(
+                current,
+                step.position,
+                step.before,
+                step.after,
+            )) orelse return false;
+        }
+        return true;
+    }
+
+    /// Explicit error type for the chain emitter: a conditional step's
+    /// premise sub-chains recurse `emitChain -> emitStep -> emitPremises
+    /// -> emitChain`, which an inferred set cannot resolve.
+    const EmitError = anyerror;
+
+    fn emitChain(
+        self: *Lowerer,
+        root_relation: ResolvedRelation,
+        start_term: *const egraph.Term,
+        start_expr: ExprId,
+        end_expr: ExprId,
+        raw_steps: []const egraph.Step,
+    ) EmitError!Chain {
+        var steps = raw_steps;
+        const consolidated = try self.consolidateGroups(raw_steps);
+        if (consolidated.ptr != raw_steps.ptr and
+            try self.chainApplies(start_term, consolidated))
+        {
+            steps = consolidated;
+        }
+        var current = start_term;
+        var current_expr = (try self.termToExpr(start_term)) orelse {
+            return .failed;
+        };
+        // Composition frames: instead of lifting every stanza to the root
+        // and joining there, consecutive steps compose with the
+        // sub-relation's `trans` at their deepest shared position, and
+        // each composed run is lifted through the enclosing congruences
+        // once — when the chain leaves its subtree.
+        var frames: std.ArrayListUnmanaged(Frame) = .empty;
+        try frames.append(self.work, .{
+            .prefix = &.{},
+            .start_root = start_term,
+            .start_expr = start_expr,
+            .label = null,
+        });
+        if (start_expr != current_expr and
+            !(try self.acuiAbsorbs(
+                root_relation.sort_name,
+                start_expr,
+                current_expr,
+            )))
+        {
+            frames.items[0].label = (try self.alignEmit(
+                start_expr,
+                current_expr,
+                root_relation.sort_name,
+            )) orelse return .failed;
+        }
+        var step_idx: usize = 0;
+        while (step_idx < steps.len) {
+            const step = steps[step_idx];
+            var next = (try self.replaceAt(
+                current,
+                step.position,
+                step.before,
+                step.after,
+            )) orelse return .failed;
+            // A step the checker will re-derive on its own emits nothing;
+            // frames are still folded down to its position first, so the
+            // silent replacement happens inside the top frame's subtree
+            // and later lifts pair spines whose gaps all normalize away.
+            const absorbed = try self.stepAbsorbed(step);
+            // A driving rule step may absorb its rewrite cascade: the
+            // emitted line then cites the rule with its result stated in
+            // normalized form, and line-check conclusion normalization
+            // re-derives the absorbed steps.
+            var emit_step = step;
+            var consumed: usize = 1;
+            if (!absorbed) {
+                if (try self.tryBigStep(steps, step_idx, next)) |group| {
+                    emit_step.after = group.redex_after;
+                    next = group.root;
+                    consumed = group.consumed;
+                }
+            }
+            // Fold frames the step's position has left behind: each is
+            // lifted to the deepest prefix it still shares with the step
+            // (and reopened there), or joined into the frame below.
+            while (true) {
+                const top = frames.items[frames.items.len - 1];
+                const lcp = lcpLen(top.prefix, step.position);
+                if (lcp == top.prefix.len) break;
+                const below_len =
+                    frames.items[frames.items.len - 2].prefix.len;
+                var target = @max(lcp, below_len);
+                var reopen_expr: ?ExprId = null;
+                while (target > below_len) : (target -= 1) {
+                    reopen_expr = try self.frameStartExpr(
+                        top.start_root,
+                        top.prefix[0..target],
+                    );
+                    if (reopen_expr != null) break;
+                }
+                const lifted = (try self.liftFrameTo(
+                    top,
+                    target,
+                    current,
+                )) orelse return .failed;
+                if (target > below_len) {
+                    frames.items[frames.items.len - 1] = .{
+                        .prefix = top.prefix[0..target],
+                        .start_root = top.start_root,
+                        .start_expr = reopen_expr.?,
+                        .label = lifted,
+                    };
+                    break;
+                }
+                frames.items.len -= 1;
+                if (!try self.joinAtFrame(
+                    &frames.items[frames.items.len - 1],
+                    lifted,
+                    current,
+                )) return .failed;
+            }
+            if (absorbed) {
+                current = next;
+                current_expr = (try self.termToExpr(next)) orelse {
+                    return .failed;
+                };
+                step_idx += 1;
+                continue;
+            }
+            // Open a frame at the step's position (shortened past
+            // subterms whose sort has no joinable relation), or join in
+            // place when it lands on the top frame itself.
+            const top_len = frames.items[frames.items.len - 1].prefix.len;
+            var open_len = step.position.len;
+            var open_expr: ?ExprId = null;
+            while (open_len > top_len) : (open_len -= 1) {
+                open_expr = try self.frameStartExpr(
+                    current,
+                    step.position[0..open_len],
+                );
+                if (open_expr != null) break;
+            }
+            const step_label = (try self.emitStep(
+                emit_step,
+                current,
+                next,
+                open_len,
+            )) orelse return .failed;
+            if (open_len > top_len) {
+                try frames.append(self.work, .{
+                    .prefix = step.position[0..open_len],
+                    .start_root = current,
+                    .start_expr = open_expr.?,
+                    .label = step_label,
+                });
+            } else {
+                if (!try self.joinAtFrame(
+                    &frames.items[frames.items.len - 1],
+                    step_label,
+                    next,
+                )) return .failed;
+            }
+            current = next;
+            current_expr = (try self.termToExpr(next)) orelse return .failed;
+            step_idx += consumed;
+        }
+        // Fold everything still open down into the root frame.
+        while (frames.items.len > 1) {
+            const top = frames.items[frames.items.len - 1];
+            const below_len = frames.items[frames.items.len - 2].prefix.len;
+            const lifted = (try self.liftFrameTo(
+                top,
+                below_len,
+                current,
+            )) orelse return .failed;
+            frames.items.len -= 1;
+            if (!try self.joinAtFrame(
+                &frames.items[frames.items.len - 1],
+                lifted,
+                current,
+            )) return .failed;
+        }
+        var chain_label = frames.items[0].label;
+        if (current_expr != end_expr and
+            !(try self.acuiAbsorbs(
+                root_relation.sort_name,
+                current_expr,
+                end_expr,
+            )))
+        {
+            const seam = (try self.alignEmit(
+                current_expr,
+                end_expr,
+                root_relation.sort_name,
+            )) orelse return .failed;
+            if (chain_label) |prev| {
+                chain_label = (try self.emitLine(
+                    try self.relIds(root_relation, start_expr, end_expr),
+                    root_relation.trans_id,
+                    &.{ prev, seam },
+                )) orelse return .failed;
+            } else {
+                chain_label = seam;
+            }
+        }
+        return if (chain_label) |label|
+            .{ .label = label }
+        else
+            .empty;
+    }
+
+    /// Re-emit the target line verbatim — the user's label and assertion
+    /// text — with a fresh justification.
+    /// The fragment: the lines emitted, and `rule [refs...]` in the
+    /// marker's place, proving the target line as it is stated.
+    fn finish(
+        self: *Lowerer,
+        rule_id: u32,
+        refs: []const Ref,
+    ) !Fragment {
+        return .{
+            .lines = self.lines.items,
+            .by = .{ .application = try self.application(rule_id, refs) },
+        };
+    }
+};
+
+fn lcpLen(a: []const u32, b: []const u32) usize {
+    const n = @min(a.len, b.len);
+    var i: usize = 0;
+    while (i < n and a[i] == b[i]) i += 1;
+    return i;
+}
+
+/// Neither position is a prefix of the other: the two rewrites touch
+/// disjoint subtrees and commute.
+fn positionsDisjoint(a: []const u32, b: []const u32) bool {
+    const len = @min(a.len, b.len);
+    for (a[0..len], b[0..len]) |x, y| {
+        if (x != y) return true;
+    }
+    return false;
+}
+
+fn termAt(
+    term: *const egraph.Term,
+    position: []const u32,
+) ?*const egraph.Term {
+    var current = term;
+    for (position) |idx| {
+        if (idx >= current.children.len) return null;
+        current = current.children[idx] orelse return null;
+    }
+    return current;
+}

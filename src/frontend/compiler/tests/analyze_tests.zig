@@ -881,6 +881,7 @@ test "compiler rejects @vars tokens registered after hole tokens" {
 }
 
 test "compiler analyze mm0 suppresses blocked term follow-ons" {
+    try mm0.CompilerSupport.Tactics.require("conversion");
     const mm0_src =
         \\delimiter $ ( ) $;
         \\sort nat;
@@ -1000,6 +1001,7 @@ test "compiler analyze with proof stops after unrecoverable mm0 parse failure" {
 }
 
 test "compiler analyze with proof suppresses malformed blocks for blocked theorems" {
+    try mm0.CompilerSupport.Tactics.require("conversion");
     const mm0_src =
         \\provable sort wff;
         \\--| @conversion
@@ -1038,6 +1040,7 @@ test "compiler analyze with proof suppresses malformed blocks for blocked theore
 }
 
 test "compiler analyze with proof ignores malformed blocks for blocked trailing theorems" {
+    try mm0.CompilerSupport.Tactics.require("conversion");
     const mm0_src =
         \\provable sort wff;
         \\--| @conversion

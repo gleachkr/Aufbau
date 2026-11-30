@@ -63,6 +63,7 @@ test "search driver edits are refused when they overlap" {
 }
 
 test "search driver puts each find in place for the markers after it" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const proof_src =
         \\t1
         \\---
@@ -114,6 +115,7 @@ test "search driver puts each find in place for the markers after it" {
 }
 
 test "search driver leaves a missed marker as written and continues" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const proof_src =
         \\t1
         \\---
@@ -144,6 +146,7 @@ test "search driver leaves a missed marker as written and continues" {
 }
 
 test "search driver does not search after a line that does not check" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const proof_src =
         \\t1
         \\---
@@ -169,6 +172,7 @@ test "search driver does not search after a line that does not check" {
 
 // The lemma after the malformed header stays in scope for `t2`'s line.
 test "search driver searches past a malformed block header" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const proof_src =
         \\t1
         \\-
@@ -200,6 +204,7 @@ test "search driver searches past a malformed block header" {
 }
 
 test "search driver reports the hole values a find gives its line" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const proof_src =
         \\t1
         \\---
@@ -237,6 +242,7 @@ test "search driver reports the hole values a find gives its line" {
 }
 
 test "search driver finds two markers on one line and fills its assertion once" {
+    try mm0.CompilerSupport.Tactics.require("search");
     // Each marker's find is checked in the whole line, while the other
     // marker still stands there (#409).
     const proof_src =
@@ -276,6 +282,7 @@ test "search driver finds two markers on one line and fills its assertion once" 
 }
 
 test "search driver misses a marker whose sibling marker's goal is a hole" {
+    try mm0.CompilerSupport.Tactics.require("search");
     // The sibling's goal is `_w`, which no proof has fixed yet, so a find
     // for the first marker cannot be checked in the line and it misses.
     // The second marker's find checks against the first one's goal, `p`.
@@ -301,6 +308,7 @@ test "search driver misses a marker whose sibling marker's goal is a hole" {
 }
 
 test "search driver retries a miss with the larger limits its report advises" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const proof_src =
         \\t1
         \\---
@@ -338,6 +346,7 @@ test "search driver retries a miss with the larger limits its report advises" {
 }
 
 test "search driver searches only the markers named, with default limits" {
+    try mm0.CompilerSupport.Tactics.require("search");
     const nowhere: mm0.CompilerSupport.Search.Span = .{ .start = 0, .end = 0 };
     const depth_one: SearchDriver.Options = .{
         .only = .{ .theorem = "t1" },
@@ -401,6 +410,7 @@ test "search driver does not search a marker in an open goal's refs" {
 }
 
 test "search driver offers no proof that breaks a line citing the marker's unknown" {
+    try mm0.CompilerSupport.Tactics.require("search");
     // `ax` proves l1 by giving ?G1 the value `hyp b`, but l2 then needs
     // `hyp b , h` to be `hyp a`. The search sees only l1; the whole proof
     // with `ax` in place does not check, so `ax` is not offered.

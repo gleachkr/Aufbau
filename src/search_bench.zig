@@ -4,6 +4,7 @@ const ArenaAllocator = mm0.ArenaAllocator;
 const scenario_manifest = @import("search_scenarios");
 
 const Search = mm0.CompilerSupport.Search;
+const SearchTactic = mm0.CompilerSupport.Tactics.search;
 const ProofScript = mm0.ProofScript;
 
 /// The process's `Io`, set first thing in `main`.
@@ -49,7 +50,7 @@ const BenchOptions = struct {
     /// Print every frontier line result, not just misses/slow lines.
     verbose: bool = false,
     /// Re-run each theorem's first frontier miss with the retry its failure
-    /// report suggests (`Search.miss.retryFor`) and print whether it finds
+    /// report suggests (`SearchTactic.miss.retryFor`) and print whether it finds
     /// the proof.
     retry_misses: bool = false,
     /// Breadth lines whose warm search exceeds this are flagged SLOW.
@@ -80,7 +81,7 @@ const BenchOptions = struct {
     sweep: ?SweepSpec = null,
 
     fn defaultDepth(self: BenchOptions) usize {
-        return self.max_depth orelse Search.GenerateOptions.default_depth;
+        return self.max_depth orelse SearchTactic.GenerateOptions.default_depth;
     }
 };
 
@@ -652,9 +653,9 @@ fn truncateForRow(text: []const u8, max: usize) []const u8 {
     return text[0..end];
 }
 
-fn frontierGenerateOptions(options: BenchOptions) Search.GenerateOptions {
+fn frontierGenerateOptions(options: BenchOptions) SearchTactic.GenerateOptions {
     if (std.mem.eql(u8, options.marker, "auto?")) {
-        var gen = Search.GenerateOptions{ .enabled = true, .max_depth = options.max_depth };
+        var gen = SearchTactic.GenerateOptions{ .enabled = true, .max_depth = options.max_depth };
         gen.shape_cache = options.shape_cache;
         if (options.global_budget) |budget| {
             gen.global_budget = if (budget == 0) null else budget;
@@ -992,7 +993,7 @@ fn runFrontierSearch(
     var counters = Search.SearchCounters{ .collect = true, .timing = options.counters };
     defer untrimmed_total += counters.untrimmed;
     const run_start = nanoTimestamp();
-    var suggestions = Search.suggestionsTuned(
+    var suggestions = SearchTactic.suggestionsTuned(
         allocator,
         mm0_src,
         spliced.text,
@@ -1096,7 +1097,7 @@ const BreadthStats = struct {
 /// *failure* latency — the search that burns the full budget proving nothing.
 const DepthRunStatus = enum { found, miss, err };
 
-/// Which bound ended a MISS: the first limit `Search.miss.MissReport` shows,
+/// Which bound ended a MISS: the first limit `SearchTactic.miss.MissReport` shows,
 /// in the precedence stack guard, budget, forward saturation.
 /// A budget truncation is split by how far the core got: `budget_deep`
 /// when the core got through every depth below `max_depth` (the proof may
@@ -1110,7 +1111,7 @@ const MissCause = enum {
     no_generation,
 
     fn of(counters: *const Search.SearchCounters, max_depth: usize) MissCause {
-        const report = Search.miss.MissReport.of(counters);
+        const report = SearchTactic.miss.MissReport.of(counters);
         switch (report.stop) {
             .stack => return .stack,
             .budget => return if (report.searchedBelowDepthLimit(max_depth))
@@ -1985,7 +1986,7 @@ fn runDepthFixture(
 
 /// ` [retry <params> FOUND|miss t=…]`: re-run one miss, on the same
 /// instance, with the retry its failure report suggests
-/// (`Search.miss.retryFor`), or ` [retry none]` when it suggests none.
+/// (`SearchTactic.miss.retryFor`), or ` [retry none]` when it suggests none.
 fn retryMissNote(
     allocator: std.mem.Allocator,
     arena: std.mem.Allocator,
@@ -1996,14 +1997,14 @@ fn retryMissNote(
     counters: *const Search.SearchCounters,
 ) ![]const u8 {
     const gen = frontierGenerateOptions(options);
-    const retry = Search.miss.retryFor(Search.miss.MissReport.of(counters), gen) orelse
+    const retry = SearchTactic.miss.retryFor(SearchTactic.miss.MissReport.of(counters), gen) orelse
         return " [retry none]";
     var out: std.Io.Writer.Allocating = .init(arena);
     const w = &out.writer;
     try w.print(" [retry {f}", .{retry});
     var retried = options;
     if (retry.depth) |v| retried.max_depth = @as(usize, @intCast(v));
-    if (retry.budget) |v| retried.global_budget = v * Search.tunables.ticks_per_budget_unit;
+    if (retry.budget) |v| retried.global_budget = v * SearchTactic.params.ticks_per_budget_unit;
     const run = runFrontierSearch(allocator, arena, mm0_src, spliced, human, retried);
     try w.print(" {s} t={d:.0}M]", .{
         if (run.err != null) "err" else if (run.found) "FOUND" else "miss",
