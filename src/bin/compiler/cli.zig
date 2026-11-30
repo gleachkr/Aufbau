@@ -545,7 +545,12 @@ fn searchParams(arena: std.mem.Allocator, cmd: SearchCommand) ![]const SearchPar
             .span = nowhere,
         });
     }
-    const issues = try Search.tunables.validateSearchParams(arena, .auto, params.items);
+    var tactics = try Search.tactic.Registry.initBuiltin(arena);
+    const auto = tactics.find("auto?") orelse {
+        std.debug.print("abc: this build has no auto? to give --depth or --budget to\n", .{});
+        return CliError.Reported;
+    };
+    const issues = try Search.tunables.validateSearchParams(arena, auto, params.items);
     for (issues) |issue| std.debug.print("abc: {s}\n", .{issue.message});
     if (issues.len != 0) return CliError.Reported;
     return params.items;
@@ -641,7 +646,7 @@ fn writeSearchReport(
         try w.print("  {s} {s}  {s}  ", .{
             marker.theorem,
             marker.label,
-            marker.kind.keyword(),
+            marker.tactic,
         });
         switch (marker.outcome) {
             .found => {
@@ -754,7 +759,7 @@ fn writeSearchJson(
             .line = if (place) |p| p.line else null,
             .theorem = marker.theorem,
             .label = marker.label,
-            .kind = marker.kind.keyword(),
+            .kind = marker.tactic,
             .status = marker.outcome,
             .suggestions = marker.suggestions,
             .holes = marker.holes,

@@ -776,13 +776,13 @@ test "proof script parser recovery requires underlines on later blocks" {
 }
 
 test "lenient parser keeps a broken line's label and goal" {
-    // `by a?` is the shape a reader is mid-keystroke in: a rule name that no
-    // longer parses because a `?` is being typed after it.
+    // `by a!` does not parse: only `sorry` takes a `!`. (`by a?` does: any
+    // name with a `?` is a tactic marker.)
     const src =
         \\main
         \\----
         \\l1: $ top $ by keep []
-        \\l2: $ top $ by a?
+        \\l2: $ top $ by a!
         \\l3: $ top $ by keep [l1]
     ;
 
@@ -808,7 +808,7 @@ test "lenient parser keeps a broken line's label and goal" {
     );
     // The line claims its own text and no more.
     try std.testing.expectEqualStrings(
-        "l2: $ top $ by a?",
+        "l2: $ top $ by a!",
         src[broken.span.start..broken.span.end],
     );
     try std.testing.expect((try parser.nextBlock()) == null);
@@ -859,7 +859,7 @@ test "lenient parser stops a block at the next item header" {
     const src =
         \\main
         \\----
-        \\l1: $ top $ by a?
+        \\l1: $ top $ by a!
         \\
         \\later
         \\-----
@@ -886,9 +886,9 @@ test "lenient parser terminates on a run of broken lines at eof" {
     const src =
         \\main
         \\----
-        \\l1: $ top $ by a?
-        \\l2: $ top $ by a?
-        \\l3: $ top $ by a?
+        \\l1: $ top $ by a!
+        \\l2: $ top $ by a!
+        \\l3: $ top $ by a!
     ;
 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -926,7 +926,7 @@ test "strict parser still rejects a broken proof line" {
         \\main
         \\----
         \\l1: $ top $ by keep []
-        \\l2: $ top $ by a?
+        \\l2: $ top $ by a!
         \\l3: $ top $ by keep [l1]
     ;
 

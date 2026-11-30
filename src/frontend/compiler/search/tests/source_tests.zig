@@ -431,10 +431,7 @@ test "searchPlaceholders survives a broken sibling line" {
     defer std.testing.allocator.free(placeholders);
 
     try std.testing.expectEqual(@as(usize, 1), placeholders.len);
-    try std.testing.expectEqual(
-        source.SearchPlaceholder.Kind.auto,
-        placeholders[0].kind,
-    );
+    try std.testing.expectEqualStrings("auto?", placeholders[0].marker);
 }
 
 // A malformed block header costs only its own block: the scanners and the
@@ -495,7 +492,7 @@ test "placeholderNotices warns per placeholder and rejects bad parameters" {
     ;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const notices = try source.placeholderNotices(arena.allocator(), proof_src, null);
+    const notices = try source.placeholderNotices(arena.allocator(), null, proof_src, null);
 
     try std.testing.expectEqual(@as(usize, 3), notices.len);
     try std.testing.expectEqual(.placeholder, notices[0].kind);
@@ -505,10 +502,7 @@ test "placeholderNotices warns per placeholder and rejects bad parameters" {
         notices[0].message,
     );
     try std.testing.expectEqual(.placeholder, notices[1].kind);
-    try std.testing.expectEqual(
-        source.SearchPlaceholder.Kind.auto,
-        notices[1].placeholder.kind,
-    );
+    try std.testing.expectEqualStrings("auto?", notices[1].placeholder.marker);
     // Only the misspelt name is rejected, on its own span.
     try std.testing.expectEqual(.parameter, notices[2].kind);
     try std.testing.expectEqualStrings(
@@ -536,10 +530,7 @@ test "searchPlaceholders enumerates past local def and notation items" {
     defer std.testing.allocator.free(placeholders);
 
     try std.testing.expectEqual(@as(usize, 1), placeholders.len);
-    try std.testing.expectEqual(
-        source.SearchPlaceholder.Kind.auto,
-        placeholders[0].kind,
-    );
+    try std.testing.expectEqualStrings("auto?", placeholders[0].marker);
 }
 
 test "source suggestions target a line after local def and notation items" {
@@ -754,18 +745,9 @@ test "searchPlaceholders enumerates top-level and nested placeholders" {
     defer std.testing.allocator.free(placeholders);
 
     try std.testing.expectEqual(@as(usize, 3), placeholders.len);
-    try std.testing.expectEqual(
-        source.SearchPlaceholder.Kind.exact,
-        placeholders[0].kind,
-    );
-    try std.testing.expectEqual(
-        source.SearchPlaceholder.Kind.auto,
-        placeholders[1].kind,
-    );
-    try std.testing.expectEqual(
-        source.SearchPlaceholder.Kind.conversion,
-        placeholders[2].kind,
-    );
+    try std.testing.expectEqualStrings("exact?", placeholders[0].marker);
+    try std.testing.expectEqualStrings("auto?", placeholders[1].marker);
+    try std.testing.expectEqualStrings("conversion?", placeholders[2].marker);
     // Each span covers the placeholder application text itself.
     const auto_offset = std.mem.indexOf(u8, proof_src, "auto?").?;
     try std.testing.expectEqual(auto_offset, placeholders[1].span.start);
@@ -1044,4 +1026,24 @@ test "trimming checks again with the kept bindings stated" {
     ,
         "all_intro [raa [not_left [ex_intro (x := $ x $, p := $ P x → ∀ y P y $) [l4]]]]",
     );
+}
+
+test "placeholderNotices reports a marker that names no tactic" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const proof_src =
+        \\t
+        \\----
+        \\l1: $ P $ by frobnicate? (depth: 3)
+        \\l2: $ Q $ by exact?
+    ;
+    const notices = try source.placeholderNotices(arena.allocator(), null, proof_src, null);
+    try std.testing.expectEqual(@as(usize, 2), notices.len);
+    try std.testing.expectEqual(.unknown_tactic, notices[0].kind);
+    try std.testing.expectEqualStrings("frobnicate?", notices[0].placeholder.marker);
+    try std.testing.expect(
+        std.mem.indexOf(u8, notices[0].message, "frobnicate?") != null,
+    );
+    try std.testing.expectEqual(.placeholder, notices[1].kind);
+    try std.testing.expectEqualStrings("exact?", notices[1].placeholder.marker);
 }

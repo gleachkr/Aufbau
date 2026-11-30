@@ -720,6 +720,9 @@ pub const SourceSuggestionOptions = struct {
     /// does this to keep generation hotspots visible).
     exact_result_limit: ?usize = null,
     counters: ?*SearchCounters = null,
+    /// The host's tactics; null stands for those compiled in
+    /// (`tactic.Registry.initBuiltin`).
+    tactics: ?*const @import("./tactic.zig").Registry = null,
     generate: GenerateOptions = .{},
     /// Build a human-readable `status_detail` string for failed searches
     /// (see `SourceSuggestions.status_detail`) and enable the candidate

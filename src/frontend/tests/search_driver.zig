@@ -105,7 +105,7 @@ test "search driver puts each find in place for the markers after it" {
         try std.testing.expect(std.mem.startsWith(
             u8,
             proof_src[marker.span.start..],
-            marker.kind.keyword(),
+            marker.tactic,
         ));
     }
     const filled = try applyEdits(proof_src, result.markers);

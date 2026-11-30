@@ -1,17 +1,18 @@
-//! Finding search placeholders in a proof source: every `auto?`/`exact?`/
-//! `conversion?` marker (for the LSP status diagnostics and the
-//! search CLI), and the one at a source offset, with the path to it inside a
-//! nested application.
+//! Finding search placeholders in a proof source: every tactic marker
+//! `name?` (for the LSP status diagnostics and the search CLI), and the one
+//! at a source offset, with the path to it inside a nested application.
 
 const std = @import("std");
 const ArenaAllocator = @import("../../../arena_allocator.zig").ArenaAllocator;
 const tunables = @import("../tunables.zig");
+const tactic_mod = @import("../tactic.zig");
 const ProofScript = @import("../../../proof_script.zig");
 const RuleApplication = ProofScript.RuleApplication;
 const Span = ProofScript.Span;
 const KnownBodies = ProofScript.KnownBodies;
 const CompilerDiag = @import("../../../diag.zig");
 const ProofParser = ProofScript.Parser;
+const isIdentChar = @import("../../../idents.zig").isIdentChar;
 const fixture_mod = @import("../fixture.zig");
 const SourceTarget = fixture_mod.SourceTarget;
 
@@ -19,31 +20,9 @@ const SourceTarget = fixture_mod.SourceTarget;
 /// `searchPlaceholders`. Spans index into the proof source; nothing borrows
 /// the parse.
 pub const SearchPlaceholder = struct {
-    pub const Kind = enum {
-        exact,
-        auto,
-        conversion,
-
-        pub fn keyword(self: Kind) []const u8 {
-            return switch (self) {
-                .exact => "exact?",
-                .auto => "auto?",
-                .conversion => "conversion?",
-            };
-        }
-
-        /// The parameter set this placeholder accepts (per-keyword
-        /// validation in `tunables.validateSearchParams`).
-        pub fn paramContext(self: Kind) tunables.ParamContext {
-            return switch (self) {
-                .exact => .exact,
-                .auto => .auto,
-                .conversion => .conversion,
-            };
-        }
-    };
-
-    kind: Kind,
+    /// The marker as written, `auto?` (a slice of the proof source). It
+    /// need not name a tactic the host has.
+    marker: []const u8,
     /// The placeholder application's span (keyword through refs) — the
     /// natural diagnostic underline. Falls inside the catchment `target_span`
     /// a search at this placeholder reports (the whole line for a top-level
@@ -60,7 +39,7 @@ pub const SearchPlaceholder = struct {
     label: []const u8 = "",
 };
 
-/// Enumerate every search placeholder (`exact?`/`auto?`/`conversion?`) in
+/// Enumerate every search placeholder (`name?`, whatever the name) in
 /// `proof_src`, top-level and nested, in source order. Used by the LSP to
 /// publish a status diagnostic per placeholder. The parse is lenient, so a
 /// broken proof line costs only itself, and a broken header only its own
@@ -74,8 +53,8 @@ pub fn searchPlaceholders(
     proof_src: []const u8,
     known_bodies: ?KnownBodies,
 ) ![]SearchPlaceholder {
-    // A placeholder is an application of one of these rule names, so a
-    // source that spells none of them has none, and is not parsed.
+    // A placeholder is a name with a `?` straight after it, so a source
+    // that spells none has none, and is not parsed.
     if (!spellsPlaceholder(proof_src)) return &.{};
 
     var parse_arena = ArenaAllocator.init(allocator);
@@ -120,14 +99,12 @@ const MarkerlessBodies = struct {
     }
 };
 
-/// Whether `src` spells a placeholder name anywhere. Every name ends in
-/// `?`, so one byte scan for `?` finds every candidate.
+/// Whether `src` may spell a placeholder: a `?` straight after an
+/// identifier character. An open goal's `?` follows none.
 fn spellsPlaceholder(src: []const u8) bool {
-    var pos: usize = 0;
+    var pos: usize = 1;
     while (std.mem.indexOfScalarPos(u8, src, pos, '?')) |mark| : (pos = mark + 1) {
-        for (ProofScript.search_placeholder_names) |name| {
-            if (std.mem.endsWith(u8, src[0 .. mark + 1], name)) return true;
-        }
+        if (isIdentChar(src[mark - 1])) return true;
     }
     return false;
 }
@@ -135,9 +112,10 @@ fn spellsPlaceholder(src: []const u8) bool {
 /// What every host reports for a search placeholder before a search has
 /// run at it: a warning on the placeholder, then an error on each of its
 /// parameters `tunables.validateSearchParams` rejects (an invalid entry is
-/// skipped, never fatal, so the valid ones still apply).
+/// skipped, never fatal, so the valid ones still apply). A marker that
+/// names no tactic of the host gets one error and nothing else.
 pub const PlaceholderNotice = struct {
-    kind: enum { placeholder, parameter },
+    kind: enum { placeholder, unknown_tactic, parameter },
     /// The placeholder the notice is about.
     placeholder: SearchPlaceholder,
     /// The placeholder's span, or the rejected parameter's.
@@ -151,21 +129,43 @@ pub const PlaceholderNotice = struct {
     pub fn severity(self: PlaceholderNotice) CompilerDiag.DiagnosticSeverity {
         return switch (self.kind) {
             .placeholder => .warning,
-            .parameter => .@"error",
+            .unknown_tactic, .parameter => .@"error",
         };
     }
 };
 
 /// The notices for every placeholder in `proof_src`, in source order (see
-/// `searchPlaceholders`, which `known_bodies` is passed to). Everything is
-/// allocated on `allocator`; use an arena.
+/// `searchPlaceholders`, which `known_bodies` is passed to). `tactics` is
+/// the host's registry; null stands for the tactics compiled in. Everything
+/// is allocated on `allocator`; use an arena.
 pub fn placeholderNotices(
     allocator: std.mem.Allocator,
+    tactics: ?*const tactic_mod.Registry,
     proof_src: []const u8,
     known_bodies: ?KnownBodies,
 ) ![]PlaceholderNotice {
     var out = std.ArrayListUnmanaged(PlaceholderNotice).empty;
-    for (try searchPlaceholders(allocator, proof_src, known_bodies)) |placeholder| {
+    const placeholders = try searchPlaceholders(allocator, proof_src, known_bodies);
+    if (placeholders.len == 0) return &.{};
+    var builtin: tactic_mod.Registry = undefined;
+    const registry = tactics orelse blk: {
+        builtin = try tactic_mod.Registry.initBuiltin(allocator);
+        break :blk &builtin;
+    };
+    for (placeholders) |placeholder| {
+        const tactic = registry.find(placeholder.marker) orelse {
+            try out.append(allocator, .{
+                .kind = .unknown_tactic,
+                .placeholder = placeholder,
+                .span = placeholder.span,
+                .message = try CompilerDiag.allocMessage(
+                    allocator,
+                    "search_tactic_unknown",
+                    .{placeholder.marker},
+                ),
+            });
+            continue;
+        };
         try out.append(allocator, .{
             .kind = .placeholder,
             .placeholder = placeholder,
@@ -173,12 +173,12 @@ pub fn placeholderNotices(
             .message = try CompilerDiag.allocMessage(
                 allocator,
                 "search_placeholder",
-                .{placeholder.kind.keyword()},
+                .{placeholder.marker},
             ),
         });
         const issues = try tunables.validateSearchParams(
             allocator,
-            placeholder.kind.paramContext(),
+            tactic,
             placeholder.params,
         );
         for (issues) |issue| {
@@ -200,17 +200,7 @@ fn collectSearchPlaceholders(
     label: []const u8,
     application: RuleApplication,
 ) !void {
-    // Gate on the canonical predicate so this can't drift from what the
-    // checker/search treat as a placeholder; the kind mapping below only
-    // discriminates names that already passed it.
     if (ProofScript.isSearchPlaceholderRuleName(application.rule_name)) {
-        const kind: SearchPlaceholder.Kind =
-            if (std.mem.eql(u8, application.rule_name, "exact?"))
-                .exact
-            else if (std.mem.eql(u8, application.rule_name, "conversion?"))
-                .conversion
-            else
-                .auto;
         // The param structs hold only source slices and values, but the
         // ARRAY lives on the parse arena — copy it onto the caller's
         // allocator alongside the placeholder itself (empty stays a literal
@@ -224,7 +214,7 @@ fn collectSearchPlaceholders(
                     application.search_params,
                 );
         try out.append(allocator, .{
-            .kind = kind,
+            .marker = application.rule_name,
             .span = application.span,
             .params = params,
             .theorem = theorem,

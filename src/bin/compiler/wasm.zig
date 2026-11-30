@@ -347,6 +347,7 @@ fn writePlaceholderDiagnostics(
     defer arena_state.deinit();
     const notices = mm0.CompilerSupport.Search.placeholderNotices(
         arena_state.allocator(),
+        null,
         proof_src,
         null,
     ) catch return;
@@ -357,6 +358,7 @@ fn writePlaceholderDiagnostics(
             .source = .proof,
             .err = switch (notice.kind) {
                 .placeholder => error.SearchPlaceholder,
+                .unknown_tactic => error.UnknownTactic,
                 .parameter => error.InvalidSearchParameter,
             },
             .span = .{ .start = notice.span.start, .end = notice.span.end },

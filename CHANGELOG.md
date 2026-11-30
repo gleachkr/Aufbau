@@ -14,6 +14,10 @@ This file records notable user-facing changes to Aufbau. The project follows
   unknown. When `,` is idempotent, `ex_elim`'s case context may also hold
   the major premise's members, so `? [ma]` now writes `?Γh , ¬ P y ⊢ …`
   instead of picking the smallest context.
+- Any name with a `?` straight after it is read as a search marker. One
+  that names no tactic, such as `atuo?`, gets the error "no tactic named
+  atuo? in this build" in place of a parse error. Parameters on `exact?`
+  are rejected with "exact? takes no parameters".
 - A duplicate rule name points at the earlier declaration too. That one may
   be a lemma in an imported file's proofs, which no `.mm0` shows. The
   manual now says that lemmas are in scope for every later proof of a

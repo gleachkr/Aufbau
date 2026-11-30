@@ -6,6 +6,7 @@ const ProofScript = helpers.ProofScript;
 const apply = helpers.apply;
 const tunables = helpers.tunables;
 const miss_mod = helpers.miss;
+const tactic = @import("../tactic.zig");
 const tunable_chain_mm0 = helpers.tunable_chain_mm0;
 
 fn testParam(name: []const u8, value: u64) ProofScript.SearchParam {
@@ -43,8 +44,10 @@ test "search tunables apply valid params and skip invalid ones" {
 
 test "search tunables validate names, values, and placeholder kind" {
     const allocator = std.testing.allocator;
+    var tactics = try tactic.Registry.initBuiltin(allocator);
+    defer tactics.deinit();
 
-    const issues = try tunables.validateSearchParams(allocator, .auto, &.{
+    const issues = try tunables.validateSearchParams(allocator, tactics.find("auto?").?, &.{
         testParam("depth", 8), // valid: no issue
         testParam("depht", 8), // typo
         testParam("depth", 0), // out of range
@@ -73,7 +76,7 @@ test "search tunables validate names, values, and placeholder kind" {
     );
 
     // Any parameter on an exact? placeholder is rejected.
-    const not_auto = try tunables.validateSearchParams(allocator, .exact, &.{
+    const not_auto = try tunables.validateSearchParams(allocator, tactics.find("exact?").?, &.{
         testParam("depth", 8),
     });
     defer {
@@ -85,12 +88,12 @@ test "search tunables validate names, values, and placeholder kind" {
         std.mem.indexOf(
             u8,
             not_auto[0].message,
-            "only apply to auto? and conversion?",
+            "exact? takes no parameters",
         ) != null,
     );
 
     // conversion? accepts its own parameter set.
-    const conv = try tunables.validateSearchParams(allocator, .conversion, &.{
+    const conv = try tunables.validateSearchParams(allocator, tactics.find("conversion?").?, &.{
         testParam("iters", 32), // valid: no issue
         testParam("depth", 8), // auto?-only name
     });

@@ -23,6 +23,7 @@ pub const searchPlaceholders = @import("./source.zig").searchPlaceholders;
 pub const PlaceholderNotice = @import("./source.zig").PlaceholderNotice;
 pub const placeholderNotices = @import("./source.zig").placeholderNotices;
 pub const tunables = @import("./tunables.zig");
+pub const tactic = @import("./tactic.zig");
 pub const miss = @import("./miss.zig");
 pub const Span = types.Span;
 pub const SearchSession = @import("./session.zig").SearchSession;

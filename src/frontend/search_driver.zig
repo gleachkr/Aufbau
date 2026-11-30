@@ -75,7 +75,8 @@ pub const Round = struct {
 };
 
 pub const Marker = struct {
-    kind: Search.SearchPlaceholder.Kind,
+    /// The marker as written: `auto?`.
+    tactic: []const u8,
     /// The marker's span in the proof text the run was given.
     span: Span,
     theorem: []const u8,
@@ -197,7 +198,7 @@ pub fn run(
         }
 
         const unsearched: Marker = .{
-            .kind = next.kind,
+            .tactic = try out.dupe(u8, next.marker),
             .span = .{
                 .start = shift(next.span.start, growth),
                 .end = shift(next.span.end, growth),
@@ -257,11 +258,11 @@ pub fn run(
                 },
                 .text = proof,
             };
-            // A `conversion?` proof replaces its whole line with a chain
-            // of lines ending in it, so `at` would name the chain's first
-            // line; its goal is concrete, though, so it has no holes to
-            // report.
-            if (next.kind != .conversion) {
+            // A proof that replaces more than its marker (`conversion?`
+            // puts a chain of lines in place of the whole line) would have
+            // `at` name the chain's first line; such a line's goal is
+            // concrete, though, so it has no holes to report.
+            if (span.start == offset) {
                 try found_at.append(allocator, .{
                     .marker = markers.items.len,
                     .at = span.start,

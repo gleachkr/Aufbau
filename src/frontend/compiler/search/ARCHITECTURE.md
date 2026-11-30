@@ -24,7 +24,18 @@ subsystem.
 
 ## Entry points
 
-All of them live behind `root.zig` and dispatch from `source.zig`. They share
+A search marker is any `name?` (`proof_script.isSearchPlaceholderRuleName`).
+Which names are tactics is a run-time table: `tactic.zig` defines `Tactic`
+(marker, completion text, parameter specs, `run`), `Provider` (a module that
+registers tactics) and `Registry`; `providers.zig` lists the providers
+compiled in. `source.zig:suggestionsAtSourceOffset` builds the call's `Site`
+(theory, replayed lines, goal, inline expectation), looks the marker up and
+calls the tactic's `run`. A host passes its registry in
+`SourceSuggestionOptions.tactics`; null stands for the built-in providers.
+The completion list, the placeholder notices and parameter validation read
+the same registry.
+
+All the entry points live behind `root.zig`. They share
 `SearchSession` (`session.zig`), which lazily builds and caches the rule
 index, the reference pool and the ref index, so repeated queries in one
 theorem amortize.

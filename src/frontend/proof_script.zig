@@ -1003,7 +1003,7 @@ pub const Parser = struct {
             return try self.parseRuleApplicationAfterName(rule_start, name);
         }
         var rule_name = try self.parseIdentifier();
-        if (isSearchPlaceholderBase(rule_name) and self.peek() == '?') {
+        if (self.peek() == '?') {
             self.pos += 1;
             rule_name = self.src[rule_start..self.pos];
         } else if (std.mem.eql(u8, rule_name, sorry_base) and self.peek() == '!') {
@@ -1249,7 +1249,7 @@ pub const Parser = struct {
             };
         }
         var label = try self.parseIdentifier();
-        if (isSearchPlaceholderBase(label) and self.peek() == '?') {
+        if (self.peek() == '?') {
             self.pos += 1;
             label = self.src[start..self.pos];
             return .{
@@ -1846,25 +1846,6 @@ fn isIdentStart(ch: u8) bool {
 
 const isIdentChar = @import("./idents.zig").isIdentChar;
 
-/// The proof-search placeholders, without their trailing `?`. This list is
-/// the one place they are enumerated: the lexer below, and the LSP's
-/// completion table (`lsp/completion.zig`, which cross-checks it at
-/// comptime), both derive from it.
-pub const search_placeholder_bases = [_][]const u8{
-    "auto",
-    "exact",
-    "conversion",
-};
-
-/// The same placeholders as they are written in a proof: `auto?`, …
-pub const search_placeholder_names = blk: {
-    var names: [search_placeholder_bases.len][]const u8 = undefined;
-    for (search_placeholder_bases, 0..) |base, idx| {
-        names[idx] = base ++ "?";
-    }
-    break :blk names;
-};
-
 /// The admitted-line justification, `by sorry!`: the line is accepted as a
 /// proof of its goal with no rule, and the MMB carries a `Sorry` opcode at
 /// that line. The `!` is not an identifier character, so a theory cannot
@@ -1885,18 +1866,12 @@ pub fn isOpenGoalRuleName(name: []const u8) bool {
     return std.mem.eql(u8, name, open_goal_name);
 }
 
-fn isSearchPlaceholderBase(name: []const u8) bool {
-    for (search_placeholder_bases) |base| {
-        if (std.mem.eql(u8, name, base)) return true;
-    }
-    return false;
-}
-
+/// A tactic marker, `name?`: a search that a host runs and replaces by the
+/// proof it finds (`compiler/search/tactic.zig`). Any identifier may stand
+/// before the `?`; which names are tactics is the host's registry's to say.
+/// `?` is not an identifier character, so no rule can have such a name.
 pub fn isSearchPlaceholderRuleName(name: []const u8) bool {
-    for (search_placeholder_names) |placeholder| {
-        if (std.mem.eql(u8, name, placeholder)) return true;
-    }
-    return false;
+    return name.len > 1 and name[name.len - 1] == '?';
 }
 
 /// The first open goal in `application`, itself or an inline application

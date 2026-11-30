@@ -23,6 +23,7 @@ pub const searchPlaceholders = root.searchPlaceholders;
 pub const PlaceholderNotice = root.PlaceholderNotice;
 pub const placeholderNotices = root.placeholderNotices;
 pub const tunables = root.tunables;
+pub const tactic = root.tactic;
 pub const miss = root.miss;
 pub const Span = root.Span;
 pub const GenerateOptions = root.GenerateOptions;

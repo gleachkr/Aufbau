@@ -20,30 +20,12 @@ const ConversionOptions = @import("./conversion.zig").Options;
 pub const SearchParam = ProofScript.SearchParam;
 pub const Span = ProofScript.Span;
 pub const GenerateOptions = types.GenerateOptions;
-
-/// Which placeholder keyword a parameter list is attached to; each keyword
-/// accepts its own parameter set (`auto?` tunes the generator, `conversion?`
-/// tunes the egraph, `exact?` accepts none).
-pub const ParamContext = enum { exact, auto, conversion };
+const Tactic = @import("./tactic.zig").Tactic;
+const ParamSpec = @import("./tactic.zig").ParamSpec;
 
 /// The `budget` parameter is written in billions of weighted work ticks —
 /// per the `GlobalBudget` calibration, one unit ≈ 1 second of search work.
 pub const ticks_per_budget_unit: u64 = 1_000_000_000;
-
-const ParamKind = enum { depth, nodes, budget, iters };
-
-const ParamSpec = struct {
-    name: []const u8,
-    kind: ParamKind,
-    /// Inclusive value range. The lower bounds exclude values that can only
-    /// make the search a guaranteed no-op (`depth: 0` finds nothing by
-    /// construction); the upper bounds exclude values so large they are
-    /// almost certainly a typo (and would make the editor unresponsive for
-    /// hours). `budget: 0` is deliberately allowed: it disables the per-call
-    /// work cap entirely, mirroring the bench's `--global-budget=0`.
-    min: u64,
-    max: u64,
-};
 
 /// Public so the failure report can clamp its "try '<param>: N'" suggestions
 /// to values validation will accept.
@@ -52,40 +34,27 @@ pub const max_nodes_value: u64 = 1_000_000;
 pub const max_budget_value: u64 = 100_000;
 pub const max_iters_value: u64 = 10_000;
 
-const auto_specs = [_]ParamSpec{
-    .{ .name = "depth", .kind = .depth, .min = 1, .max = max_depth_value },
-    .{ .name = "budget", .kind = .budget, .min = 0, .max = max_budget_value },
+pub const auto_specs = [_]ParamSpec{
+    .{ .name = "depth", .min = 1, .max = max_depth_value },
+    .{ .name = "budget", .min = 0, .max = max_budget_value },
 };
 
-const conversion_specs = [_]ParamSpec{
-    .{ .name = "iters", .kind = .iters, .min = 1, .max = max_iters_value },
-    .{ .name = "nodes", .kind = .nodes, .min = 1, .max = max_nodes_value },
+pub const conversion_specs = [_]ParamSpec{
+    .{ .name = "iters", .min = 1, .max = max_iters_value },
+    .{ .name = "nodes", .min = 1, .max = max_nodes_value },
 };
 
-/// For diagnostics: the accepted parameter names, comma-separated.
-pub const known_param_names = "depth, budget";
-pub const known_conversion_param_names = "iters, nodes";
+const AutoParam = enum { depth, budget };
+const ConversionParam = enum { iters, nodes };
 
-fn specsFor(context: ParamContext) []const ParamSpec {
-    return switch (context) {
-        .auto => &auto_specs,
-        .conversion => &conversion_specs,
-        .exact => &.{},
-    };
-}
-
-fn specForNameIn(
-    table: []const ParamSpec,
-    name: []const u8,
-) ?ParamSpec {
+/// Whether `table` has a parameter of `param`'s name whose bounds hold its
+/// value.
+fn accepted(table: []const ParamSpec, param: SearchParam) bool {
     for (table) |spec| {
-        if (std.mem.eql(u8, spec.name, name)) return spec;
+        if (!std.mem.eql(u8, spec.name, param.name)) continue;
+        return param.value >= spec.min and param.value <= spec.max;
     }
-    return null;
-}
-
-fn specForName(name: []const u8) ?ParamSpec {
-    return specForNameIn(&auto_specs, name);
+    return false;
 }
 
 /// Overlay the valid parameters onto `options`. Unknown names and
@@ -97,17 +66,13 @@ pub fn applySearchParams(
     params: []const SearchParam,
 ) void {
     for (params) |param| {
-        const spec = specForName(param.name) orelse continue;
-        if (param.value < spec.min or param.value > spec.max) continue;
-        switch (spec.kind) {
+        if (!accepted(&auto_specs, param)) continue;
+        switch (std.meta.stringToEnum(AutoParam, param.name).?) {
             .depth => options.max_depth = @as(usize, @intCast(param.value)),
             .budget => options.global_budget = if (param.value == 0)
                 null
             else
                 param.value * ticks_per_budget_unit,
-            // `iters` and `nodes` are conversion?-only parameters; they never
-            // appear in `auto_specs`.
-            .iters, .nodes => {},
         }
     }
 }
@@ -126,14 +91,10 @@ pub fn applyConversionParams(
     params: []const SearchParam,
 ) void {
     for (params) |param| {
-        const spec = specForNameIn(&conversion_specs, param.name) orelse {
-            continue;
-        };
-        if (param.value < spec.min or param.value > spec.max) continue;
-        switch (spec.kind) {
+        if (!accepted(&conversion_specs, param)) continue;
+        switch (std.meta.stringToEnum(ConversionParam, param.name).?) {
             .iters => options.max_iterations = @intCast(param.value),
             .nodes => options.max_nodes = @intCast(param.value),
-            else => {},
         }
     }
 }
@@ -145,7 +106,7 @@ pub fn applyConversionParams(
 /// the returned slice is owned by the caller.
 pub fn validateSearchParams(
     allocator: std.mem.Allocator,
-    context: ParamContext,
+    tactic: *const Tactic,
     params: []const SearchParam,
 ) ![]ParamIssue {
     var issues = std.ArrayListUnmanaged(ParamIssue).empty;
@@ -153,30 +114,30 @@ pub fn validateSearchParams(
         for (issues.items) |issue| allocator.free(issue.message);
         issues.deinit(allocator);
     }
-    const table = specsFor(context);
     for (params) |param| {
-        if (table.len == 0) {
+        if (tactic.params.len == 0) {
             try appendIssue(
                 allocator,
                 &issues,
                 param.span,
                 "search_params_not_tunable",
-                .{},
+                .{tactic.marker},
             );
             continue;
         }
-        const spec = specForNameIn(table, param.name) orelse {
-            const tactic: []const u8, const known: []const u8 = switch (context) {
-                .auto => .{ "auto?", known_param_names },
-                .conversion => .{ "conversion?", known_conversion_param_names },
-                .exact => unreachable,
-            };
+        const spec = tactic.param(param.name) orelse {
+            var known = std.ArrayListUnmanaged(u8).empty;
+            defer known.deinit(allocator);
+            for (tactic.params, 0..) |each, idx| {
+                if (idx != 0) try known.appendSlice(allocator, ", ");
+                try known.appendSlice(allocator, each.name);
+            }
             try appendIssue(
                 allocator,
                 &issues,
                 param.name_span,
                 "search_param_unknown",
-                .{ tactic, param.name, known },
+                .{ tactic.marker, param.name, known.items },
             );
             continue;
         };

@@ -6,6 +6,7 @@ const Types = @import("types.zig");
 const model = @import("model.zig");
 const notation_model = @import("notation.zig");
 const Metadata = @import("../compiler/metadata.zig");
+const tactic_mod = @import("../compiler/search/tactic.zig");
 
 const DocumentId = Types.DocumentId;
 const SourceRange = Types.SourceRange;
@@ -585,63 +586,6 @@ const SearchTactic = struct {
     markdown: []const u8,
 };
 
-/// The proof-search placeholders (`proof_script.isSearchPlaceholderRuleName`).
-/// They are legal wherever a rule name is, so they ride along with the rule
-/// completions instead of forming a context of their own, and they lead the
-/// list: three fixed entries a reader can learn, ahead of the theory's rules.
-const search_tactics = [_]SearchTactic{
-    .{
-        .label = "auto?",
-        .detail = "search: multi-step proof",
-        .sort_text = sort_group_search_tactic ++ " 00",
-        .markdown =
-        \\Search for a proof of this goal, synthesizing intermediate steps.
-        \\
-        \\The most capable and the most expensive of the placeholders. Bounded
-        \\by a work budget, so it gives up rather than running forever.
-        ,
-    },
-    .{
-        .label = "exact?",
-        .detail = "search: one step from what is in reach",
-        .sort_text = sort_group_search_tactic ++ " 01",
-        .markdown =
-        \\Close the goal with a single rule whose hypotheses are all discharged
-        \\by the hypotheses (`#1`, `#2`, …) and earlier lines already in scope.
-        \\
-        \\Fast, and its answer is unambiguous. It invents no intermediate steps.
-        ,
-    },
-    .{
-        .label = "conversion?",
-        .detail = "search: rewrite to a reference",
-        .sort_text = sort_group_search_tactic ++ " 02",
-        .markdown =
-        \\Rewrite the goal, by a chain of enrolled `@conversion` rules applied
-        \\anywhere and in either direction, to a hypothesis or an earlier line.
-        \\
-        \\On success it expands into ordinary rewrite, congruence, and transport
-        \\lines — one per step.
-        ,
-    },
-};
-
-comptime {
-    // The placeholders themselves live in `proof_script`; this table only
-    // adds the prose. Adding one there must not silently leave it
-    // un-offered here.
-    if (search_tactics.len != proof_script.search_placeholder_names.len) {
-        @compileError("search_tactics is out of sync with " ++
-            "proof_script.search_placeholder_names");
-    }
-    for (search_tactics, proof_script.search_placeholder_names) |tactic, name| {
-        if (!std.mem.eql(u8, tactic.label, name)) {
-            @compileError("search_tactics is out of sync with " ++
-                "proof_script.search_placeholder_names: " ++ tactic.label);
-        }
-    }
-}
-
 /// `sorry!` is offered after the search tactics: it is the other non-rule
 /// justification a line can carry. Only in rule-name position (a reference
 /// slot has no goal to admit), and not for a token already holding a `?`.
@@ -652,13 +596,34 @@ const sorry_completion = SearchTactic{
     .markdown = markdown.sorry_markdown,
 };
 
+/// Sort keys that keep the tactics in registry order, ahead of `sorry!`
+/// (`sorry_completion`). Static, as a completion item owns no strings.
+const tactic_sort_texts = blk: {
+    var texts: [10][]const u8 = undefined;
+    for (&texts, 0..) |*text, idx| {
+        text.* = std.fmt.comptimePrint(sort_group_search_tactic ++ " {d:0>2}", .{idx});
+    }
+    break :blk texts;
+};
+
+/// The tactics (`compiler/search/tactic.zig`). They are legal wherever a
+/// rule name is, so they ride along with the rule completions instead of
+/// forming a context of their own, and they lead the list: a few fixed
+/// entries a reader can learn, ahead of the theory's rules.
 fn appendSearchTacticCompletions(
     list: *std.ArrayListUnmanaged(CompletionItem),
     allocator: std.mem.Allocator,
     replacement: SourceRange,
 ) !void {
-    for (search_tactics) |tactic| {
-        try appendTacticCompletion(list, allocator, replacement, tactic);
+    var registry = try tactic_mod.Registry.initBuiltin(allocator);
+    defer registry.deinit();
+    for (registry.tactics.items, 0..) |tactic, idx| {
+        try appendTacticCompletion(list, allocator, replacement, .{
+            .label = tactic.marker,
+            .detail = tactic.summary,
+            .sort_text = tactic_sort_texts[@min(idx, tactic_sort_texts.len - 1)],
+            .markdown = tactic.doc,
+        });
     }
 }
 

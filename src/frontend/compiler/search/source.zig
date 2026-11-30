@@ -9,6 +9,7 @@ const apply_mod = @import("./apply.zig");
 const candidate_mod = @import("./candidate.zig");
 const entry = @import("./entry.zig");
 const session_mod = @import("./session.zig");
+const tactic_mod = @import("./tactic.zig");
 const ExprId = @import("../../expr.zig").ExprId;
 const TheoremContext = @import("../../expr.zig").TheoremContext;
 const ProofScript = @import("../../proof_script.zig");
@@ -24,7 +25,6 @@ const Goal = types.Goal;
 const Context = types.Context;
 const SourceSuggestion = types.SourceSuggestion;
 const SourceSuggestionOptions = types.SourceSuggestionOptions;
-const SourceSuggestions = types.SourceSuggestions;
 const NameExprMap = types.NameExprMap;
 const applyWithSession = apply_mod.applyWithSession;
 const fixture_mod = @import("./fixture.zig");
@@ -49,6 +49,7 @@ const withNeededBindings = trim_mod.withNeededBindings;
 const trimBindings = trim_mod.trimBindings;
 const withBindingsDropped = trim_mod.withBindingsDropped;
 const withBindingsDroppedFrom = trim_mod.withBindingsDroppedFrom;
+pub const SourceSuggestions = types.SourceSuggestions;
 pub const SearchPlaceholder = placeholders_mod.SearchPlaceholder;
 pub const searchPlaceholders = placeholders_mod.searchPlaceholders;
 pub const PlaceholderNotice = placeholders_mod.PlaceholderNotice;
@@ -241,29 +242,42 @@ pub fn suggestionsAtSourceOffset(
     else
         line_goal;
 
-    const is_exact = !options.apply_at_offset and
-        std.mem.eql(u8, target_application.rule_name, "exact?");
-    const is_auto = !options.apply_at_offset and
-        std.mem.eql(u8, target_application.rule_name, "auto?");
-    const is_conversion = !options.apply_at_offset and
-        std.mem.eql(u8, target_application.rule_name, "conversion?");
-    // `auto?` shares `exact?`'s direct-search dispatch; generation is layered on
-    // top of the direct results below.
-    const is_exact_like = is_exact or is_auto;
-
-    // Per-call tunables (`auto? (depth: 8)`): overlay the placeholder's valid
-    // parameters onto this one call's generation options. Invalid entries are
-    // skipped here — the LSP's placeholder diagnostics report them — so a
-    // typo never silently changes or blocks the search.
-    if (is_auto) {
-        tunables.applySearchParams(
-            &options.generate,
-            target_application.search_params,
-        );
+    if (!options.apply_at_offset and
+        ProofScript.isSearchPlaceholderRuleName(target_application.rule_name))
+    {
+        var builtin: tactic_mod.Registry = undefined;
+        const registry = options.tactics orelse blk: {
+            builtin = try tactic_mod.Registry.initBuiltin(work);
+            break :blk &builtin;
+        };
+        // A marker that names no tactic is not a search target; the
+        // placeholder notices report it.
+        const tactic = registry.find(target_application.rule_name) orelse
+            return no_target;
+        var site: Site = .{
+            .work = work,
+            .mm0_src = mm0_src,
+            .proof_src = proof_src,
+            .options = options,
+            .compiler = &compiler,
+            .context = &context,
+            .session = &session,
+            .theorem = &theorem,
+            .theorem_vars = theorem_vars,
+            .block = target.block,
+            .line = target_line,
+            .path = target.path,
+            .marker = target_application,
+            .line_goal = line_goal,
+            .goal = search_goal,
+            .inline_expectation = inline_expectation,
+            .match_span = match_span,
+        };
+        return try copyOutSuggestions(allocator, try tactic.run(tactic.ctx, &site));
     }
 
     if (inline_expectation) |expected| {
-        if (expected.has_placeholder and !is_exact_like) {
+        if (expected.has_placeholder) {
             return .{
                 .allocator = allocator,
                 .items = &.{},
@@ -271,94 +285,6 @@ pub fn suggestionsAtSourceOffset(
                 .target_kind = target_kind,
             };
         }
-    }
-
-    if (is_conversion) {
-        // Top-level lines only: an inline conversion has no line of its own
-        // in front of which the chain could be spliced.
-        if (target.path.len != 0) {
-            return .{
-                .allocator = allocator,
-                .items = &.{},
-                .target_span = match_span,
-            };
-        }
-        var conv_options = ConversionSearch.Options{};
-        tunables.applyConversionParams(
-            &conv_options,
-            target_application.search_params,
-        );
-        const goal_expr: ?ExprId = switch (line_goal) {
-            .concrete => |expr| expr,
-            else => null,
-        };
-        var conv_result = ConversionSearch.Result{};
-        if (goal_expr) |expr| {
-            conv_result = try ConversionSearch.run(
-                work,
-                &context,
-                &theorem,
-                theorem_vars,
-                expr,
-                proof_src,
-                target.block.lines,
-                target_line,
-                conv_options,
-            );
-        }
-        var conv_suggestions = SourceSuggestions{
-            .allocator = work,
-            .items = &.{},
-            .target_span = match_span,
-        };
-        if (conv_result.replacement) |replacement| {
-            const items = try work.alloc(SourceSuggestion, 1);
-            items[0] = .{
-                // A null `via` is the equation-goal path: the chain joins
-                // the goal's own sides, no reference is cited.
-                .title = if (conv_result.via) |via|
-                    try std.fmt.allocPrint(
-                        work,
-                        "conversion from {s}",
-                        .{via},
-                    )
-                else
-                    "conversion joining the goal's sides",
-                .replacement = replacement,
-                .replace_span = target_line.span,
-            };
-            conv_suggestions.items = items;
-            conv_suggestions.status = .found;
-        } else {
-            conv_suggestions.status = switch (conv_result.stats.outcome) {
-                // A saturated miss is a forced negative ONLY without
-                // `@compute` rules (the directed fold reduces each redex
-                // once in one order, so its fixpoint certifies nothing)
-                // and with an exact alpha pass (the pairing filter is
-                // approximate only when it actually resolved a comparison
-                // conservatively — `alpha_filter_skips` counts those in
-                // the final pass; merely enrolling an alpha rule does not
-                // weaken a miss).
-                .saturated => if (conv_result.compute_rule_count != 0 or
-                    conv_result.stats.alpha_filter_skips != 0)
-                    types.SearchStatus.budget_exhausted
-                else
-                    types.SearchStatus.miss,
-                .iteration_capped,
-                .node_capped,
-                .budget_fixpoint,
-                => .budget_exhausted,
-            };
-            if (options.status_detail) {
-                conv_suggestions.status_detail = try buildConversionDetail(
-                    work,
-                    conv_result,
-                    conv_options,
-                    goal_expr != null,
-                );
-            }
-        }
-        return try copyOutSuggestions(allocator, conv_suggestions);
     }
 
     var budgets: CallBudgets = undefined;
@@ -411,106 +337,6 @@ pub fn suggestionsAtSourceOffset(
         return try copyOutSuggestions(allocator, suggestions);
     }
 
-    if (is_exact_like) {
-        // `exact?` and `auto?` honor the tighter `exact_result_limit` when
-        // set, so the editor gets one best proof and `exact?` can
-        // short-circuit recursive generation.
-        var exact_options = options;
-        if (options.exact_result_limit) |limit| {
-            exact_options.max_results = @min(options.max_results, limit);
-        }
-        const site = SuggestionSite{
-            .compiler = &compiler,
-            .context = &context,
-            .budgets = &budgets,
-            .counters = options.counters,
-            .line = target_line,
-            .line_goal = line_goal,
-            .path = target.path,
-            .theorem = &theorem,
-            .theorem_vars = theorem_vars,
-        };
-        // `auto?`'s search finds the one-step proofs `exact?` would too.
-        var suggestions = if (target.path.len != 0)
-            try inlineExactSuggestions(
-                work,
-                &compiler,
-                &context,
-                &session,
-                target_line,
-                line_goal,
-                search_goal,
-                target.path,
-                inline_expectation,
-                &theorem,
-                theorem_vars,
-                is_auto,
-                &budgets,
-                exact_options,
-            )
-        else if (is_auto and options.generate.enabled)
-            try generatedSuggestions(
-                work,
-                &session,
-                site,
-                target_application.span,
-                exact_options,
-            )
-        else
-            try topLevelExactSuggestions(
-                work,
-                &session,
-                site,
-                target_application.span,
-                target_application.rule_name,
-                exact_options,
-            );
-        // The search filled the goal's holes as this line needs; a line
-        // that shares one, by name or by citing this line, may need it
-        // otherwise.
-        if (line_goal == .holey and target.block.lines.len > 1) {
-            suggestions.items = try keptInProof(
-                work,
-                mm0_src,
-                proof_src,
-                target.block,
-                options.known_bodies,
-                suggestions.items,
-            );
-        }
-        suggestions.target_span = match_span;
-        options.counters.?.work_budget_exhausted = budgets.searchExhausted();
-        suggestions.status = searchStatus(
-            suggestions.items.len,
-            options.counters.?,
-        );
-        if (options.status_detail and suggestions.status != .found) {
-            suggestions.status_detail = try buildStatusDetail(
-                work,
-                target_application.rule_name,
-                is_auto,
-                suggestions.status,
-                options.counters.?,
-                options.generate,
-            );
-            if (is_auto) {
-                if (miss.retryFor(
-                    miss.MissReport.of(options.counters.?),
-                    options.generate,
-                )) |retry| {
-                    suggestions.retry = try retrySuggestion(
-                        work,
-                        proof_src,
-                        target_application,
-                        retry,
-                    );
-                }
-            }
-        }
-        // `suggestions` lives on the work allocator; hand the caller an owned copy.
-        return try copyOutSuggestions(allocator, suggestions);
-    }
-
     // What is left is an ordinary rule name under the cursor
     // (`apply_at_offset`): the rules whose conclusion matches its goal, each
     // as its bare name.
@@ -542,6 +368,256 @@ pub fn suggestionsAtSourceOffset(
         .items = items,
         .target_span = match_span,
     });
+}
+
+/// The call a tactic runs in: the marker under the cursor, its goal, and
+/// the theory, theorem and proof block the framework built around it.
+/// Everything lives on `work`, which is freed when the call returns.
+pub const Site = struct {
+    work: std.mem.Allocator,
+    mm0_src: []const u8,
+    proof_src: []const u8,
+    /// The host's options, with `counters` set.
+    options: SourceSuggestionOptions,
+    compiler: *CompilerContext,
+    context: *const Context,
+    session: *session_mod.SearchSession,
+    theorem: *TheoremContext,
+    theorem_vars: *const NameExprMap,
+    /// The proof block of the marker's line, and that line.
+    block: ProofScript.ProofBlock,
+    line: ProofScript.ProofLine,
+    /// The path to the marker inside the line's application; empty when
+    /// the marker justifies the line.
+    path: []const usize,
+    marker: RuleApplication,
+    /// The line's goal, and the marker's own: the line's, or what its slot
+    /// in the line's application expects.
+    line_goal: Goal,
+    goal: Goal,
+    inline_expectation: ?InlineExpectedRef,
+    /// The span in which any offset resolves to this marker.
+    match_span: Span,
+};
+
+pub const CoreMode = enum { exact, auto };
+
+/// `exact?` and `auto?`: the search core on the marker's goal. `auto?`
+/// finds the one-step proofs `exact?` would too.
+pub fn runCoreSearch(site: *Site, mode: CoreMode) !SourceSuggestions {
+    const work = site.work;
+    const is_auto = mode == .auto;
+    // Per-call tunables (`auto? (depth: 8)`): overlay the placeholder's valid
+    // parameters onto this one call's generation options. Invalid entries are
+    // skipped here — the placeholder notices report them — so a typo never
+    // silently changes or blocks the search.
+    if (is_auto) {
+        tunables.applySearchParams(
+            &site.options.generate,
+            site.marker.search_params,
+        );
+    }
+    var budgets: CallBudgets = undefined;
+    budgets.init(site.compiler, site.options.generate.global_budget);
+
+    // `exact?` and `auto?` honor the tighter `exact_result_limit` when
+    // set, so the editor gets one best proof and `exact?` can
+    // short-circuit recursive generation.
+    var exact_options = site.options;
+    if (site.options.exact_result_limit) |limit| {
+        exact_options.max_results = @min(site.options.max_results, limit);
+    }
+    const landing = SuggestionSite{
+        .compiler = site.compiler,
+        .context = site.context,
+        .budgets = &budgets,
+        .counters = site.options.counters,
+        .line = site.line,
+        .line_goal = site.line_goal,
+        .path = site.path,
+        .theorem = site.theorem,
+        .theorem_vars = site.theorem_vars,
+    };
+    // `auto?`'s search finds the one-step proofs `exact?` would too.
+    var suggestions = if (site.path.len != 0)
+        try inlineExactSuggestions(
+            work,
+            site.compiler,
+            site.context,
+            site.session,
+            site.line,
+            site.line_goal,
+            site.goal,
+            site.path,
+            site.inline_expectation,
+            site.theorem,
+            site.theorem_vars,
+            is_auto,
+            &budgets,
+            exact_options,
+        )
+    else if (is_auto and site.options.generate.enabled)
+        try generatedSuggestions(
+            work,
+            site.session,
+            landing,
+            site.marker.span,
+            exact_options,
+        )
+    else
+        try topLevelExactSuggestions(
+            work,
+            site.session,
+            landing,
+            site.marker.span,
+            site.marker.rule_name,
+            exact_options,
+        );
+    // The search filled the goal's holes as this line needs; a line
+    // that shares one, by name or by citing this line, may need it
+    // otherwise.
+    if (site.line_goal == .holey and site.block.lines.len > 1) {
+        suggestions.items = try keptInProof(
+            work,
+            site.mm0_src,
+            site.proof_src,
+            site.block,
+            site.options.known_bodies,
+            suggestions.items,
+        );
+    }
+    suggestions.target_span = site.match_span;
+    site.options.counters.?.work_budget_exhausted = budgets.searchExhausted();
+    suggestions.status = searchStatus(
+        suggestions.items.len,
+        site.options.counters.?,
+    );
+    if (site.options.status_detail and suggestions.status != .found) {
+        suggestions.status_detail = try buildStatusDetail(
+            work,
+            site.marker.rule_name,
+            is_auto,
+            suggestions.status,
+            site.options.counters.?,
+            site.options.generate,
+        );
+        if (is_auto) {
+            if (miss.retryFor(
+                miss.MissReport.of(site.options.counters.?),
+                site.options.generate,
+            )) |retry| {
+                suggestions.retry = try retrySuggestion(
+                    work,
+                    site.proof_src,
+                    site.marker,
+                    retry,
+                );
+            }
+        }
+    }
+    return suggestions;
+}
+
+/// `conversion?`: the e-graph engine on a top-level line with a concrete
+/// goal.
+pub fn runConversion(site: *Site) !SourceSuggestions {
+    const work = site.work;
+    // A slot whose goal still has unknowns, like every inline slot, has no
+    // conversion.
+    if (site.inline_expectation) |expected| {
+        if (expected.has_placeholder) {
+            return .{
+                .allocator = work,
+                .items = &.{},
+                .target_span = site.match_span,
+            };
+        }
+    }
+    // Top-level lines only: an inline conversion has no line of its own
+    // in front of which the chain could be spliced.
+    if (site.path.len != 0) {
+        return .{
+            .allocator = work,
+            .items = &.{},
+            .target_span = site.match_span,
+        };
+    }
+    var conv_options = ConversionSearch.Options{};
+    tunables.applyConversionParams(
+        &conv_options,
+        site.marker.search_params,
+    );
+    const goal_expr: ?ExprId = switch (site.line_goal) {
+        .concrete => |expr| expr,
+        else => null,
+    };
+    var conv_result = ConversionSearch.Result{};
+    if (goal_expr) |expr| {
+        conv_result = try ConversionSearch.run(
+            work,
+            site.context,
+            site.theorem,
+            site.theorem_vars,
+            expr,
+            site.proof_src,
+            site.block.lines,
+            site.line,
+            conv_options,
+        );
+    }
+    var conv_suggestions = SourceSuggestions{
+        .allocator = work,
+        .items = &.{},
+        .target_span = site.match_span,
+    };
+    if (conv_result.replacement) |replacement| {
+        const items = try work.alloc(SourceSuggestion, 1);
+        items[0] = .{
+            // A null `via` is the equation-goal path: the chain joins
+            // the goal's own sides, no reference is cited.
+            .title = if (conv_result.via) |via|
+                try std.fmt.allocPrint(
+                    work,
+                    "conversion from {s}",
+                    .{via},
+                )
+            else
+                "conversion joining the goal's sides",
+            .replacement = replacement,
+            .replace_span = site.line.span,
+        };
+        conv_suggestions.items = items;
+        conv_suggestions.status = .found;
+    } else {
+        conv_suggestions.status = switch (conv_result.stats.outcome) {
+            // A saturated miss is a forced negative ONLY without
+            // `@compute` rules (the directed fold reduces each redex
+            // once in one order, so its fixpoint certifies nothing)
+            // and with an exact alpha pass (the pairing filter is
+            // approximate only when it actually resolved a comparison
+            // conservatively — `alpha_filter_skips` counts those in
+            // the final pass; merely enrolling an alpha rule does not
+            // weaken a miss).
+            .saturated => if (conv_result.compute_rule_count != 0 or
+                conv_result.stats.alpha_filter_skips != 0)
+                types.SearchStatus.budget_exhausted
+            else
+                types.SearchStatus.miss,
+            .iteration_capped,
+            .node_capped,
+            .budget_fixpoint,
+            => .budget_exhausted,
+        };
+        if (site.options.status_detail) {
+            conv_suggestions.status_detail = try buildConversionDetail(
+                work,
+                conv_result,
+                conv_options,
+                goal_expr != null,
+            );
+        }
+    }
+    return conv_suggestions;
 }
 
 /// `goal` with the named unknowns the walk bound written as their values,

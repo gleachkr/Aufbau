@@ -601,6 +601,7 @@ fn searchStatusDiagnostics(
     // not know.
     const notices = try Search.placeholderNotices(
         arena,
+        null,
         proof_side.joined.text,
         self.check_memo.knownBodies(),
     );
@@ -623,7 +624,7 @@ fn searchStatusDiagnostics(
         else
             null;
         if (recorded) |outcome| {
-            const keyword = notice.placeholder.kind.keyword();
+            const keyword = notice.placeholder.marker;
             switch (outcome.status) {
                 .found => {
                     severity = .Information;

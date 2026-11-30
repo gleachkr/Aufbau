@@ -7,6 +7,7 @@ comptime {
     _ = @import("./frontend/compiler/search/tests/root.zig");
     _ = @import("./frontend/compiler/search/egraph.zig");
     _ = @import("./frontend/compiler/search/clipper.zig");
+    _ = @import("./frontend/compiler/search/tactic.zig");
     _ = @import("./frontend/compiler/search/shape.zig");
     _ = @import("./frontend/compiler/search/ref_index.zig");
     _ = @import("./frontend/lsp/index.zig");
