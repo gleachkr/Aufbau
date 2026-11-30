@@ -1,6 +1,7 @@
 const helpers = @import("../../../tactic/tests/helpers.zig");
+const search_helpers = @import("./helpers.zig");
 const std = helpers.std;
-const search_tactic = helpers.search_tactic;
+const search_tactic = search_helpers.search_tactic;
 const types = helpers.types;
 const source = helpers.source;
 const acui = helpers.acui;
@@ -19,7 +20,7 @@ const expectTimingCounter = helpers.expectTimingCounter;
 const ContextHarness = helpers.ContextHarness;
 const expectApplyContains = helpers.expectApplyContains;
 const expectInlineSearch = helpers.expectInlineSearch;
-const suggestionsAtNeedle = helpers.suggestionsAtNeedle;
+const suggestionsAtNeedle = search_helpers.suggestionsAtNeedle;
 const expectOffered = helpers.expectOffered;
 
 test "search candidate matches exactly" {

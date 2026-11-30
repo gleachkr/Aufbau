@@ -10,8 +10,6 @@ comptime {
     }
     if (tactics.has("conversion")) {
         _ = @import("./frontend/tactics/conversion/egraph.zig");
-    }
-    if (tactics.has("conversion") and tactics.has("search")) {
         _ = @import("./frontend/tactics/conversion/tests/root.zig");
     }
 }

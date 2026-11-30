@@ -1,6 +1,7 @@
 const helpers = @import("../../../tactic/tests/helpers.zig");
+const search_helpers = @import("./helpers.zig");
 const std = helpers.std;
-const search_tactic = helpers.search_tactic;
+const search_tactic = search_helpers.search_tactic;
 const types = helpers.types;
 const def_match = helpers.def_match;
 const acui = helpers.acui;
@@ -20,7 +21,7 @@ const expectTimingCounter = helpers.expectTimingCounter;
 const ContextHarness = helpers.ContextHarness;
 const auto_chain_mm0 = helpers.auto_chain_mm0;
 const auto_inline_mm0 = helpers.auto_inline_mm0;
-const suggestionsAtNeedle = helpers.suggestionsAtNeedle;
+const suggestionsAtNeedle = search_helpers.suggestionsAtNeedle;
 const expectOffered = helpers.expectOffered;
 const ruleArgIndex = helpers.ruleArgIndex;
 
@@ -617,7 +618,7 @@ test "auto global budget stop raises the budget" {
     defer suggestions.deinit();
     try std.testing.expectEqual(@as(usize, 0), suggestions.items.len);
     try std.testing.expect(counters.work_budget_exhausted);
-    const retry = helpers.miss.retryFor(helpers.miss.MissReport.of(&counters), gen) orelse
+    const retry = search_helpers.miss.retryFor(search_helpers.miss.MissReport.of(&counters), gen) orelse
         return error.MissingRetry;
     try std.testing.expect(retry.budget != null);
 }

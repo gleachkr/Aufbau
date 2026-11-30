@@ -1,12 +1,13 @@
 const helpers = @import("../../../tactic/tests/helpers.zig");
+const search_helpers = @import("./helpers.zig");
 const std = helpers.std;
-const search_tactic = helpers.search_tactic;
+const search_tactic = search_helpers.search_tactic;
 const types = helpers.types;
 const source = helpers.source;
 const ProofScript = helpers.ProofScript;
 const apply = helpers.apply;
 const tunables = helpers.tunables;
-const miss_mod = helpers.miss;
+const miss_mod = search_helpers.miss;
 const tactic = @import("../../../tactic/api.zig");
 const tunable_chain_mm0 = helpers.tunable_chain_mm0;
 

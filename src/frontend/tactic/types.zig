@@ -235,7 +235,7 @@ pub const SearchCounters = struct {
     trim_ns: u64 = 0,
     /// Suggestions that came back with every binding the search chose,
     /// because the `BindingOracle` check failed (`source/trim.zig:trimBindings`).
-    /// The bench, and search tests that go through `tests/helpers.zig`,
+    /// The bench, and tests that go through the `tests/helpers.zig` calls,
     /// fail on any.
     untrimmed: u32 = 0,
     /// Work ticks consumed by the whole `auto?` call — the raw counts behind

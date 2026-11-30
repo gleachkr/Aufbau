@@ -1,4 +1,5 @@
 const helpers = @import("../../../tactic/tests/helpers.zig");
+const search_helpers = @import("./helpers.zig");
 const std = helpers.std;
 const types = helpers.types;
 const MetaStore = helpers.MetaStore;
@@ -8,7 +9,7 @@ const Goal = helpers.Goal;
 const fixtureFor = helpers.fixtureFor;
 const ContextHarness = helpers.ContextHarness;
 const tunables = helpers.tunables;
-const suggestionsAtNeedle = helpers.suggestionsAtNeedle;
+const suggestionsAtNeedle = search_helpers.suggestionsAtNeedle;
 const expectOffered = helpers.expectOffered;
 const forward = @import("../forward.zig");
 

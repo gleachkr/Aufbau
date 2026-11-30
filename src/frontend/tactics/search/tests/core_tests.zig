@@ -3,9 +3,10 @@
 //! condition; every proof it returns has passed the checker.
 
 const helpers = @import("../../../tactic/tests/helpers.zig");
+const search_helpers = @import("./helpers.zig");
 const std = helpers.std;
 const types = helpers.types;
-const suggestionsAtNeedle = helpers.suggestionsAtNeedle;
+const suggestionsAtNeedle = search_helpers.suggestionsAtNeedle;
 const expectOffered = helpers.expectOffered;
 
 // Classical propositional natural deduction in the shape of `nd_fol`:

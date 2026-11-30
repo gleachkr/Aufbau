@@ -606,10 +606,6 @@ pub const auto_inline_mm0 =
 
 pub const tunables = @import("../tunables.zig");
 
-/// The search provider, which the tuned calls below configure.
-pub const search_tactic = @import("../../tactics/search.zig");
-pub const miss = search_tactic.miss;
-
 // End-to-end fixture: `R` needs a two-level generated chain
 // (`qr [pq [p []]]`), `S` is unprovable.
 pub const tunable_chain_mm0 =
@@ -626,8 +622,6 @@ pub const tunable_chain_mm0 =
     \\theorem ts: $ S $;
 ;
 
-/// Runs the source search at the first `needle` in `proof_src` (usually the
-/// search token itself, such as `"auto?"`).
 /// The index of the rule argument called `name`.
 pub fn ruleArgIndex(rule: anytype, name: []const u8) !usize {
     for (rule.arg_names, 0..) |maybe_name, idx| {
@@ -637,40 +631,43 @@ pub fn ruleArgIndex(rule: anytype, name: []const u8) !usize {
     return error.MissingArg;
 }
 
+/// Runs the tactic at the first `needle` in `proof_src` (usually the
+/// search token itself, such as `"auto?"`).
+/// The tactics are those compiled in.
 pub fn suggestionsAtNeedle(
     arena: *std.heap.ArenaAllocator,
     mm0_src: []const u8,
     proof_src: []const u8,
     needle: []const u8,
-    options: search_tactic.TunedOptions,
+    options: types.SourceSuggestionOptions,
 ) !types.SourceSuggestions {
     const offset = std.mem.indexOf(u8, proof_src, needle) orelse
         return error.MissingNeedle;
-    // Every suggestion must come back trimmed: an untrimmed one is a
-    // binding-oracle gap (`SearchCounters.untrimmed`).
-    var local_counters = types.SearchCounters{ .collect = options.status_detail };
-    var traced = options;
-    if (traced.counters == null) traced.counters = &local_counters;
-    var suggestions = try search_tactic.suggestionsTuned(
+    var suggestions = try source.suggestionsAtSourceOffset(
         arena.allocator(),
         mm0_src,
         proof_src,
         offset,
-        traced,
+        options,
     );
-    if (traced.counters.?.untrimmed != 0) {
-        for (suggestions.items) |item| std.debug.print("  offered: {s}\n", .{item.replacement});
-        suggestions.deinit();
-        return error.UntrimmedSuggestion;
-    }
+    try expectTrimmed(&suggestions);
     return suggestions;
+}
+
+/// Every suggestion must come back trimmed: an untrimmed one is a
+/// binding-oracle gap (`Cost.untrimmed`). Frees `suggestions` on failure.
+pub fn expectTrimmed(suggestions: *types.SourceSuggestions) !void {
+    if (suggestions.cost.untrimmed == 0) return;
+    for (suggestions.items) |item| std.debug.print("  offered: {s}\n", .{item.replacement});
+    suggestions.deinit();
+    return error.UntrimmedSuggestion;
 }
 
 pub fn conversionSuggestions(
     arena: *std.heap.ArenaAllocator,
     mm0_src: []const u8,
     proof_src: []const u8,
-    options: search_tactic.TunedOptions,
+    options: types.SourceSuggestionOptions,
 ) !types.SourceSuggestions {
     return suggestionsAtNeedle(
         arena,
@@ -699,28 +696,6 @@ pub fn expectOffered(
     if (!missing) return;
     for (items) |item| std.debug.print("  offered: {s}\n", .{item.replacement});
     return error.MissingSuggestion;
-}
-
-/// Fails unless the search at `needle` offers exactly `expected`, in order,
-/// printing what was offered instead.
-pub fn expectOffers(
-    mm0_src: []const u8,
-    proof_src: []const u8,
-    needle: []const u8,
-    options: search_tactic.TunedOptions,
-    expected: []const []const u8,
-) !void {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    var suggestions = try suggestionsAtNeedle(&arena, mm0_src, proof_src, needle, options);
-    defer suggestions.deinit();
-    const same = expected.len == suggestions.items.len and for (expected, suggestions.items) |wanted, item| {
-        if (!std.mem.eql(u8, wanted, item.replacement)) break false;
-    } else true;
-    if (same) return;
-    for (expected) |wanted| std.debug.print("  expected: {s}\n", .{wanted});
-    for (suggestions.items) |item| std.debug.print("  offered: {s}\n", .{item.replacement});
-    return error.UnexpectedSuggestions;
 }
 
 /// An annotation the registry rejects at enrollment surfaces through the

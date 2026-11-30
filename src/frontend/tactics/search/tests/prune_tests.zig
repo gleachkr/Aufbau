@@ -1,4 +1,5 @@
 const helpers = @import("../../../tactic/tests/helpers.zig");
+const search_helpers = @import("./helpers.zig");
 const std = helpers.std;
 const types = helpers.types;
 const fixture_mod = helpers.fixture_mod;
@@ -24,9 +25,9 @@ const readProofCase = helpers.readProofCase;
 const ContextHarness = helpers.ContextHarness;
 const expectCaseLineSearch = helpers.expectCaseLineSearch;
 const expectApplyContains = helpers.expectApplyContains;
-const suggestionsAtNeedle = helpers.suggestionsAtNeedle;
+const suggestionsAtNeedle = search_helpers.suggestionsAtNeedle;
 const expectOffered = helpers.expectOffered;
-const expectOffers = helpers.expectOffers;
+const expectOffers = search_helpers.expectOffers;
 
 // An ordered (associative, unit, not commutative, not idempotent) context
 // theory in the martin_lof style, shared by the multiplicity and dependency

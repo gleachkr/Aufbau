@@ -1,6 +1,4 @@
 //! The conversion provider's tests: `conversion?`, on the e-graph engine.
-//! They make their calls through the search provider's tuned entry
-//! (`tactic/tests/helpers.zig`), so they run only in a build with both.
 
 comptime {
     _ = @import("./conversion_tests.zig");

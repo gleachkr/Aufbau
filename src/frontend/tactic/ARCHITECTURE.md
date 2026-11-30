@@ -133,7 +133,7 @@ takes. Forcing and the widest retry over-approximate, so each binding they
 supplied is then dropped if the line still checks without it (one check
 each; the other paths cost none). Should an oracle check fail, the
 suggestion is offered untrimmed and counted in `Cost.untrimmed`;
-the bench, and search tests that go through `tests/helpers.zig`, fail on
+the bench, and tests that go through the `tests/helpers.zig` calls, fail on
 any, so every corpus line must trim.
 Trimming costs checker runs per surfaced suggestion only, never search ticks
 (`Cost.trim_ns` times it, and the bench's `-v` rows print it as
@@ -597,4 +597,4 @@ Notes:
 | `tactics/conversion/egraph/tests.zig` | egraph unit tests (public-API only) |
 | `tactics/conversion/driver.zig` | `conversion?` driver: `@conversion` enrollment, pool/goal seeding, absorbed AC certificates, forced-negative reporting |
 | `tactics/conversion/lowerer.zig` | `Lowerer`: explanation chain → proof-script lines (AC re-treeing seams, congruence descent, pool-equation citation) |
-| `tests/`, `tactics/search/tests/`, `tactics/conversion/tests/` | unit tests, the framework's and each provider's; shared fixtures in `tests/helpers.zig` |
+| `tests/`, `tactics/search/tests/`, `tactics/conversion/tests/` | unit tests, the framework's and each provider's; shared fixtures in `tests/helpers.zig`, the search provider's tuned calls in `tactics/search/tests/helpers.zig` |

@@ -1,4 +1,5 @@
 const helpers = @import("../../../tactic/tests/helpers.zig");
+const search_helpers = @import("./helpers.zig");
 const std = helpers.std;
 const types = helpers.types;
 const def_match = helpers.def_match;
@@ -27,8 +28,8 @@ const expectApplyContains = helpers.expectApplyContains;
 const expectApplyNotContains = helpers.expectApplyNotContains;
 const expectRuleIsUnavailableAtSearchPoint = helpers.expectRuleIsUnavailableAtSearchPoint;
 const expectApplyRuleOrder = helpers.expectApplyRuleOrder;
-const suggestionsAtNeedle = helpers.suggestionsAtNeedle;
-const expectOffers = helpers.expectOffers;
+const suggestionsAtNeedle = search_helpers.suggestionsAtNeedle;
+const expectOffers = search_helpers.expectOffers;
 
 test "open goal rule index filters nonmatching rules before validation" {
     const mm0_src =
