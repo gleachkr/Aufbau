@@ -16,7 +16,7 @@ pub const Scenario = struct {
     max_results: usize = 5,
     /// Mirrors the LSP/editor single-proof cap. `null` = uncapped (keeps all
     /// generation hotspots visible); the LSP path uses `1`.
-    exact_result_limit: ?usize = null,
+    tactic_result_limit: ?usize = null,
     generate: Search.GenerateOptions = .{},
     /// When false, the scenario is a latency probe with no required
     /// replacement (e.g. a hard `auto?` goal that exercises full iterative
@@ -1063,14 +1063,14 @@ pub fn run(
     const offset = std.mem.indexOf(u8, proof_src, scenario.marker) orelse {
         return error.MissingScenarioMarker;
     };
-    return try Search.suggestionsAtSourceOffset(
+    return try Search.suggestionsTuned(
         allocator,
         mm0_src,
         proof_src,
         offset,
         .{
             .max_results = scenario.max_results,
-            .exact_result_limit = scenario.exact_result_limit,
+            .tactic_result_limit = scenario.tactic_result_limit,
             .counters = counters,
             .generate = scenario.generate,
         },

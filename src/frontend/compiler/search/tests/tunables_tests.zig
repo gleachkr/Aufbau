@@ -117,12 +117,12 @@ test "search tunables validate names, values, and placeholder kind" {
 fn tunableChainSuggestions(
     arena: *std.heap.ArenaAllocator,
     proof_src: []const u8,
-    options: types.SourceSuggestionOptions,
+    options: types.TunedOptions,
 ) !types.SourceSuggestions {
     const offset = std.mem.indexOf(u8, proof_src, "auto?") orelse
         std.mem.indexOf(u8, proof_src, "exact?") orelse
         return error.MissingNeedle;
-    return source.suggestionsAtSourceOffset(
+    return source.suggestionsTuned(
         arena.allocator(),
         tunable_chain_mm0,
         proof_src,

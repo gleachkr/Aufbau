@@ -17,6 +17,9 @@ pub const ApplyOptions = root.ApplyOptions;
 pub const SourceSuggestion = root.SourceSuggestion;
 pub const SourceSuggestions = root.SourceSuggestions;
 pub const SourceSuggestionOptions = root.SourceSuggestionOptions;
+pub const TunedOptions = root.TunedOptions;
+pub const Cost = root.Cost;
+pub const ParamDefault = root.ParamDefault;
 pub const SearchStatus = root.SearchStatus;
 pub const SearchPlaceholder = root.SearchPlaceholder;
 pub const searchPlaceholders = root.searchPlaceholders;
@@ -34,6 +37,7 @@ pub const probe = root.probe;
 pub const apply = root.apply;
 pub const applyWithSession = root.applyWithSession;
 pub const suggestionsAtSourceOffset = root.suggestionsAtSourceOffset;
+pub const suggestionsTuned = root.suggestionsTuned;
 pub const clipper = root.clipper;
 pub const shape = root.shape;
 /// The monotonic clock behind the search timers, whether or not

@@ -51,7 +51,10 @@ pub const RegisterError = std.mem.Allocator.Error || error{DuplicateTactic};
 
 pub const Provider = struct {
     name: []const u8,
-    register: *const fn (registry: *Registry) RegisterError!void,
+    /// Handed to `register`, which gives it to its tactics as their `ctx`:
+    /// how a host configures a provider.
+    ctx: ?*anyopaque = null,
+    register: *const fn (registry: *Registry, ctx: ?*anyopaque) RegisterError!void,
 };
 
 /// The tactics a host offers, in the order they were registered. The
@@ -66,7 +69,7 @@ pub const Registry = struct {
     ) RegisterError!Registry {
         var self: Registry = .{ .allocator = allocator };
         errdefer self.deinit();
-        for (providers) |provider| try provider.register(&self);
+        for (providers) |provider| try provider.register(&self, provider.ctx);
         return self;
     }
 

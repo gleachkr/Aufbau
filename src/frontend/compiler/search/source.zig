@@ -60,24 +60,9 @@ pub fn suggestionsAtSourceOffset(
     mm0_src: []const u8,
     proof_src: []const u8,
     offset: usize,
-    caller_options: SourceSuggestionOptions,
+    options: SourceSuggestionOptions,
 ) !SourceSuggestions {
-    // The result's `status` is derived from the counters' exhaustion flags, so
-    // thread a local block when the caller didn't pass one. Search behavior
-    // never depends on the counters (they are observe-only).
-    var local_counters = types.SearchCounters{};
-    var options = caller_options;
-    if (options.counters == null) {
-        // `collect` times candidates, which only the detail string reports;
-        // it stays off unless the caller asked for it.
-        local_counters.collect = options.status_detail;
-        options.counters = &local_counters;
-    }
-
-    const setup_start = if (options.counters != null)
-        timer.nanoTimestamp()
-    else
-        0;
+    const setup_start = timer.nanoTimestamp();
     // One per-call work allocator backs the ENTIRE search: the fixture (the
     // whole compiled environment — parser, env, registry, rule catalog, the
     // view/fresh/freshen maps, sort vars), the theorem context and its clones,
@@ -98,7 +83,7 @@ pub fn suggestionsAtSourceOffset(
     // spread across the parser, diagnostics, def_ops and inference layers and
     // not all of it is freed (the depth corpus once grew to ~20 GiB across
     // theorems from that).
-    var work_state = ReclaimingAllocator.init(caller_options.work_allocator orelse allocator);
+    var work_state = ReclaimingAllocator.init(options.work_allocator orelse allocator);
     defer work_state.deinit();
     const work = work_state.allocator();
 
@@ -178,15 +163,6 @@ pub fn suggestionsAtSourceOffset(
         &walk.diag_scratch,
         &walk.rule_unify_cache,
     );
-    var session = session_mod.SearchSession.init(&context, .{
-        .counters = options.counters,
-        .query_shape_cache = options.generate.shape_cache,
-    });
-    // No `session.deinit()`: the session, its rule and reference indexes and
-    // the query-shape cache all live in `work`, which is freed whole on
-    // return. Walking the cached shape trees to free them node by node first
-    // cost about 1.5% of a search (#446).
-
     const line_goal = try boundGoal(&walk, try parseGoal(
         &fixture,
         &theorem,
@@ -204,16 +180,10 @@ pub fn suggestionsAtSourceOffset(
     const target_kind: SourceSuggestions.TargetKind =
         if (is_open_goal) .open_goal else .search;
 
-    if (options.counters) |counters| {
-        counters.cold_setup_ns += timer.elapsedSince(setup_start);
-    }
-    const search_start = if (options.counters != null)
-        timer.nanoTimestamp()
-    else
-        0;
     // Everything from here on is the warm search, rendering included.
-    defer if (options.counters) |counters| {
-        counters.warm_search_ns += timer.elapsedSince(search_start);
+    const clock: Clock = .{
+        .setup_ns = timer.elapsedSince(setup_start),
+        .search_start = timer.nanoTimestamp(),
     };
 
     var inline_expectation: ?InlineExpectedRef = null;
@@ -259,9 +229,9 @@ pub fn suggestionsAtSourceOffset(
             .mm0_src = mm0_src,
             .proof_src = proof_src,
             .options = options,
+            .params = try markerParams(work, options.param_defaults, target_application),
             .compiler = &compiler,
             .context = &context,
-            .session = &session,
             .theorem = &theorem,
             .theorem_vars = theorem_vars,
             .block = target.block,
@@ -273,8 +243,17 @@ pub fn suggestionsAtSourceOffset(
             .inline_expectation = inline_expectation,
             .match_span = match_span,
         };
-        return try copyOutSuggestions(allocator, try tactic.run(tactic.ctx, &site));
+        return try clock.finish(allocator, try tactic.run(tactic.ctx, &site));
     }
+
+    // What is left is the editor's own: the rules an open goal or a rule
+    // name's goal matches. No tactic runs.
+    var local_counters = types.SearchCounters{};
+    const counters = options.counters orelse &local_counters;
+    var session = session_mod.SearchSession.init(&context, .{ .counters = counters });
+    // No `session.deinit()`: the session, its rule and reference indexes and
+    // the query-shape cache all live in `work`, which is freed whole on
+    // return.
 
     if (inline_expectation) |expected| {
         if (expected.has_placeholder) {
@@ -288,7 +267,7 @@ pub fn suggestionsAtSourceOffset(
     }
 
     var budgets: CallBudgets = undefined;
-    budgets.init(&compiler, options.generate.global_budget);
+    budgets.init(&compiler, options.work_budget);
 
     if (is_open_goal) {
         // An inline open goal whose position fixes only part of its goal
@@ -306,7 +285,7 @@ pub fn suggestionsAtSourceOffset(
             .target_kind = target_kind,
         };
         // A `?` with bindings is malformed; its error is the only thing to fix.
-        if (OpenGoals.hasBindings(target_application)) return try copyOutSuggestions(allocator, empty);
+        if (OpenGoals.hasBindings(target_application)) return try clock.finish(allocator, empty);
         // Every rule the goal matches is ranked by what the facts close, so
         // none is cut before the ranking, unless the budget runs out first.
         var results = try applyWithSession(
@@ -317,13 +296,13 @@ pub fn suggestionsAtSourceOffset(
             theorem_vars,
             .{
                 .max_results = null,
-                .counters = options.counters,
+                .counters = counters,
                 .budget = budgets.searchBudget(),
                 .premises = if (target_application.refs.len == 0) null else target_application.refs,
             },
         );
         defer results.deinit();
-        options.counters.?.work_budget_exhausted = budgets.searchExhausted();
+        counters.work_budget_exhausted = budgets.searchExhausted();
         var suggestions = empty;
         suggestions.items = try open_goal_mod.actions(work, .{
             .proof_src = proof_src,
@@ -334,7 +313,7 @@ pub fn suggestionsAtSourceOffset(
             .context = &context,
             .theorem = &theorem,
         }, results.candidates, line_goal);
-        return try copyOutSuggestions(allocator, suggestions);
+        return try clock.finish(allocator, suggestions);
     }
 
     // What is left is an ordinary rule name under the cursor
@@ -349,7 +328,7 @@ pub fn suggestionsAtSourceOffset(
         theorem_vars,
         .{
             .max_results = options.max_results,
-            .counters = options.counters,
+            .counters = counters,
             .budget = budgets.searchBudget(),
         },
     );
@@ -362,12 +341,86 @@ pub fn suggestionsAtSourceOffset(
             .replace_span = target_application.span,
         };
     }
-    // `items` lives on the work allocator; hand the caller an owned copy.
-    return try copyOutSuggestions(allocator, .{
+    return try clock.finish(allocator, .{
         .allocator = work,
         .items = items,
         .target_span = match_span,
     });
+}
+
+/// The wall time of one call: its setup, and its search from there.
+const Clock = struct {
+    setup_ns: u64,
+    search_start: i128,
+
+    /// `result`, which lives on the work allocator, as the caller's own
+    /// copy with the call's times.
+    fn finish(
+        self: Clock,
+        allocator: std.mem.Allocator,
+        result: SourceSuggestions,
+    ) !SourceSuggestions {
+        var timed = result;
+        timed.cost.setup_ns = self.setup_ns;
+        timed.cost.search_ns = timer.elapsedSince(self.search_start);
+        return try copyOutSuggestions(allocator, timed);
+    }
+};
+
+/// The parameters `marker` runs with: the host's defaults for its tactic,
+/// then its own.
+fn markerParams(
+    allocator: std.mem.Allocator,
+    defaults: []const types.ParamDefault,
+    marker: RuleApplication,
+) ![]const ProofScript.SearchParam {
+    var params = std.ArrayListUnmanaged(ProofScript.SearchParam).empty;
+    for (defaults) |default| {
+        if (!std.mem.eql(u8, default.tactic, marker.rule_name)) continue;
+        try params.append(allocator, default.param);
+    }
+    if (params.items.len == 0) return marker.search_params;
+    try params.appendSlice(allocator, marker.search_params);
+    return params.items;
+}
+
+/// `suggestionsAtSourceOffset` with the search provider's own options set:
+/// the entry for the bench and the search tests, which tune and observe
+/// the core search itself.
+pub fn suggestionsTuned(
+    allocator: std.mem.Allocator,
+    mm0_src: []const u8,
+    proof_src: []const u8,
+    offset: usize,
+    options: types.TunedOptions,
+) !SourceSuggestions {
+    var config: types.CoreConfig = .{
+        .generate = options.generate,
+        .counters = options.counters,
+    };
+    const providers = @import("./providers.zig");
+    var registry = try tactic_mod.Registry.init(allocator, &.{
+        providers.search(&config),
+        providers.conversion,
+    });
+    defer registry.deinit();
+    const suggestions = try suggestionsAtSourceOffset(allocator, mm0_src, proof_src, offset, .{
+        .max_results = options.max_results,
+        .apply_at_offset = options.apply_at_offset,
+        .tactic_result_limit = options.tactic_result_limit,
+        .tactics = &registry,
+        .work_budget = options.generate.global_budget,
+        .counters = options.counters,
+        .status_detail = options.status_detail,
+        .work_allocator = options.work_allocator,
+        .block = options.block,
+        .known_bodies = options.known_bodies,
+    });
+    if (options.counters) |counters| {
+        counters.cold_setup_ns += suggestions.cost.setup_ns;
+        counters.warm_search_ns += suggestions.cost.search_ns;
+    }
+    return suggestions;
 }
 
 /// The call a tactic runs in: the marker under the cursor, its goal, and
@@ -377,11 +430,13 @@ pub const Site = struct {
     work: std.mem.Allocator,
     mm0_src: []const u8,
     proof_src: []const u8,
-    /// The host's options, with `counters` set.
     options: SourceSuggestionOptions,
+    /// The marker's parameters after the host's defaults for its tactic,
+    /// so that a later entry wins. Not validated: a tactic skips those it
+    /// does not accept (the placeholder notices report them).
+    params: []const ProofScript.SearchParam,
     compiler: *CompilerContext,
     context: *const Context,
-    session: *session_mod.SearchSession,
     theorem: *TheoremContext,
     theorem_vars: *const NameExprMap,
     /// The proof block of the marker's line, and that line.
@@ -402,36 +457,61 @@ pub const Site = struct {
 
 pub const CoreMode = enum { exact, auto };
 
+/// What one core search runs with: the provider's settings with the
+/// marker's parameters applied.
+const CoreCall = struct {
+    max_results: usize,
+    generate: types.GenerateOptions,
+    counters: *types.SearchCounters,
+};
+
 /// `exact?` and `auto?`: the search core on the marker's goal. `auto?`
 /// finds the one-step proofs `exact?` would too.
-pub fn runCoreSearch(site: *Site, mode: CoreMode) !SourceSuggestions {
+pub fn runCoreSearch(
+    site: *Site,
+    mode: CoreMode,
+    config: *const types.CoreConfig,
+) !SourceSuggestions {
     const work = site.work;
     const is_auto = mode == .auto;
-    // Per-call tunables (`auto? (depth: 8)`): overlay the placeholder's valid
-    // parameters onto this one call's generation options. Invalid entries are
-    // skipped here — the placeholder notices report them — so a typo never
+    // The result's `status` is derived from the counters' exhaustion flags,
+    // so the search counts into a local block when the provider was given
+    // none. Search behavior never depends on the counters (they are
+    // observe-only). `collect` times candidates, which only the detail
+    // string reports; it stays off unless the host asked for it.
+    var local_counters = types.SearchCounters{ .collect = site.options.status_detail };
+    var call: CoreCall = .{
+        // A host that wants one best proof caps the results, which also
+        // lets `exact?` short-circuit recursive generation.
+        .max_results = if (site.options.tactic_result_limit) |limit|
+            @min(site.options.max_results, limit)
+        else
+            site.options.max_results,
+        .generate = config.generate,
+        .counters = config.counters orelse &local_counters,
+    };
+    const counters = call.counters;
+    // Per-call tunables (`auto? (depth: 8)`): overlay the valid parameters
+    // onto this one call's generation options. Invalid entries are skipped
+    // here — the placeholder notices report them — so a typo never
     // silently changes or blocks the search.
-    if (is_auto) {
-        tunables.applySearchParams(
-            &site.options.generate,
-            site.marker.search_params,
-        );
-    }
+    if (is_auto) tunables.applySearchParams(&call.generate, site.params);
+    var session = session_mod.SearchSession.init(site.context, .{
+        .counters = counters,
+        .query_shape_cache = call.generate.shape_cache,
+    });
+    // No `session.deinit()`: the session, its rule and reference indexes and
+    // the query-shape cache all live in `work`, which is freed whole on
+    // return. Walking the cached shape trees to free them node by node first
+    // cost about 1.5% of a search (#446).
     var budgets: CallBudgets = undefined;
-    budgets.init(site.compiler, site.options.generate.global_budget);
+    budgets.init(site.compiler, call.generate.global_budget);
 
-    // `exact?` and `auto?` honor the tighter `exact_result_limit` when
-    // set, so the editor gets one best proof and `exact?` can
-    // short-circuit recursive generation.
-    var exact_options = site.options;
-    if (site.options.exact_result_limit) |limit| {
-        exact_options.max_results = @min(site.options.max_results, limit);
-    }
     const landing = SuggestionSite{
         .compiler = site.compiler,
         .context = site.context,
         .budgets = &budgets,
-        .counters = site.options.counters,
+        .counters = counters,
         .line = site.line,
         .line_goal = site.line_goal,
         .path = site.path,
@@ -444,7 +524,7 @@ pub fn runCoreSearch(site: *Site, mode: CoreMode) !SourceSuggestions {
             work,
             site.compiler,
             site.context,
-            site.session,
+            &session,
             site.line,
             site.line_goal,
             site.goal,
@@ -454,24 +534,24 @@ pub fn runCoreSearch(site: *Site, mode: CoreMode) !SourceSuggestions {
             site.theorem_vars,
             is_auto,
             &budgets,
-            exact_options,
+            call,
         )
-    else if (is_auto and site.options.generate.enabled)
+    else if (is_auto and call.generate.enabled)
         try generatedSuggestions(
             work,
-            site.session,
+            &session,
             landing,
             site.marker.span,
-            exact_options,
+            call,
         )
     else
         try topLevelExactSuggestions(
             work,
-            site.session,
+            &session,
             landing,
             site.marker.span,
             site.marker.rule_name,
-            exact_options,
+            call,
         );
     // The search filled the goal's holes as this line needs; a line
     // that shares one, by name or by citing this line, may need it
@@ -487,24 +567,34 @@ pub fn runCoreSearch(site: *Site, mode: CoreMode) !SourceSuggestions {
         );
     }
     suggestions.target_span = site.match_span;
-    site.options.counters.?.work_budget_exhausted = budgets.searchExhausted();
-    suggestions.status = searchStatus(
-        suggestions.items.len,
-        site.options.counters.?,
-    );
+    counters.work_budget_exhausted = budgets.searchExhausted();
+    suggestions.status = searchStatus(suggestions.items.len, counters);
+    suggestions.cost = .{
+        .ticks = if (counters.core_ran) types.weightedTicks(
+            counters.gen_work_ticks,
+            counters.gen_sym_ticks,
+            counters.gen_walk_ticks,
+            counters.full_try_candidate_calls,
+            counters.gen_core_ticks,
+        ) else 0,
+        .candidates = counters.full_try_candidate_calls,
+        .searched = counters.core_ran,
+        .depth = counters.gen_last_depth,
+        .untrimmed = counters.untrimmed,
+    };
     if (site.options.status_detail and suggestions.status != .found) {
         suggestions.status_detail = try buildStatusDetail(
             work,
             site.marker.rule_name,
             is_auto,
             suggestions.status,
-            site.options.counters.?,
-            site.options.generate,
+            counters,
+            call.generate,
         );
         if (is_auto) {
             if (miss.retryFor(
-                miss.MissReport.of(site.options.counters.?),
-                site.options.generate,
+                miss.MissReport.of(counters),
+                call.generate,
             )) |retry| {
                 suggestions.retry = try retrySuggestion(
                     work,
@@ -545,7 +635,7 @@ pub fn runConversion(site: *Site) !SourceSuggestions {
     var conv_options = ConversionSearch.Options{};
     tunables.applyConversionParams(
         &conv_options,
-        site.marker.search_params,
+        site.params,
     );
     const goal_expr: ?ExprId = switch (site.line_goal) {
         .concrete => |expr| expr,
@@ -639,7 +729,7 @@ fn topLevelExactSuggestions(
     site: SuggestionSite,
     replace_span: Span,
     keyword: []const u8,
-    options: SourceSuggestionOptions,
+    options: CoreCall,
 ) !SourceSuggestions {
     var found = try entry.exactTopLevel(
         site.compiler,
@@ -661,7 +751,7 @@ fn generatedSuggestions(
     session: *session_mod.SearchSession,
     site: SuggestionSite,
     replace_span: Span,
-    options: SourceSuggestionOptions,
+    options: CoreCall,
 ) !SourceSuggestions {
     var generated = try entry.generateTopLevel(
         site.compiler,
@@ -737,7 +827,7 @@ fn inlineExactSuggestions(
     theorem_vars: *const NameExprMap,
     is_auto: bool,
     budgets: *CallBudgets,
-    options: SourceSuggestionOptions,
+    options: CoreCall,
 ) !SourceSuggestions {
     var items = std.ArrayListUnmanaged(SourceSuggestion).empty;
     errdefer deinitSourceSuggestionItems(allocator, items.items);
@@ -921,7 +1011,7 @@ fn appendInlineGeneratedApplications(
     site: SuggestionSite,
     session: *session_mod.SearchSession,
     expected: InlineExpectedRef,
-    options: SourceSuggestionOptions,
+    options: CoreCall,
     items: *std.ArrayListUnmanaged(SourceSuggestion),
     max_results: usize,
 ) !void {
@@ -1262,6 +1352,7 @@ pub fn copyOutSuggestions(
         .status_detail = status_detail,
         .retry = retry,
         .target_kind = src.target_kind,
+        .cost = src.cost,
     };
 }
 

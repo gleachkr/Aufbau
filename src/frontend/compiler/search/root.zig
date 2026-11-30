@@ -17,6 +17,9 @@ pub const ApplyOptions = types.ApplyOptions;
 pub const SourceSuggestion = types.SourceSuggestion;
 pub const SourceSuggestions = types.SourceSuggestions;
 pub const SourceSuggestionOptions = types.SourceSuggestionOptions;
+pub const TunedOptions = types.TunedOptions;
+pub const Cost = types.Cost;
+pub const ParamDefault = types.ParamDefault;
 pub const SearchStatus = types.SearchStatus;
 pub const SearchPlaceholder = @import("./source.zig").SearchPlaceholder;
 pub const searchPlaceholders = @import("./source.zig").searchPlaceholders;
@@ -38,6 +41,7 @@ pub const GenerateOptions = types.GenerateOptions;
 pub const weightedTicks = types.weightedTicks;
 pub const suggestionsAtSourceOffset =
     @import("./source.zig").suggestionsAtSourceOffset;
+pub const suggestionsTuned = @import("./source.zig").suggestionsTuned;
 pub const clipper = @import("./clipper.zig");
 pub const shape = @import("./shape.zig");
 pub const rule_index = @import("./rule_index.zig");

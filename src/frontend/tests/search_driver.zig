@@ -341,13 +341,13 @@ test "search driver searches only the markers named, with default limits" {
     const nowhere: mm0.CompilerSupport.Search.Span = .{ .start = 0, .end = 0 };
     const depth_one: SearchDriver.Options = .{
         .only = .{ .theorem = "t1" },
-        .params = &.{.{
+        .params = &.{.{ .tactic = "auto?", .param = .{
             .name = "depth",
             .name_span = nowhere,
             .value = 1,
             .value_span = nowhere,
             .span = nowhere,
-        }},
+        } }},
     };
     const blocks =
         \\

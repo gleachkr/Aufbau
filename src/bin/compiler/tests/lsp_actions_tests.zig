@@ -55,7 +55,7 @@ fn expectSearchOffers(
     const Search = mm0.CompilerSupport.Search;
     const offset = std.mem.indexOf(u8, proof_text, marker) orelse
         return error.MissingMarker;
-    var suggestions = try Search.suggestionsAtSourceOffset(
+    var suggestions = try Search.suggestionsTuned(
         allocator,
         lsp_search_mm0_text,
         proof_text,

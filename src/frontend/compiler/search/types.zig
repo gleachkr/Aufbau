@@ -589,6 +589,34 @@ pub const SearchStatus = enum {
     budget_exhausted,
 };
 
+/// What a tactic's search cost. A tactic fills in what it measures.
+pub const Cost = struct {
+    /// Weighted work ticks (`weightedTicks`), which a work budget charges.
+    /// Unlike wall time they repeat from run to run.
+    ticks: u64 = 0,
+    /// Rule applications validated.
+    candidates: usize = 0,
+    /// Whether a search with a depth ran, and the depth it found the proof
+    /// at, or the last one it started on a miss.
+    searched: bool = false,
+    depth: usize = 0,
+    /// Suggestions offered with bindings the checker could have inferred
+    /// (`SearchCounters.untrimmed`); any is an oracle gap.
+    untrimmed: u32 = 0,
+    /// Wall time building the call's context, and from there to the
+    /// result.
+    setup_ns: u64 = 0,
+    search_ns: u64 = 0,
+};
+
+/// A parameter a host gives every marker of one tactic that does not set
+/// it itself.
+pub const ParamDefault = struct {
+    /// The tactic as written: `auto?`.
+    tactic: []const u8,
+    param: ProofScript.SearchParam,
+};
+
 pub const SourceSuggestions = struct {
     allocator: std.mem.Allocator,
     items: []const SourceSuggestion,
@@ -619,6 +647,8 @@ pub const SourceSuggestions = struct {
     /// What stood at the offset: a search placeholder, whose outcome backs
     /// its status diagnostic, or an open goal, which runs no search.
     target_kind: TargetKind = .search,
+    /// What the call cost.
+    cost: Cost = .{},
 
     pub const TargetKind = enum { search, open_goal };
 
@@ -636,6 +666,10 @@ pub const SourceSuggestions = struct {
         self.* = undefined;
     }
 };
+
+/// The work budget of one call that sets none: about 2.3 s of search (see
+/// `GenerateOptions.global_budget`).
+pub const default_work_budget: u64 = 2_300_000_000;
 
 /// Controls bounded recursive generation (`auto?`). Generation only
 /// runs when the `auto?` keyword is under the cursor AND `enabled` is set by the
@@ -666,7 +700,7 @@ pub const GenerateOptions = struct {
     /// latency, not by the corpus's most expensive proof: a few proofs cost
     /// more and need a raised `budget:`, which the miss report suggests.
     /// Null disables the cap.
-    global_budget: ?u64 = 2_300_000_000,
+    global_budget: ?u64 = default_work_budget,
     /// Call-stack guard for the recursive descent: the deepest point (in
     /// stack bytes below the driver's entry frame, measured via
     /// `@frameAddress`) the search may recurse to before the branch is
@@ -704,6 +738,9 @@ pub const GenerateOptions = struct {
     }
 };
 
+/// What a host asks of a call at a source offset. Nothing here belongs to
+/// one tactic: a tactic's own settings reach it as parameters, or through
+/// the provider the host registered (`tactic.Registry`).
 pub const SourceSuggestionOptions = struct {
     /// The most suggestions a search tactic or the completion filter
     /// returns. An open goal lists every rule that applies.
@@ -713,21 +750,24 @@ pub const SourceSuggestionOptions = struct {
     /// whose conclusion matches (the completion filter). The default needs
     /// a search placeholder or an open goal there.
     apply_at_offset: bool = false,
-    /// Optional tighter cap for `exact?`/`auto?`, which want one best result,
-    /// leaving the completion filter's rules on the full `max_results`. When
-    /// set, it also lets `exact?` short-circuit recursive generation once it
-    /// has enough proofs. `null` = use `max_results` for every mode (the bench
-    /// does this to keep generation hotspots visible).
-    exact_result_limit: ?usize = null,
-    counters: ?*SearchCounters = null,
+    /// Optional tighter cap for a tactic, which an editor wants one best
+    /// result from, leaving the completion filter's rules on the full
+    /// `max_results`. `null` = use `max_results` for every mode.
+    tactic_result_limit: ?usize = null,
     /// The host's tactics; null stands for those compiled in
     /// (`tactic.Registry.initBuiltin`).
     tactics: ?*const @import("./tactic.zig").Registry = null,
-    generate: GenerateOptions = .{},
+    /// Parameters for markers that do not set them. A marker's own win.
+    param_defaults: []const ParamDefault = &.{},
+    /// The work budget of the editor's own actions: an open goal's rule
+    /// probe and the completion filter. A tactic's budget is its own
+    /// parameter. Null disables the cap.
+    work_budget: ?u64 = default_work_budget,
+    /// Receives what the editor's own actions counted. Observe-only, for
+    /// tests; a tactic counts into its provider's block.
+    counters: ?*SearchCounters = null,
     /// Build a human-readable `status_detail` string for failed searches
-    /// (see `SourceSuggestions.status_detail`) and enable the candidate
-    /// timers (`SearchCounters.collect` on the local counters block, when
-    /// the caller supplies none). Off by default so the bench and
+    /// (see `SourceSuggestions.status_detail`). Off by default so
     /// programmatic callers pay nothing.
     status_detail: bool = false,
     /// Backs the search's working memory, which it frees as it goes; null
@@ -740,5 +780,31 @@ pub const SourceSuggestionOptions = struct {
     /// parses the source for it. Any other block gives wrong targets.
     block: ?ProofScript.ProofBlock = null,
     /// Bodies of the proof source the walk to the target may pass over.
+    known_bodies: ?ProofScript.KnownBodies = null,
+};
+
+/// The search provider's own settings (`exact?`, `auto?`), given to it
+/// where it is registered (`providers.search`).
+pub const CoreConfig = struct {
+    generate: GenerateOptions = .{ .enabled = true },
+    /// Receives what the search counted. Observe-only: the search never
+    /// reads them back.
+    counters: ?*SearchCounters = null,
+};
+
+/// A call that also sets the search provider's own options: for the bench
+/// and the search tests (`source.suggestionsTuned`). Hosts use
+/// `SourceSuggestionOptions`.
+pub const TunedOptions = struct {
+    max_results: usize = 5,
+    apply_at_offset: bool = false,
+    tactic_result_limit: ?usize = null,
+    /// Also receives the call's `cold_setup_ns` and `warm_search_ns`.
+    counters: ?*SearchCounters = null,
+    /// Generation only runs for `auto?` when `enabled` is set.
+    generate: GenerateOptions = .{},
+    status_detail: bool = false,
+    work_allocator: ?std.mem.Allocator = null,
+    block: ?ProofScript.ProofBlock = null,
     known_bodies: ?ProofScript.KnownBodies = null,
 };

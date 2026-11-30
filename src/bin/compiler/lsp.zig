@@ -787,15 +787,12 @@ pub const Handler = struct {
             nav.unit.mm0.joined.text,
             proof_side.joined.text,
             offset,
-            // One best proof for `exact?`/`auto?`; this also lets `exact?`
-            // short-circuit recursive generation once it has a proof. Grant
-            // the generation permit; the keyword under the cursor decides
-            // whether recursive generation actually runs. `status_detail`
-            // asks for the human-readable failure elaboration the
-            // placeholder diagnostics surface.
+            // One best proof from a tactic; this also lets `exact?`
+            // short-circuit recursive generation once it has a proof.
+            // `status_detail` asks for the human-readable failure
+            // elaboration the placeholder diagnostics surface.
             .{
-                .exact_result_limit = 1,
-                .generate = .{ .enabled = true },
+                .tactic_result_limit = 1,
                 .status_detail = true,
                 .work_allocator = self.allocator,
                 .block = block,

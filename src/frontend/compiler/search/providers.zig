@@ -4,13 +4,24 @@
 const tactic = @import("./tactic.zig");
 const source = @import("./source.zig");
 const tunables = @import("./tunables.zig");
+const types = @import("./types.zig");
 
-pub const all = [_]tactic.Provider{
-    .{ .name = "search", .register = registerSearch },
-    .{ .name = "conversion", .register = registerConversion },
+pub const all = [_]tactic.Provider{ search(null), conversion };
+
+/// `exact?` and `auto?`, on the search core. `config` is the host's
+/// settings for it, which must outlive the registry; null takes the
+/// defaults.
+pub fn search(config: ?*types.CoreConfig) tactic.Provider {
+    return .{ .name = "search", .ctx = config, .register = registerSearch };
+}
+
+/// `conversion?`, on the e-graph engine.
+pub const conversion: tactic.Provider = .{
+    .name = "conversion",
+    .register = registerConversion,
 };
 
-fn registerSearch(registry: *tactic.Registry) tactic.RegisterError!void {
+fn registerSearch(registry: *tactic.Registry, ctx: ?*anyopaque) tactic.RegisterError!void {
     try registry.add(.{
         .marker = "auto?",
         .summary = "search: multi-step proof",
@@ -21,6 +32,7 @@ fn registerSearch(registry: *tactic.Registry) tactic.RegisterError!void {
         \\by a work budget, so it gives up rather than running forever.
         ,
         .params = &tunables.auto_specs,
+        .ctx = ctx,
         .run = runAuto,
     });
     try registry.add(.{
@@ -32,11 +44,12 @@ fn registerSearch(registry: *tactic.Registry) tactic.RegisterError!void {
         \\
         \\Fast, and its answer is unambiguous. It invents no intermediate steps.
         ,
+        .ctx = ctx,
         .run = runExact,
     });
 }
 
-fn registerConversion(registry: *tactic.Registry) tactic.RegisterError!void {
+fn registerConversion(registry: *tactic.Registry, _: ?*anyopaque) tactic.RegisterError!void {
     try registry.add(.{
         .marker = "conversion?",
         .summary = "search: rewrite to a reference",
@@ -52,12 +65,19 @@ fn registerConversion(registry: *tactic.Registry) tactic.RegisterError!void {
     });
 }
 
-fn runAuto(_: ?*anyopaque, site: *tactic.Site) anyerror!source.SourceSuggestions {
-    return source.runCoreSearch(site, .auto);
+const default_config: types.CoreConfig = .{};
+
+fn coreConfig(ctx: ?*anyopaque) *const types.CoreConfig {
+    const config: *types.CoreConfig = @ptrCast(@alignCast(ctx orelse return &default_config));
+    return config;
 }
 
-fn runExact(_: ?*anyopaque, site: *tactic.Site) anyerror!source.SourceSuggestions {
-    return source.runCoreSearch(site, .exact);
+fn runAuto(ctx: ?*anyopaque, site: *tactic.Site) anyerror!source.SourceSuggestions {
+    return source.runCoreSearch(site, .auto, coreConfig(ctx));
+}
+
+fn runExact(ctx: ?*anyopaque, site: *tactic.Site) anyerror!source.SourceSuggestions {
+    return source.runCoreSearch(site, .exact, coreConfig(ctx));
 }
 
 fn runConversion(_: ?*anyopaque, site: *tactic.Site) anyerror!source.SourceSuggestions {

@@ -33,15 +33,14 @@ pub const Edit = struct {
 
 /// What a marker's search cost.
 pub const Cost = struct {
-    /// The weighted work ticks of an `auto?` search
-    /// (`Search.weightedTicks`), which the per-call budget charges. Unlike
-    /// wall time they repeat from run to run.
+    /// The weighted work ticks of the search, which a work budget charges.
+    /// Unlike wall time they repeat from run to run.
     ticks: u64 = 0,
     /// Rule applications validated.
     candidates: usize = 0,
     wall_ns: u64 = 0,
-    /// Whether the search core ran on an `auto?` goal, and the depth it
-    /// found the proof at, or the last one it started on a miss.
+    /// Whether a search with a depth ran, and the depth it found the proof
+    /// at, or the last one it started on a miss.
     searched: bool = false,
     depth: usize = 0,
     /// Suggestions the binding oracle failed to trim
@@ -130,8 +129,9 @@ pub const Options = struct {
     /// How many times a missed `auto?` is searched again with the larger
     /// limits its retry advice gives.
     retries: usize = 0,
-    /// `auto?` parameters for every marker that does not set them itself.
-    params: []const ProofScript.SearchParam = &.{},
+    /// Parameters for every marker of a tactic that does not set them
+    /// itself.
+    params: []const Search.ParamDefault = &.{},
 };
 
 pub const Result = struct {
@@ -149,8 +149,7 @@ pub const Result = struct {
 const search_options: Search.SourceSuggestionOptions = .{
     // The editor's settings: one proof per marker, and the miss detail
     // behind the retry advice.
-    .exact_result_limit = 1,
-    .generate = .{ .enabled = true },
+    .tactic_result_limit = 1,
     .status_detail = true,
 };
 
@@ -166,7 +165,7 @@ pub fn run(
 
     // A marker's own parameters are applied over these by the search.
     var marker_options = search_options;
-    Search.tunables.applySearchParams(&marker_options.generate, options.params);
+    marker_options.param_defaults = options.params;
 
     var markers = std.ArrayListUnmanaged(Marker).empty;
     // The found markers whose lines may have holes: where each proof went
@@ -321,15 +320,12 @@ fn searchMarker(
     base_options: Search.SourceSuggestionOptions,
     marker: *Marker,
 ) !Spans {
-    var counters = Search.SearchCounters{ .collect = true };
-    var options = base_options;
-    options.counters = &counters;
     var search = Search.suggestionsAtSourceOffset(
         allocator,
         mm0_src,
         text,
         offset,
-        options,
+        base_options,
     ) catch |err| {
         if (err == error.OutOfMemory) return err;
         marker.outcome = .failed;
@@ -350,7 +346,7 @@ fn searchMarker(
         .miss => .missed,
         .budget_exhausted => .cut_short,
     };
-    marker.cost = costOf(&counters);
+    marker.cost = costOf(search.cost);
     if (search.status_detail) |detail| {
         if (detail.len != 0) marker.detail = try out.dupe(u8, detail);
     }
@@ -425,20 +421,14 @@ const FoundAt = struct {
     growth: isize,
 };
 
-fn costOf(counters: *const Search.SearchCounters) Cost {
+fn costOf(cost: Search.Cost) Cost {
     return .{
-        .ticks = if (counters.core_ran) Search.weightedTicks(
-            counters.gen_work_ticks,
-            counters.gen_sym_ticks,
-            counters.gen_walk_ticks,
-            counters.full_try_candidate_calls,
-            counters.gen_core_ticks,
-        ) else 0,
-        .candidates = counters.full_try_candidate_calls,
-        .wall_ns = counters.cold_setup_ns + counters.warm_search_ns,
-        .searched = counters.core_ran,
-        .depth = counters.gen_last_depth,
-        .untrimmed = counters.untrimmed,
+        .ticks = cost.ticks,
+        .candidates = cost.candidates,
+        .wall_ns = cost.setup_ns + cost.search_ns,
+        .searched = cost.searched,
+        .depth = cost.depth,
+        .untrimmed = cost.untrimmed,
     };
 }
 

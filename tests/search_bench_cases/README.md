@@ -179,7 +179,7 @@ LSP uses. Key fields:
 | `expect_saturation_exhausted` | Optional assertion on the forward-saturation exhaustion flag (`forward_saturation_exhausted`). `false` = the loop reached a fixpoint; `true` = it stopped on the budget. Guards the adversarial-saturation probes against dedupe-key regressions. |
 | `expect_derived_refs` | Optional assertion on the exact derived-ref count (`derived_ref_count`). Pins forward-dedupe behavior (e.g. confluence collapsing two recipes to one fact). |
 | `generate` | `auto?` generation options (`enabled`, `max_depth`, …). Leave default for `exact?`. |
-| `exact_result_limit` | Mirrors the LSP single-proof cap; `null` keeps every result visible. |
+| `tactic_result_limit` | Mirrors the LSP single-proof cap; `null` keeps every result visible. |
 
 `expect_result = false` records a probe: the benchmark still runs it for
 latency and stability, but does not require a particular replacement string.

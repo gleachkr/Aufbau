@@ -527,7 +527,7 @@ const SearchMarker = SearchDriver.Marker;
 
 /// `--depth` and `--budget` as `auto?` parameters. An out-of-range value
 /// gets the message it would get in a proof file.
-fn searchParams(arena: std.mem.Allocator, cmd: SearchCommand) ![]const SearchParam {
+fn searchParams(arena: std.mem.Allocator, cmd: SearchCommand) ![]const mm0.CompilerSupport.Search.ParamDefault {
     const Search = mm0.CompilerSupport.Search;
     var params = std.ArrayListUnmanaged(SearchParam).empty;
     const flags = [_]struct { name: []const u8, value: ?u64 }{
@@ -553,7 +553,11 @@ fn searchParams(arena: std.mem.Allocator, cmd: SearchCommand) ![]const SearchPar
     const issues = try Search.tunables.validateSearchParams(arena, auto, params.items);
     for (issues) |issue| std.debug.print("abc: {s}\n", .{issue.message});
     if (issues.len != 0) return CliError.Reported;
-    return params.items;
+    const defaults = try arena.alloc(Search.ParamDefault, params.items.len);
+    for (params.items, defaults) |param, *default| {
+        default.* = .{ .tactic = auto.marker, .param = param };
+    }
+    return defaults;
 }
 
 /// Write the root proof file to standard output with each proof found in

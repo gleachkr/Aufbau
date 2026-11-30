@@ -107,7 +107,7 @@ test "a line takes the offset its newline ends at" {
         .{ .offset = t.len + 1, .target = null },
         .{ .offset = t.len + u.len, .target = t.len },
     }) |case| {
-        const suggestions = try source.suggestionsAtSourceOffset(
+        const suggestions = try source.suggestionsTuned(
             allocator,
             mm0_src,
             t ++ u,
@@ -143,7 +143,7 @@ test "source suggestions can apply at an ordinary rule offset" {
     };
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    var suggestions = try source.suggestionsAtSourceOffset(
+    var suggestions = try source.suggestionsTuned(
         arena.allocator(),
         mm0_src,
         proof_src,
@@ -932,7 +932,7 @@ test "source search declines a target that depends on a dropped declaration" {
     defer arena.deinit();
     try std.testing.expectError(
         error.UnavailableDependency,
-        source.suggestionsAtSourceOffset(
+        source.suggestionsTuned(
             arena.allocator(),
             mm0_src,
             proof_src,
@@ -967,7 +967,7 @@ fn expectNdFolTrim(proof_src: []const u8, expected: []const u8) !void {
     });
     var suggestions = try suggestionsAtNeedle(&arena, mm0_src, proof_src, "auto?", .{
         .max_results = 3,
-        .exact_result_limit = 1,
+        .tactic_result_limit = 1,
         .generate = .{ .enabled = true },
     });
     defer suggestions.deinit();

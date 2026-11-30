@@ -992,14 +992,14 @@ fn runFrontierSearch(
     var counters = Search.SearchCounters{ .collect = true, .timing = options.counters };
     defer untrimmed_total += counters.untrimmed;
     const run_start = nanoTimestamp();
-    var suggestions = Search.suggestionsAtSourceOffset(
+    var suggestions = Search.suggestionsTuned(
         allocator,
         mm0_src,
         spliced.text,
         spliced.offset,
         .{
             .max_results = 3,
-            .exact_result_limit = 1,
+            .tactic_result_limit = 1,
             .counters = &counters,
             .generate = frontierGenerateOptions(options),
         },

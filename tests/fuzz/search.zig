@@ -76,9 +76,9 @@ fn search(seeds: []const harness.Seed, input: harness.Input) !void {
     input.dump("case.auf", text.items);
 
     const zero: ProofScript.Span = .{ .start = 0, .end = 0 };
-    const params = [_]ProofScript.SearchParam{
-        .{ .name = "depth", .name_span = zero, .value = smith.valueRangeAtMost(u8, 1, 4), .value_span = zero, .span = zero },
-        .{ .name = "budget", .name_span = zero, .value = 1, .value_span = zero, .span = zero },
+    const params = [_]mm0.CompilerSupport.Search.ParamDefault{
+        .{ .tactic = "auto?", .param = .{ .name = "depth", .name_span = zero, .value = smith.valueRangeAtMost(u8, 1, 4), .value_span = zero, .span = zero } },
+        .{ .tactic = "auto?", .param = .{ .name = "budget", .name_span = zero, .value = 1, .value_span = zero, .span = zero } },
     };
     var result = try SearchDriver.run(gpa, seed.mm0, text.items, .{ .params = &params });
     defer result.deinit();

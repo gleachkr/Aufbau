@@ -639,7 +639,7 @@ pub fn suggestionsAtNeedle(
     mm0_src: []const u8,
     proof_src: []const u8,
     needle: []const u8,
-    options: types.SourceSuggestionOptions,
+    options: types.TunedOptions,
 ) !types.SourceSuggestions {
     const offset = std.mem.indexOf(u8, proof_src, needle) orelse
         return error.MissingNeedle;
@@ -648,7 +648,7 @@ pub fn suggestionsAtNeedle(
     var local_counters = types.SearchCounters{ .collect = options.status_detail };
     var traced = options;
     if (traced.counters == null) traced.counters = &local_counters;
-    var suggestions = try source.suggestionsAtSourceOffset(
+    var suggestions = try source.suggestionsTuned(
         arena.allocator(),
         mm0_src,
         proof_src,
@@ -667,7 +667,7 @@ pub fn conversionSuggestions(
     arena: *std.heap.ArenaAllocator,
     mm0_src: []const u8,
     proof_src: []const u8,
-    options: types.SourceSuggestionOptions,
+    options: types.TunedOptions,
 ) !types.SourceSuggestions {
     return suggestionsAtNeedle(
         arena,
@@ -704,7 +704,7 @@ pub fn expectOffers(
     mm0_src: []const u8,
     proof_src: []const u8,
     needle: []const u8,
-    options: types.SourceSuggestionOptions,
+    options: types.TunedOptions,
     expected: []const []const u8,
 ) !void {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

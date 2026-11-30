@@ -27,7 +27,7 @@ fn autoChainSuggestions(
     arena: *std.heap.ArenaAllocator,
     proof_src: []const u8,
     needle: []const u8,
-    options: types.SourceSuggestionOptions,
+    options: types.TunedOptions,
 ) !types.SourceSuggestions {
     return suggestionsAtNeedle(
         arena,
@@ -103,7 +103,7 @@ fn autoInlineSuggestions(
     arena: *std.heap.ArenaAllocator,
     proof_src: []const u8,
     needle: []const u8,
-    options: types.SourceSuggestionOptions,
+    options: types.TunedOptions,
 ) !types.SourceSuggestions {
     return suggestionsAtNeedle(
         arena,

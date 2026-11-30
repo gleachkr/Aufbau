@@ -35,6 +35,15 @@ calls the tactic's `run`. A host passes its registry in
 The completion list, the placeholder notices and parameter validation read
 the same registry.
 
+`SourceSuggestionOptions` holds nothing of any one tactic. A tactic's
+settings reach it as parameters (`Site.params`: the host's
+`param_defaults` for it, then the marker's own) or through the provider
+the host registered: `providers.search(&config)` takes a `CoreConfig`
+(`GenerateOptions`, `SearchCounters`). What a search cost comes back in
+`SourceSuggestions.cost`. The bench and the search tests, which tune and
+observe the core search, call `source.suggestionsTuned`, which registers
+a configured search provider for the one call.
+
 All the entry points live behind `root.zig`. They share
 `SearchSession` (`session.zig`), which lazily builds and caches the rule
 index, the reference pool and the ref index, so repeated queries in one
