@@ -6,6 +6,7 @@ const Expr = @import("../trusted/expressions.zig").Expr;
 const MM0Stmt = @import("parse_recovery.zig").MM0Stmt;
 const SortStmt = @import("parse_recovery.zig").SortStmt;
 const TermStmt = @import("parse_recovery.zig").TermStmt;
+const Span = @import("./proof_script.zig").Span;
 const TemplateExpr = @import("./rules.zig").TemplateExpr;
 
 pub const TermDecl = struct {
@@ -63,6 +64,9 @@ pub const RuleDecl = struct {
     concl: TemplateExpr,
     kind: AssertionKind,
     is_local: bool,
+    /// Where the name is declared: in the proof text when `is_local`, else
+    /// in the `.mm0`. Null on a rule built by hand.
+    name_span: ?Span = null,
 };
 
 pub const GlobalEnv = struct {

@@ -59,9 +59,13 @@ l3: $ _ ⊢ (a ∧ b) → (b ∧ a) $ by imp_intro [l2]
 `g ⊢ b ∧ a`, for any context and any two formulas. Line `l2` of `and_comm_imp`
 applies it with `g` bound to `a ∧ b`.
 
-Lemmas are not part of the theory's `.mm0` interface, and nothing outside the
-proof file can cite them. In the compiled `.mmb` binary they are emitted as
-local theorems.
+Lemmas are not part of the theory's `.mm0` interface: a verifier reading the
+`.mm0` never sees them, and in the compiled `.mmb` binary they are emitted
+as local theorems. Within a proof development they are not private to their
+file. A lemma is in scope from its block on, in the proofs of every file
+that imports its theory file, directly or through other imports. Its name
+is therefore taken for all of them: a later lemma or theorem of the same
+name is an error.
 
 ## Definitions with hidden bodies
 

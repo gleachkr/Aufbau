@@ -445,6 +445,7 @@ pub const note_name_separator = ", ";
 /// `NoteMessage`.
 pub const RelatedLabel = enum {
     rule_declaration_here,
+    earlier_declaration_here,
 };
 
 pub const DiagnosticNote = struct {
@@ -1982,6 +1983,9 @@ pub fn renderRelatedLabel(writer: anytype, label: RelatedLabel) !void {
     switch (label) {
         .rule_declaration_here => try writer.writeAll(
             t("related_rule_declaration_here"),
+        ),
+        .earlier_declaration_here => try writer.writeAll(
+            t("related_earlier_declaration_here"),
         ),
     }
 }

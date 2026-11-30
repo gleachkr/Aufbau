@@ -1672,12 +1672,25 @@ pub fn addAssertionToEnv(
 ) !void {
     env.addStmt(.{ .assertion = assertion }) catch |err| {
         if (err == error.DuplicateRuleName) {
-            if (ctx) |c| c.setDiagnostic(CompilerDiag.duplicateRuleNameDiagnostic(
-                diag_name,
-                span,
-                source,
-            ));
+            if (ctx) |c| {
+                var diag = CompilerDiag.duplicateRuleNameDiagnostic(
+                    diag_name,
+                    span,
+                    source,
+                );
+                // The earlier one may sit in an imported file's proofs,
+                // which no `.mm0` shows.
+                const earlier = &env.rules.items[env.getRuleId(assertion.name).?];
+                if (earlier.name_span) |earlier_span| CompilerDiag.addRelated(
+                    &diag,
+                    .earlier_declaration_here,
+                    if (earlier.is_local) .proof else .mm0,
+                    earlier_span,
+                );
+                c.setDiagnostic(diag);
+            }
         }
         return err;
     };
+    if (span) |name_span| env.rules.items[env.rules.items.len - 1].name_span = name_span;
 }

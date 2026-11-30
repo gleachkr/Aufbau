@@ -220,6 +220,15 @@ test "compiler rejects lemma names that collide with earlier rules" {
     try std.testing.expectEqual(error.DuplicateRuleName, diag.err);
     try std.testing.expectEqualStrings("first", diag.name.?);
     try std.testing.expect(diag.span != null);
+    // The earlier declaration is named too: the theorem, in the `.mm0`.
+    const related = diag.relatedSlice();
+    try std.testing.expectEqual(@as(usize, 1), related.len);
+    try std.testing.expectEqual(.earlier_declaration_here, related[0].label);
+    try std.testing.expectEqual(.mm0, related[0].source);
+    try std.testing.expectEqualStrings(
+        "first",
+        mm0_src[related[0].span.start..related[0].span.end],
+    );
 }
 
 test "compiler rejects theorem names that collide with earlier lemmas" {
@@ -248,6 +257,15 @@ test "compiler rejects theorem names that collide with earlier lemmas" {
     const diag = compiler.diagnostics.last_diagnostic orelse return error.ExpectedDiagnostic;
     try std.testing.expectEqual(error.DuplicateRuleName, diag.err);
     try std.testing.expectEqualStrings("helper", diag.name.?);
+    // The earlier declaration is the lemma, which no `.mm0` shows.
+    const related = diag.relatedSlice();
+    try std.testing.expectEqual(@as(usize, 1), related.len);
+    try std.testing.expectEqual(.proof, related[0].source);
+    try std.testing.expectEqual(@as(usize, 6), related[0].span.start);
+    try std.testing.expectEqualStrings(
+        "helper",
+        proof_src[related[0].span.start..related[0].span.end],
+    );
 }
 
 test "compiler rejects term names that collide with earlier local defs" {

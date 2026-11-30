@@ -365,6 +365,7 @@ pub const Strings = struct {
 
     // Related-location labels.
     related_rule_declaration_here: []const u8,
+    related_earlier_declaration_here: []const u8,
 
     // Missing-congruence summaries.
     congr_missing_rule_for_term: []const u8,
@@ -820,6 +821,7 @@ pub const en: Strings = .{
 
     // Related-location labels.
     .related_rule_declaration_here = "rule declaration is here",
+    .related_earlier_declaration_here = "the earlier declaration is here",
 
     // Missing-congruence summaries.
     .congr_missing_rule_for_term = "missing @congr for term {s}",
@@ -1274,6 +1276,7 @@ pub const de: Strings = .{
 
     // Related-location labels.
     .related_rule_declaration_here = "die Regel wird hier deklariert",
+    .related_earlier_declaration_here = "die frühere Deklaration steht hier",
 
     // Missing-congruence summaries.
     .congr_missing_rule_for_term = "fehlendes @congr für Term {s}",

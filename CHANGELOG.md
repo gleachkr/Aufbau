@@ -14,6 +14,10 @@ This file records notable user-facing changes to Aufbau. The project follows
   unknown. When `,` is idempotent, `ex_elim`'s case context may also hold
   the major premise's members, so `? [ma]` now writes `?Γh , ¬ P y ⊢ …`
   instead of picking the smallest context.
+- A duplicate rule name points at the earlier declaration too. That one may
+  be a lemma in an imported file's proofs, which no `.mm0` shows. The
+  manual now says that lemmas are in scope for every later proof of a
+  development, not only their own file's.
 
 ### Fixed
 
