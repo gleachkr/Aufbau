@@ -22,8 +22,9 @@ const Context = types.Context;
 const NameExprMap = types.NameExprMap;
 const GenerateOptions = types.GenerateOptions;
 
-/// Generated full proof trees for a goal. The trees are owned by `arena`; they
-/// stay valid until `deinit`, which the caller invokes after rendering.
+/// Generated full proof trees for a goal. The trees are owned by `arena`
+/// and stay valid until `deinit`. A caller that hands them on lets them go
+/// with the session's allocator instead.
 pub const GeneratedResults = struct {
     arena: ArenaAllocator,
     applications: []const RuleApplication,

@@ -604,9 +604,11 @@ pub const Cost = struct {
     /// at, or the last one it started on a miss.
     searched: bool = false,
     depth: usize = 0,
-    /// Suggestions offered with bindings the checker could have inferred
-    /// (`SearchCounters.untrimmed`); any is an oracle gap.
+    /// Suggestions offered with bindings the checker could have inferred;
+    /// any is an oracle gap. Counted by the framework, as is the wall
+    /// time spent trimming bindings.
     untrimmed: u32 = 0,
+    trim_ns: u64 = 0,
     /// Wall time building the call's context, and from there to the
     /// result.
     setup_ns: u64 = 0,
@@ -803,7 +805,8 @@ pub const TunedOptions = struct {
     max_results: usize = 5,
     apply_at_offset: bool = false,
     tactic_result_limit: ?usize = null,
-    /// Also receives the call's `cold_setup_ns` and `warm_search_ns`.
+    /// Also receives the call's `cold_setup_ns`, `warm_search_ns`,
+    /// `trim_ns` and `untrimmed`.
     counters: ?*SearchCounters = null,
     /// Generation only runs for `auto?` when `enabled` is set.
     generate: GenerateOptions = .{},

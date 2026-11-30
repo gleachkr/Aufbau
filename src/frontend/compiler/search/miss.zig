@@ -12,6 +12,7 @@
 const std = @import("std");
 const types = @import("./types.zig");
 const tunables = @import("./tunables.zig");
+const ParamValue = @import("./tactic.zig").ParamValue;
 
 /// What ended the whole call early, if anything.
 pub const Stop = enum { none, budget, stack };
@@ -68,13 +69,15 @@ pub const Retry = struct {
     depth: ?u64 = null,
     budget: ?u64 = null,
 
-    /// True when the retry sets the parameter called `name`.
-    pub fn sets(self: Retry, name: []const u8) bool {
+    /// The parameters the retry sets, as a marker carries them.
+    pub fn params(self: Retry, allocator: std.mem.Allocator) ![]const ParamValue {
+        var out: std.ArrayListUnmanaged(ParamValue) = .empty;
         inline for (comptime std.meta.fieldNames(Retry)) |field_name| {
-            if (@field(self, field_name) != null and
-                std.mem.eql(u8, field_name, name)) return true;
+            if (@field(self, field_name)) |value| {
+                try out.append(allocator, .{ .name = field_name, .value = value });
+            }
         }
-        return false;
+        return out.items;
     }
 
     /// Format (`{f}`) the retry as `name: value` pairs joined by ", ".

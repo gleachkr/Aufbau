@@ -8,8 +8,7 @@ const ProofScript = @import("../../../proof_script.zig");
 const RuleApplication = ProofScript.RuleApplication;
 const Ref = ProofScript.Ref;
 const BindingOracle = @import("../../context.zig").BindingOracle;
-const source_mod = @import("../source.zig");
-const SuggestionSite = source_mod.SuggestionSite;
+const SuggestionSite = @import("./land.zig").SuggestionSite;
 
 /// `app` without the explicit bindings the checker does not need, or
 /// `app` itself when trimming fails (`trimBindings`).
@@ -34,17 +33,15 @@ pub fn withNeededBindings(
 /// over-approximately is then dropped if the line checks without it. The
 /// result has been validated. Null, with `app` unchecked, when it has no
 /// bindings, the checks budget runs out, or the oracle check fails; the last
-/// counts as untrimmed (`SearchCounters.untrimmed`), which no corpus line may
+/// counts as untrimmed (`TrimStats.untrimmed`), which no corpus line may
 /// be. Allocates on the per-call work allocator and frees nothing.
 pub fn trimBindings(
     allocator: std.mem.Allocator,
     site: SuggestionSite,
     app: RuleApplication,
 ) !?RuleApplication {
-    const start = timer.timestampIf(site.counters != null);
-    defer if (site.counters) |counters| {
-        counters.trim_ns += timer.elapsedSince(start);
-    };
+    const start = timer.nanoTimestamp();
+    defer site.stats.ns += timer.elapsedSince(start);
     var list = std.ArrayListUnmanaged(*const ProofScript.ArgBinding).empty;
     try appendPreorderBindings(allocator, &list, app);
     const bindings = list.items;
@@ -63,11 +60,11 @@ pub fn trimBindings(
             try site.dropCoarse(allocator, app, drop, coarse);
             return try withBindingsDropped(allocator, app, drop);
         }
-        if (site.budgets.checksExhausted()) return null;
+        if (site.checksExhausted()) return null;
     }
     // A check the budget cut short failed for want of work, not bindings.
-    if (site.budgets.checksExhausted()) return null;
-    if (site.counters) |counters| counters.untrimmed += 1;
+    if (site.checksExhausted()) return null;
+    site.stats.untrimmed += 1;
     return null;
 }
 

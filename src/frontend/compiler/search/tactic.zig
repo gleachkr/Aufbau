@@ -12,6 +12,12 @@
 //! in are listed in `providers.zig`; a host may also build a `Registry`
 //! from providers of its own.
 //!
+//! A tactic answers with an `Outcome`: the proofs it found, as `Fragment`s
+//! of proof structure, and how the search ended. It writes no proof text.
+//! The framework (`source/land.zig`) checks each fragment in the marker's
+//! line, drops the bindings the checker can infer, renders what is left and
+//! builds the edit, so nothing a tactic returns reaches a user unchecked.
+//!
 //! A directive is read during every walk of a theory, compile included: it
 //! validates its declaration and records what its tactics need in the
 //! provider's `States` slot. An annotation no provider registered is
@@ -19,7 +25,9 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const SourceSuggestions = @import("./types.zig").SourceSuggestions;
+const types = @import("./types.zig");
+const ProofScript = @import("../../proof_script.zig");
+const ExprId = @import("../../expr.zig").ExprId;
 const GlobalEnv = @import("../../env.zig").GlobalEnv;
 const RewriteRegistry = @import("../../rewrite_registry.zig").RewriteRegistry;
 
@@ -46,7 +54,7 @@ pub const Tactic = struct {
     /// Handed back to `run`; a provider's own state.
     ctx: ?*anyopaque = null,
     /// Search at `site`. The result is allocated on `site.work`.
-    run: *const fn (ctx: ?*anyopaque, site: *Site) anyerror!SourceSuggestions,
+    run: *const fn (ctx: ?*anyopaque, site: *Site) anyerror!Outcome,
 
     pub fn param(self: *const Tactic, name: []const u8) ?ParamSpec {
         for (self.params) |spec| {
@@ -54,6 +62,50 @@ pub const Tactic = struct {
         }
         return null;
     }
+};
+
+/// A line a fragment puts in front of the marker's line.
+pub const NewLine = struct {
+    /// A label no line of the proof has (`ProofScript.FreshLabels` over
+    /// `Site.block`), by which the fragment's later lines and its `by`
+    /// cite the line.
+    label: []const u8,
+    /// What the line states: a term of `Site.theorem`.
+    assertion: ExprId,
+    by: ProofScript.RuleApplication,
+};
+
+/// One proof of a marker's goal. No span in it is read.
+pub const Fragment = struct {
+    /// The edit's title; null names the marker and what replaces it.
+    title: ?[]const u8 = null,
+    lines: []const NewLine = &.{},
+    /// What replaces the marker: a rule application or, in a slot of
+    /// another application, a fact cited as it stands.
+    by: ProofScript.Ref,
+};
+
+/// A parameter value, as a marker carries it: `depth: 8`.
+pub const ParamValue = struct {
+    name: []const u8,
+    value: u64,
+};
+
+/// What a tactic found. Fragments are offered in order, the first that
+/// check, up to the host's limit.
+pub const Outcome = struct {
+    fragments: []const Fragment = &.{},
+    /// How the search ended, should no fragment be offered: `.miss` when
+    /// it covered its whole space, `.budget_exhausted` when a limit cut it
+    /// short.
+    miss: types.SearchStatus = .miss,
+    /// More on a miss, for the user; built when
+    /// `SourceSuggestionOptions.status_detail` asks.
+    detail: ?[]const u8 = null,
+    /// After a miss that larger limits might fix: the parameters to raise,
+    /// with their new values. The framework rewrites the marker.
+    retry: []const ParamValue = &.{},
+    cost: types.Cost = .{},
 };
 
 /// What a declaration is, for the directives that may annotate it.

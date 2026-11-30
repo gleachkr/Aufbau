@@ -81,14 +81,14 @@ fn coreConfig(ctx: ?*anyopaque) *const types.CoreConfig {
     return config;
 }
 
-fn runAuto(ctx: ?*anyopaque, site: *tactic.Site) anyerror!source.SourceSuggestions {
+fn runAuto(ctx: ?*anyopaque, site: *tactic.Site) anyerror!tactic.Outcome {
     return source.runCoreSearch(site, .auto, coreConfig(ctx));
 }
 
-fn runExact(ctx: ?*anyopaque, site: *tactic.Site) anyerror!source.SourceSuggestions {
+fn runExact(ctx: ?*anyopaque, site: *tactic.Site) anyerror!tactic.Outcome {
     return source.runCoreSearch(site, .exact, coreConfig(ctx));
 }
 
-fn runConversion(_: ?*anyopaque, site: *tactic.Site) anyerror!source.SourceSuggestions {
+fn runConversion(_: ?*anyopaque, site: *tactic.Site) anyerror!tactic.Outcome {
     return source.runConversion(site);
 }

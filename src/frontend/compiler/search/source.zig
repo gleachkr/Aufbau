@@ -6,7 +6,6 @@ const miss = @import("./miss.zig");
 const ConversionSearch = @import("./conversion.zig");
 const timer = @import("./timer.zig");
 const apply_mod = @import("./apply.zig");
-const candidate_mod = @import("./candidate.zig");
 const entry = @import("./entry.zig");
 const session_mod = @import("./session.zig");
 const tactic_mod = @import("./tactic.zig");
@@ -17,8 +16,6 @@ const RuleApplication = ProofScript.RuleApplication;
 const Ref = ProofScript.Ref;
 const Span = ProofScript.Span;
 const CompilerContext = @import("../context.zig").CompilerContext;
-const BindingOracle = @import("../context.zig").BindingOracle;
-const CheckedIr = @import("../../checked_ir.zig");
 const Check = @import("../check.zig");
 const DiagnosticSink = @import("../diagnostic_sink.zig").DiagnosticSink;
 const Goal = types.Goal;
@@ -42,13 +39,7 @@ const report_mod = @import("./source/report.zig");
 const buildConversionDetail = report_mod.buildConversionDetail;
 const searchStatus = report_mod.searchStatus;
 pub const buildStatusDetail = report_mod.buildStatusDetail;
-const retrySuggestion = report_mod.retrySuggestion;
-const trim_mod = @import("./source/trim.zig");
-const keptInProof = @import("./source/proof_fit.zig").keptInProof;
-const withNeededBindings = trim_mod.withNeededBindings;
-const trimBindings = trim_mod.trimBindings;
-const withBindingsDropped = trim_mod.withBindingsDropped;
-const withBindingsDroppedFrom = trim_mod.withBindingsDroppedFrom;
+const land_mod = @import("./source/land.zig");
 pub const SourceSuggestions = types.SourceSuggestions;
 pub const SearchPlaceholder = placeholders_mod.SearchPlaceholder;
 pub const searchPlaceholders = placeholders_mod.searchPlaceholders;
@@ -232,6 +223,7 @@ pub fn suggestionsAtSourceOffset(
             .context = &context,
             .theorem = &theorem,
             .theorem_vars = theorem_vars,
+            .walk = &walk,
             .block = target.block,
             .line = target_line,
             .path = target.path,
@@ -241,7 +233,10 @@ pub fn suggestionsAtSourceOffset(
             .inline_expectation = inline_expectation,
             .match_span = match_span,
         };
-        return try clock.finish(allocator, try tactic.run(tactic.ctx, &site));
+        // The tactic finds proofs; the framework checks them and builds
+        // the edits.
+        const outcome = try tactic.run(tactic.ctx, &site);
+        return try clock.finish(allocator, try land_mod.land(&site, outcome));
     }
 
     // What is left is the editor's own: the rules an open goal or a rule
@@ -264,8 +259,8 @@ pub fn suggestionsAtSourceOffset(
         }
     }
 
-    var budgets: CallBudgets = undefined;
-    budgets.init(&compiler, options.work_budget);
+    var budget: SearchBudget = undefined;
+    budget.init(&compiler, options.work_budget);
 
     if (is_open_goal) {
         // An inline open goal whose position fixes only part of its goal
@@ -295,12 +290,12 @@ pub fn suggestionsAtSourceOffset(
             .{
                 .max_results = null,
                 .counters = counters,
-                .budget = budgets.searchBudget(),
+                .budget = budget.get(),
                 .premises = if (target_application.refs.len == 0) null else target_application.refs,
             },
         );
         defer results.deinit();
-        counters.work_budget_exhausted = budgets.searchExhausted();
+        counters.work_budget_exhausted = budget.exhausted();
         var suggestions = empty;
         suggestions.items = try open_goal_mod.actions(work, .{
             .proof_src = proof_src,
@@ -327,7 +322,7 @@ pub fn suggestionsAtSourceOffset(
         .{
             .max_results = options.max_results,
             .counters = counters,
-            .budget = budgets.searchBudget(),
+            .budget = budget.get(),
         },
     );
     defer results.deinit();
@@ -417,6 +412,8 @@ pub fn suggestionsTuned(
     if (options.counters) |counters| {
         counters.cold_setup_ns += suggestions.cost.setup_ns;
         counters.warm_search_ns += suggestions.cost.search_ns;
+        counters.trim_ns += suggestions.cost.trim_ns;
+        counters.untrimmed += suggestions.cost.untrimmed;
     }
     return suggestions;
 }
@@ -437,6 +434,8 @@ pub const Site = struct {
     context: *const Context,
     theorem: *TheoremContext,
     theorem_vars: *const NameExprMap,
+    /// The checker's walk of the block, stopped before the marker's line.
+    walk: *Check.LineWalk,
     /// The proof block of the marker's line, and that line.
     block: ProofScript.ProofBlock,
     line: ProofScript.ProofLine,
@@ -451,6 +450,12 @@ pub const Site = struct {
     inline_expectation: ?InlineExpectedRef,
     /// The span in which any offset resolves to this marker.
     match_span: Span,
+
+    /// The most proofs the host takes. A tactic may stop looking there.
+    pub fn maxResults(self: *const Site) usize {
+        const limit = self.options.tactic_result_limit orelse return self.options.max_results;
+        return @min(self.options.max_results, limit);
+    }
 };
 
 pub const CoreMode = enum { exact, auto };
@@ -458,7 +463,6 @@ pub const CoreMode = enum { exact, auto };
 /// What one core search runs with: the provider's settings with the
 /// marker's parameters applied.
 const CoreCall = struct {
-    max_results: usize,
     generate: types.GenerateOptions,
     counters: *types.SearchCounters,
 };
@@ -469,22 +473,16 @@ pub fn runCoreSearch(
     site: *Site,
     mode: CoreMode,
     config: *const types.CoreConfig,
-) !SourceSuggestions {
+) !tactic_mod.Outcome {
     const work = site.work;
     const is_auto = mode == .auto;
-    // The result's `status` is derived from the counters' exhaustion flags,
-    // so the search counts into a local block when the provider was given
+    // The miss status is derived from the counters' exhaustion flags, so
+    // the search counts into a local block when the provider was given
     // none. Search behavior never depends on the counters (they are
     // observe-only). `collect` times candidates, which only the detail
     // string reports; it stays off unless the host asked for it.
     var local_counters = types.SearchCounters{ .collect = site.options.status_detail };
     var call: CoreCall = .{
-        // A host that wants one best proof caps the results, which also
-        // lets `exact?` short-circuit recursive generation.
-        .max_results = if (site.options.tactic_result_limit) |limit|
-            @min(site.options.max_results, limit)
-        else
-            site.options.max_results,
         .generate = config.generate,
         .counters = config.counters orelse &local_counters,
     };
@@ -498,138 +496,196 @@ pub fn runCoreSearch(
         .counters = counters,
         .query_shape_cache = call.generate.shape_cache,
     });
-    // No `session.deinit()`: the session, its rule and reference indexes and
-    // the query-shape cache all live in `work`, which is freed whole on
-    // return. Walking the cached shape trees to free them node by node first
-    // cost about 1.5% of a search (#446).
-    var budgets: CallBudgets = undefined;
-    budgets.init(site.compiler, call.generate.global_budget);
+    // No `session.deinit()`, and no `deinit` of what the search returns:
+    // the session, its rule and reference indexes, the query-shape cache
+    // and the proofs found all live in `work`, which is freed whole when
+    // the call returns. Walking the cached shape trees to free them node
+    // by node first cost about 1.5% of a search (#446).
+    var budget: SearchBudget = undefined;
+    budget.init(site.compiler, call.generate.global_budget);
+    defer budget.deinit();
 
-    const landing = SuggestionSite{
-        .compiler = site.compiler,
-        .context = site.context,
-        .budgets = &budgets,
-        .counters = counters,
-        .line = site.line,
-        .line_goal = site.line_goal,
-        .path = site.path,
-        .theorem = site.theorem,
-        .theorem_vars = site.theorem_vars,
-    };
-    // `auto?`'s search finds the one-step proofs `exact?` would too.
-    var suggestions = if (site.path.len != 0)
-        try inlineExactSuggestions(
-            work,
-            site.compiler,
-            site.context,
-            &session,
-            site.line,
-            site.line_goal,
-            site.goal,
-            site.path,
-            site.inline_expectation,
-            site.theorem,
-            site.theorem_vars,
-            is_auto,
-            &budgets,
-            call,
-        )
-    else if (is_auto and call.generate.enabled)
-        try generatedSuggestions(
-            work,
-            &session,
-            landing,
-            site.marker.span,
-            call,
-        )
-    else
-        try topLevelExactSuggestions(
-            work,
-            &session,
-            landing,
-            site.marker.span,
-            site.marker.rule_name,
-            call,
-        );
-    // The search filled the goal's holes as this line needs; a line
-    // that shares one, by name or by citing this line, may need it
-    // otherwise.
-    if (site.line_goal == .holey and site.block.lines.len > 1) {
-        suggestions.items = try keptInProof(
-            work,
-            site.mm0_src,
-            site.proof_src,
-            site.block,
-            site.options.known_bodies,
-            suggestions.items,
-        );
+    var fragments: std.ArrayListUnmanaged(tactic_mod.Fragment) = .empty;
+    if (site.path.len != 0) {
+        try inlineFragments(site, &session, &budget, is_auto, call, &fragments);
+    } else {
+        const found = if (is_auto and call.generate.enabled)
+            try entry.generateTopLevel(
+                site.compiler,
+                &session,
+                site.line_goal,
+                site.theorem,
+                site.theorem_vars,
+                call.generate,
+                budget.get(),
+            )
+        else
+            try entry.exactTopLevel(
+                site.compiler,
+                &session,
+                site.line_goal,
+                site.theorem,
+                site.theorem_vars,
+                call.generate.stack_guard_bytes,
+                budget.get(),
+            );
+        try appendApplications(work, &fragments, found.applications);
     }
-    suggestions.target_span = site.match_span;
-    counters.work_budget_exhausted = budgets.searchExhausted();
-    suggestions.status = searchStatus(suggestions.items.len, counters);
-    suggestions.cost = .{
-        .ticks = if (counters.core_ran) types.weightedTicks(
-            counters.gen_work_ticks,
-            counters.gen_sym_ticks,
-            counters.gen_walk_ticks,
-            counters.full_try_candidate_calls,
-            counters.gen_core_ticks,
-        ) else 0,
-        .candidates = counters.full_try_candidate_calls,
-        .searched = counters.core_ran,
-        .depth = counters.gen_last_depth,
-        .untrimmed = counters.untrimmed,
+
+    counters.work_budget_exhausted = budget.exhausted();
+    var outcome: tactic_mod.Outcome = .{
+        .fragments = fragments.items,
+        .miss = searchStatus(0, counters),
+        .cost = .{
+            .ticks = if (counters.core_ran) types.weightedTicks(
+                counters.gen_work_ticks,
+                counters.gen_sym_ticks,
+                counters.gen_walk_ticks,
+                counters.full_try_candidate_calls,
+                counters.gen_core_ticks,
+            ) else 0,
+            .candidates = counters.full_try_candidate_calls,
+            .searched = counters.core_ran,
+            .depth = counters.gen_last_depth,
+        },
     };
-    if (site.options.status_detail and suggestions.status != .found) {
-        suggestions.status_detail = try buildStatusDetail(
+    // What a miss reports. Built with fragments in hand too: none of them
+    // may check.
+    if (site.options.status_detail) {
+        outcome.detail = try buildStatusDetail(
             work,
             site.marker.rule_name,
             is_auto,
-            suggestions.status,
+            outcome.miss,
             counters,
             call.generate,
         );
         if (is_auto) {
-            if (miss.retryFor(
-                miss.MissReport.of(counters),
-                call.generate,
-            )) |retry| {
-                suggestions.retry = try retrySuggestion(
-                    work,
-                    site.proof_src,
-                    site.marker,
-                    retry,
-                );
+            if (miss.retryFor(miss.MissReport.of(counters), call.generate)) |retry| {
+                outcome.retry = try retry.params(work);
             }
         }
     }
-    return suggestions;
+    return outcome;
+}
+
+fn appendApplications(
+    allocator: std.mem.Allocator,
+    fragments: *std.ArrayListUnmanaged(tactic_mod.Fragment),
+    applications: []const RuleApplication,
+) !void {
+    try fragments.ensureUnusedCapacity(allocator, applications.len);
+    for (applications) |application| {
+        fragments.appendAssumeCapacity(.{ .by = .{ .application = application } });
+    }
+}
+
+/// The proofs of a marker in a slot of its line's application: the facts
+/// that fill the slot as they stand, then the search core's.
+fn inlineFragments(
+    site: *Site,
+    session: *session_mod.SearchSession,
+    budget: *SearchBudget,
+    is_auto: bool,
+    call: CoreCall,
+    fragments: *std.ArrayListUnmanaged(tactic_mod.Fragment),
+) !void {
+    // An inline marker is searched only with its slot's expectation.
+    const expected = site.inline_expectation.?;
+    const max_results = site.maxResults();
+    try appendDirectRefs(site, session, budget, call.counters, expected, max_results, fragments);
+    if (fragments.items.len >= max_results) return;
+
+    // `auto?` in a slot generates as on a line, which finds the one-step
+    // proofs too, but only when the slot goal is fully concrete. An open
+    // slot goal (an undetermined rule argument) would reach
+    // `generateTopLevel` as a meta-bearing expected ref; only a top-level
+    // holey line is searched that way today (its holes become witness
+    // variables of the search core), so an open inline slot stays
+    // exact-only. See
+    // docs/design_notes/inline_auto_open_slot_existential_gap.md.
+    const found = if (is_auto and call.generate.enabled and !expected.has_placeholder)
+        try entry.generateTopLevel(
+            site.compiler,
+            session,
+            Goal{ .concrete = expected.query },
+            site.theorem,
+            site.theorem_vars,
+            call.generate,
+            budget.get(),
+        )
+    else
+        try entry.exactTopLevel(
+            site.compiler,
+            session,
+            site.goal,
+            site.theorem,
+            site.theorem_vars,
+            call.generate.stack_guard_bytes,
+            budget.get(),
+        );
+    try appendApplications(site.work, fragments, found.applications);
+}
+
+/// The pool refs that fill an inline slot directly, at most `max_results`.
+/// Which of the candidates fit is found by checking each, so each check is
+/// part of the search and spends from its budget.
+fn appendDirectRefs(
+    site: *Site,
+    session: *session_mod.SearchSession,
+    budget: *SearchBudget,
+    counters: *types.SearchCounters,
+    expected: InlineExpectedRef,
+    max_results: usize,
+    fragments: *std.ArrayListUnmanaged(tactic_mod.Fragment),
+) !void {
+    const work = site.work;
+    const ref_index = try session.getRefIndex(site.theorem, counters);
+    const rule = &site.context.env.rules.items[expected.rule_id];
+    if (expected.child_index >= rule.hyps.len) return;
+    var lookup = try ref_index.lookupTemplate(
+        site.theorem,
+        rule.hyps[expected.child_index],
+        rule.args,
+        expected.bindings,
+        counters,
+    );
+    defer lookup.deinit();
+    for (lookup.indices) |pool_index| {
+        if (fragments.items.len >= max_results) return;
+        if (budget.get()) |search| search.spendCandidate() catch return;
+        const ref = ref_index.entries[pool_index].ref orelse continue;
+        const application = try land_mod.applicationWithReplacedRef(
+            work,
+            site.line.application,
+            site.path,
+            ref,
+        );
+        if (!try land_mod.validateReplacementApplication(
+            site.compiler,
+            site.context,
+            application,
+            site.line,
+            site.line_goal,
+            site.theorem,
+            site.theorem_vars,
+        )) continue;
+        try fragments.append(work, .{ .by = ref });
+    }
 }
 
 /// `conversion?`: the e-graph engine on a top-level line with a concrete
 /// goal.
-pub fn runConversion(site: *Site) !SourceSuggestions {
+pub fn runConversion(site: *Site) !tactic_mod.Outcome {
     const work = site.work;
     // A slot whose goal still has unknowns, like every inline slot, has no
     // conversion.
     if (site.inline_expectation) |expected| {
-        if (expected.has_placeholder) {
-            return .{
-                .allocator = work,
-                .items = &.{},
-                .target_span = site.match_span,
-            };
-        }
+        if (expected.has_placeholder) return .{};
     }
-    // Top-level lines only: an inline conversion has no line of its own
-    // in front of which the chain could be spliced.
-    if (site.path.len != 0) {
-        return .{
-            .allocator = work,
-            .items = &.{},
-            .target_span = site.match_span,
-        };
-    }
+    // Top-level lines only: the chain found is one that ends in the line's
+    // own statement.
+    if (site.path.len != 0) return .{};
     var conv_options = ConversionSearch.Options{};
     tunables.applyConversionParams(
         &conv_options,
@@ -645,39 +701,14 @@ pub fn runConversion(site: *Site) !SourceSuggestions {
             work,
             site.context,
             site.theorem,
-            site.theorem_vars,
             expr,
-            site.proof_src,
             site.block.lines,
             site.line,
             conv_options,
         );
     }
-    var conv_suggestions = SourceSuggestions{
-        .allocator = work,
-        .items = &.{},
-        .target_span = site.match_span,
-    };
-    if (conv_result.replacement) |replacement| {
-        const items = try work.alloc(SourceSuggestion, 1);
-        items[0] = .{
-            // A null `via` is the equation-goal path: the chain joins
-            // the goal's own sides, no reference is cited.
-            .title = if (conv_result.via) |via|
-                try std.fmt.allocPrint(
-                    work,
-                    "conversion from {s}",
-                    .{via},
-                )
-            else
-                "conversion joining the goal's sides",
-            .replacement = replacement,
-            .replace_span = site.line.span,
-        };
-        conv_suggestions.items = items;
-        conv_suggestions.status = .found;
-    } else {
-        conv_suggestions.status = switch (conv_result.stats.outcome) {
+    var outcome: tactic_mod.Outcome = .{
+        .miss = switch (conv_result.stats.outcome) {
             // A saturated miss is a forced negative ONLY without
             // `@compute` rules (the directed fold reduces each redex
             // once in one order, so its fixpoint certifies nothing)
@@ -695,17 +726,30 @@ pub fn runConversion(site: *Site) !SourceSuggestions {
             .node_capped,
             .budget_fixpoint,
             => .budget_exhausted,
-        };
-        if (site.options.status_detail) {
-            conv_suggestions.status_detail = try buildConversionDetail(
-                work,
-                conv_result,
-                conv_options,
-                goal_expr != null,
-            );
-        }
+        },
+    };
+    if (conv_result.fragment) |fragment| {
+        const fragments = try work.alloc(tactic_mod.Fragment, 1);
+        fragments[0] = fragment;
+        // A null `via` is the equation-goal path: the chain joins the
+        // goal's own sides, no reference is cited.
+        fragments[0].title = if (conv_result.via) |via|
+            try std.fmt.allocPrint(work, "conversion from {s}", .{via})
+        else
+            "conversion joining the goal's sides";
+        outcome.fragments = fragments;
+        // The chain was found, so its search has nothing to report should
+        // it not check.
+        outcome.miss = .miss;
+    } else if (site.options.status_detail) {
+        outcome.detail = try buildConversionDetail(
+            work,
+            conv_result,
+            conv_options,
+            goal_expr != null,
+        );
     }
-    return conv_suggestions;
+    return outcome;
 }
 
 /// `goal` with the named unknowns the walk bound written as their values,
@@ -721,584 +765,33 @@ fn boundGoal(walk: *Check.LineWalk, goal: Goal) !Goal {
     };
 }
 
-fn topLevelExactSuggestions(
-    allocator: std.mem.Allocator,
-    session: *session_mod.SearchSession,
-    site: SuggestionSite,
-    replace_span: Span,
-    keyword: []const u8,
-    options: CoreCall,
-) !SourceSuggestions {
-    var found = try entry.exactTopLevel(
-        site.compiler,
-        session,
-        site.line_goal,
-        site.theorem,
-        site.theorem_vars,
-        options.generate.stack_guard_bytes,
-        site.budgets.searchBudget(),
-    );
-    defer found.deinit();
-    return try foundSuggestions(allocator, site, found.applications, replace_span, keyword, options.max_results);
-}
-
-/// Run bounded recursive generation for an `auto?` goal, keeping at most
-/// `max_results` distinct suggestions.
-fn generatedSuggestions(
-    allocator: std.mem.Allocator,
-    session: *session_mod.SearchSession,
-    site: SuggestionSite,
-    replace_span: Span,
-    options: CoreCall,
-) !SourceSuggestions {
-    var generated = try entry.generateTopLevel(
-        site.compiler,
-        session,
-        site.line_goal,
-        site.theorem,
-        site.theorem_vars,
-        options.generate,
-        site.budgets.searchBudget(),
-    );
-    defer generated.deinit();
-    return try foundSuggestions(allocator, site, generated.applications, replace_span, "auto?", options.max_results);
-}
-
-/// The suggestions for the proofs a search found for a top-level line, each
-/// with only the bindings the checker needs, deduplicated by replacement
-/// text, at most `max_results`.
-fn foundSuggestions(
-    allocator: std.mem.Allocator,
-    site: SuggestionSite,
-    applications: []const RuleApplication,
-    replace_span: Span,
-    keyword: []const u8,
-    max_results: usize,
-) !SourceSuggestions {
-    var items = std.ArrayListUnmanaged(SourceSuggestion).empty;
-    errdefer deinitSourceSuggestionItems(allocator, items.items);
-    for (applications) |found_app| {
-        if (items.items.len >= max_results) break;
-        const trimmed = try trimBindings(allocator, site, found_app);
-        const app = trimmed orelse found_app;
-        // A holey goal was searched with metas for its holes; the line itself
-        // must check with the rendered proof in place, filling them.
-        if (site.line_goal == .holey and trimmed == null and
-            !try site.validates(allocator, app)) continue;
-        const replacement = try renderApplication(
-            allocator,
-            app.rule_name,
-            app.arg_bindings,
-            app.refs,
-        );
-        if (offers(items.items, replacement)) {
-            allocator.free(replacement);
-            continue;
-        }
-        errdefer allocator.free(replacement);
-        const title = try std.fmt.allocPrint(
-            allocator,
-            "Replace {s} with {s}",
-            .{ keyword, replacement },
-        );
-        errdefer allocator.free(title);
-        try items.append(allocator, .{
-            .title = title,
-            .replacement = replacement,
-            .replace_span = replace_span,
-        });
-    }
-    return .{ .allocator = allocator, .items = try items.toOwnedSlice(allocator) };
-}
-
-fn inlineExactSuggestions(
-    allocator: std.mem.Allocator,
+/// The work budget of one search (none when `limit` is null), installed as
+/// the compiler's for as long as it stands.
+const SearchBudget = struct {
     compiler: *CompilerContext,
-    context: *const Context,
-    session: *session_mod.SearchSession,
-    line: ProofScript.ProofLine,
-    line_goal: Goal,
-    search_goal: Goal,
-    path: []const usize,
-    inline_expectation: ?InlineExpectedRef,
-    theorem: *const TheoremContext,
-    theorem_vars: *const NameExprMap,
-    is_auto: bool,
-    budgets: *CallBudgets,
-    options: CoreCall,
-) !SourceSuggestions {
-    var items = std.ArrayListUnmanaged(SourceSuggestion).empty;
-    errdefer deinitSourceSuggestionItems(allocator, items.items);
-
-    const max_results = options.max_results;
-    const site = SuggestionSite{
-        .compiler = compiler,
-        .context = context,
-        .budgets = budgets,
-        .line = line,
-        .line_goal = line_goal,
-        .path = path,
-        .theorem = theorem,
-        .theorem_vars = theorem_vars,
-        .counters = options.counters,
-    };
-    if (inline_expectation) |expected| {
-        try appendDirectRefSuggestions(
-            allocator,
-            site,
-            session,
-            expected,
-            &items,
-            max_results,
-        );
-    }
-
-    // A concrete slot goal of `auto?` is generated below, which finds the
-    // one-step proofs too.
-    const generates = is_auto and options.generate.enabled and
-        inline_expectation != null and !inline_expectation.?.has_placeholder;
-    if (items.items.len < max_results and !generates) {
-        var found = try entry.exactTopLevel(
-            compiler,
-            session,
-            search_goal,
-            theorem,
-            theorem_vars,
-            options.generate.stack_guard_bytes,
-            budgets.searchBudget(),
-        );
-        defer found.deinit();
-        try appendInlineExactApplications(
-            allocator,
-            site,
-            found.applications,
-            &items,
-            max_results,
-        );
-    }
-
-    // `auto?` in a slot position layers bounded recursive generation on top of
-    // the direct results, exactly as the top-level path does — but only when the
-    // slot goal is fully concrete. An open slot goal (an undetermined rule
-    // argument) would reach `generateTopLevel` as a meta-bearing expected ref;
-    // only a top-level holey line is searched that way today (its holes become
-    // witness variables of the search core), so an open inline slot stays
-    // exact-only. See
-    // docs/design_notes/inline_auto_open_slot_existential_gap.md.
-    if (is_auto and options.generate.enabled and items.items.len < max_results) {
-        if (inline_expectation) |expected| {
-            if (!expected.has_placeholder) {
-                try appendInlineGeneratedApplications(
-                    allocator,
-                    site,
-                    session,
-                    expected,
-                    options,
-                    &items,
-                    max_results,
-                );
-            }
-        }
-    }
-
-    return .{ .allocator = allocator, .items = try items.toOwnedSlice(allocator) };
-}
-
-/// The pool refs that fill an inline slot directly. Each check is part of the
-/// search, so it spends from the search budget, not the checks budget.
-fn appendDirectRefSuggestions(
-    allocator: std.mem.Allocator,
-    site: SuggestionSite,
-    session: *session_mod.SearchSession,
-    expected: InlineExpectedRef,
-    items: *std.ArrayListUnmanaged(SourceSuggestion),
-    max_results: usize,
-) !void {
-    const line = site.line;
-    const path = site.path;
-    const ref_index = try session.getRefIndex(site.theorem, site.counters);
-    const rule = &site.context.env.rules.items[expected.rule_id];
-    if (expected.child_index >= rule.hyps.len) return;
-    var lookup = try ref_index.lookupTemplate(
-        site.theorem,
-        rule.hyps[expected.child_index],
-        rule.args,
-        expected.bindings,
-        site.counters,
-    );
-    defer lookup.deinit();
-    for (lookup.indices) |pool_index| {
-        if (items.items.len >= max_results) return;
-        if (site.budgets.searchBudget()) |budget| budget.spendCandidate() catch return;
-        const ref = ref_index.entries[pool_index].ref orelse continue;
-        const application = try applicationWithReplacedRef(
-            allocator,
-            line.application,
-            path,
-            ref,
-        );
-        if (!try validateReplacementApplication(
-            site.compiler,
-            site.context,
-            application,
-            line,
-            site.line_goal,
-            site.theorem,
-            site.theorem_vars,
-        )) continue;
-        const replacement = try renderRefString(allocator, ref);
-        errdefer allocator.free(replacement);
-        const title = try std.fmt.allocPrint(
-            allocator,
-            "Replace exact? with {s}",
-            .{replacement},
-        );
-        errdefer allocator.free(title);
-        try items.append(allocator, .{
-            .title = title,
-            .replacement = replacement,
-            .replace_span = (applicationAtPath(line.application, path) orelse
-                line.application).span,
-        });
-    }
-}
-
-fn appendInlineExactApplications(
-    allocator: std.mem.Allocator,
-    site: SuggestionSite,
-    applications: []const RuleApplication,
-    items: *std.ArrayListUnmanaged(SourceSuggestion),
-    max_results: usize,
-) !void {
-    const line = site.line;
-    const path = site.path;
-    for (applications) |found_app| {
-        if (items.items.len >= max_results) return;
-        if (!try site.validates(allocator, found_app)) continue;
-        const app = try withNeededBindings(allocator, site, found_app);
-        const replacement = try renderInlineApplication(allocator, app);
-        if (offers(items.items, replacement)) {
-            allocator.free(replacement);
-            continue;
-        }
-        errdefer allocator.free(replacement);
-        const title = try std.fmt.allocPrint(
-            allocator,
-            "Replace exact? with {s}",
-            .{replacement},
-        );
-        errdefer allocator.free(title);
-        try items.append(allocator, .{
-            .title = title,
-            .replacement = replacement,
-            .replace_span = (applicationAtPath(line.application, path) orelse
-                line.application).span,
-        });
-    }
-}
-
-/// Run bounded recursive generation for a concrete inline `auto?` slot goal and
-/// splice each resulting proof tree into the slot, keeping only those whose
-/// reconstructed whole line still validates. Mirrors `generatedSuggestions`
-/// (top-level) and `appendInlineExactApplications` (inline one step): the
-/// generated proof is a single nested `RuleApplication`, so it drops into the
-/// slot the same way a proof of one step does. Deduplicates against `items` by replacement
-/// text and respects `max_results`.
-fn appendInlineGeneratedApplications(
-    allocator: std.mem.Allocator,
-    site: SuggestionSite,
-    session: *session_mod.SearchSession,
-    expected: InlineExpectedRef,
-    options: CoreCall,
-    items: *std.ArrayListUnmanaged(SourceSuggestion),
-    max_results: usize,
-) !void {
-    const line = site.line;
-    const path = site.path;
-    // Only concrete slot goals reach here (the caller gates on
-    // `!expected.has_placeholder`); `generateTopLevel` accepts `.concrete` goals
-    // exactly as it does for a top-level line.
-    var generated = try entry.generateTopLevel(
-        site.compiler,
-        session,
-        Goal{ .concrete = expected.query },
-        site.theorem,
-        site.theorem_vars,
-        options.generate,
-        site.budgets.searchBudget(),
-    );
-    defer generated.deinit();
-
-    for (generated.applications) |generated_app| {
-        if (items.items.len >= max_results) return;
-        if (!try site.validates(allocator, generated_app)) continue;
-        const app = try withNeededBindings(allocator, site, generated_app);
-        const replacement = try renderInlineApplication(allocator, app);
-        if (offers(items.items, replacement)) {
-            allocator.free(replacement);
-            continue;
-        }
-        errdefer allocator.free(replacement);
-        const title = try std.fmt.allocPrint(
-            allocator,
-            "Replace auto? with {s}",
-            .{replacement},
-        );
-        errdefer allocator.free(title);
-        try items.append(allocator, .{
-            .title = title,
-            .replacement = replacement,
-            .replace_span = (applicationAtPath(line.application, path) orelse
-                line.application).span,
-        });
-    }
-}
-
-/// Whether `items` already offers `replacement`.
-fn offers(items: []const SourceSuggestion, replacement: []const u8) bool {
-    for (items) |item| {
-        if (std.mem.eql(u8, item.replacement, replacement)) return true;
-    }
-    return false;
-}
-
-fn renderRefString(
-    allocator: std.mem.Allocator,
-    ref: Ref,
-) ![]const u8 {
-    var buf = std.ArrayListUnmanaged(u8).empty;
-    errdefer buf.deinit(allocator);
-    try renderRef(allocator, &buf, ref);
-    return try buf.toOwnedSlice(allocator);
-}
-
-fn validateReplacementApplication(
-    compiler: *CompilerContext,
-    context: *const Context,
-    application: RuleApplication,
-    line: ProofScript.ProofLine,
-    line_goal: Goal,
-    theorem: *const TheoremContext,
-    theorem_vars: *const NameExprMap,
-) !bool {
-    // The probe's theorem is a COW clone based directly on the caller's
-    // `theorem`, which outlives it.
-    var attempt = candidate_mod.probe(
-        compiler,
-        context,
-        application,
-        line_goal,
-        theorem,
-        theorem_vars,
-        .{
-            .line_label = line.label,
-            .assertion_span = line.assertion.span,
-            .diagnostic_span = line.span,
-        },
-    ) catch |err| switch (err) {
-        error.OutOfMemory => return err,
-        else => return false,
-    };
-    defer attempt.deinit();
-    CheckedIr.validateLinesCached(
-        &attempt.theorem,
-        attempt.checked_lines,
-    ) catch {
-        return false;
-    };
-    return true;
-}
-
-/// The work budgets of one search call, each of `GenerateOptions.global_budget`
-/// (none when that is null). `search` bounds the search: the search core,
-/// generation, and the pool refs tried in an inline slot. `checks` bounds the
-/// checks of the results it found (`SuggestionSite.validates`: the line with
-/// a result in place, and trimming its bindings), so a search that spent its
-/// whole budget still has its results checked. Each is charged only for its
-/// own work, and the one charged is installed as `compiler.work_budget`.
-const CallBudgets = struct {
-    compiler: *CompilerContext,
-    search: ?types.GlobalBudget,
-    checks: ?types.GlobalBudget,
+    budget: ?types.GlobalBudget,
 
     /// In place: `compiler.work_budget` points into `self`.
-    fn init(self: *CallBudgets, compiler: *CompilerContext, limit: ?u64) void {
+    fn init(self: *SearchBudget, compiler: *CompilerContext, limit: ?u64) void {
         self.* = .{
             .compiler = compiler,
-            .search = if (limit) |l| types.GlobalBudget.init(l) else null,
-            .checks = if (limit) |l| types.GlobalBudget.initPaused(l) else null,
+            .budget = if (limit) |l| types.GlobalBudget.init(l) else null,
         };
-        if (self.search) |*search| compiler.work_budget = search.workBudget();
+        if (self.budget) |*budget| compiler.work_budget = budget.workBudget();
     }
 
-    fn searchBudget(self: *CallBudgets) ?*types.GlobalBudget {
-        return if (self.search) |*search| search else null;
+    fn deinit(self: *SearchBudget) void {
+        self.compiler.work_budget = null;
     }
 
-    fn searchExhausted(self: *const CallBudgets) bool {
-        return if (self.search) |search| search.exhausted else false;
+    fn get(self: *SearchBudget) ?*types.GlobalBudget {
+        return if (self.budget) |*budget| budget else null;
     }
 
-    pub fn checksExhausted(self: *const CallBudgets) bool {
-        return if (self.checks) |checks| checks.exhausted else false;
-    }
-
-    /// Charge the work until `endChecks` to the checks budget.
-    fn beginChecks(self: *CallBudgets) void {
-        const search = &(self.search orelse return);
-        const checks = &self.checks.?;
-        search.pause();
-        checks.unpause();
-        self.compiler.work_budget = checks.workBudget();
-    }
-
-    fn endChecks(self: *CallBudgets) void {
-        const search = &(self.search orelse return);
-        const checks = &self.checks.?;
-        checks.pause();
-        search.unpause();
-        self.compiler.work_budget = search.workBudget();
+    fn exhausted(self: *const SearchBudget) bool {
+        return if (self.budget) |budget| budget.exhausted else false;
     }
 };
-
-/// Where a suggestion lands: the proof line holding the search placeholder,
-/// and the path to the placeholder inside it (empty for a whole line).
-pub const SuggestionSite = struct {
-    compiler: *CompilerContext,
-    context: *const Context,
-    budgets: *CallBudgets,
-    line: ProofScript.ProofLine,
-    line_goal: Goal,
-    path: []const usize,
-    theorem: *const TheoremContext,
-    theorem_vars: *const NameExprMap,
-    /// Receives the time spent trimming bindings (`trim_ns`) and the
-    /// suggestions left untrimmed (`untrimmed`).
-    counters: ?*types.SearchCounters,
-
-    /// Whether the line checks with `app` in the placeholder's place, within
-    /// the checks budget.
-    pub fn validates(
-        self: SuggestionSite,
-        allocator: std.mem.Allocator,
-        app: RuleApplication,
-    ) !bool {
-        self.budgets.beginChecks();
-        defer self.budgets.endChecks();
-        const line_app = if (self.path.len == 0)
-            app
-        else
-            try applicationWithReplacedRef(
-                allocator,
-                self.line.application,
-                self.path,
-                .{ .application = app },
-            );
-        return validateReplacementApplication(
-            self.compiler,
-            self.context,
-            line_app,
-            self.line,
-            self.line_goal,
-            self.theorem,
-            self.theorem_vars,
-        );
-    }
-
-    /// Check the line with the `drop`ped `bindings` of `app` withheld
-    /// behind a `BindingOracle`, and keep (clear in `drop`) those the
-    /// checker takes from it, setting `coarse` for those it took
-    /// over-approximately. A failed check that forced a binding reruns with
-    /// it supplied. Null when the check fails; otherwise whether it took
-    /// any. A check that takes none has checked exactly the suggestion
-    /// `drop` leaves.
-    pub fn neededBindings(
-        self: SuggestionSite,
-        allocator: std.mem.Allocator,
-        app: RuleApplication,
-        bindings: []const *const ProofScript.ArgBinding,
-        drop: []bool,
-        coarse: []bool,
-    ) !?bool {
-        var oracle = BindingOracle{ .allocator = allocator };
-        defer oracle.deinit();
-        var next: usize = 0;
-        const withheld = try withBindingsDroppedFrom(allocator, app, drop, &next, &oracle);
-        const saved = self.compiler.binding_oracle;
-        self.compiler.binding_oracle = &oracle;
-        defer self.compiler.binding_oracle = saved;
-        while (true) {
-            const forced = oracle.forced.count();
-            if (try self.validates(allocator, withheld)) break;
-            // Each rerun forces at least one more binding, so this ends.
-            if (oracle.forced.count() == forced) return null;
-            oracle.used.clearRetainingCapacity();
-        }
-        var took = false;
-        for (bindings, drop, coarse) |binding, *slot, *spare| {
-            if (!slot.* or !oracle.used.contains(binding)) continue;
-            slot.* = false;
-            spare.* = oracle.forced.contains(binding);
-            took = true;
-        }
-        return took;
-    }
-
-    /// Drop each `coarse` binding `drop` keeps whose line still checks
-    /// without it.
-    pub fn dropCoarse(
-        self: SuggestionSite,
-        allocator: std.mem.Allocator,
-        app: RuleApplication,
-        drop: []bool,
-        coarse: []const bool,
-    ) !void {
-        for (coarse, drop) |spare, *slot| {
-            if (!spare or slot.*) continue;
-            slot.* = true;
-            const trial = try withBindingsDropped(allocator, app, drop);
-            if (!try self.validates(allocator, trial)) slot.* = false;
-        }
-    }
-};
-
-fn applicationWithReplacedRef(
-    allocator: std.mem.Allocator,
-    application: RuleApplication,
-    path: []const usize,
-    replacement: Ref,
-) !RuleApplication {
-    if (path.len == 0) return error.EmptyReplacementPath;
-    if (path[0] >= application.refs.len) return error.BadReplacementPath;
-    var copy = application;
-    const refs = try allocator.dupe(Ref, application.refs);
-    copy.refs = refs;
-    if (path.len == 1) {
-        refs[path[0]] = replacement;
-        return copy;
-    }
-    const child = switch (refs[path[0]]) {
-        .application => |app| app,
-        .hyp, .line => return error.BadReplacementPath,
-    };
-    refs[path[0]] = .{ .application = try applicationWithReplacedRef(
-        allocator,
-        child,
-        path[1..],
-        replacement,
-    ) };
-    return copy;
-}
-
-fn deinitSourceSuggestionItems(
-    allocator: std.mem.Allocator,
-    items: []SourceSuggestion,
-) void {
-    for (items) |item| {
-        allocator.free(item.title);
-        allocator.free(item.replacement);
-    }
-}
 
 /// Deep-copy `src` (built on the per-call work allocator) onto `allocator`, the
 /// caller's allocator, so the result survives the work allocator's release. Only the
@@ -1352,76 +845,4 @@ pub fn copyOutSuggestions(
         .target_kind = src.target_kind,
         .cost = src.cost,
     };
-}
-
-fn renderApplication(
-    allocator: std.mem.Allocator,
-    rule_name: []const u8,
-    arg_bindings: []const ProofScript.ArgBinding,
-    refs: []const ProofScript.Ref,
-) anyerror![]const u8 {
-    var buf = std.ArrayListUnmanaged(u8).empty;
-    errdefer buf.deinit(allocator);
-    try buf.appendSlice(allocator, rule_name);
-    if (arg_bindings.len != 0) {
-        try buf.appendSlice(allocator, " (");
-        for (arg_bindings, 0..) |binding, idx| {
-            if (idx != 0) try buf.appendSlice(allocator, ", ");
-            try buf.print(
-                allocator,
-                "{s} := $ {s} $",
-                .{ binding.name, binding.formula.text },
-            );
-        }
-        try buf.append(allocator, ')');
-    }
-    if (refs.len != 0) {
-        try buf.appendSlice(allocator, " [");
-        for (refs, 0..) |ref, idx| {
-            if (idx != 0) try buf.appendSlice(allocator, ", ");
-            try renderRef(allocator, &buf, ref);
-        }
-        try buf.append(allocator, ']');
-    }
-    return try buf.toOwnedSlice(allocator);
-}
-
-/// An application rendered to stand in a ref list (see `renderRef`).
-fn renderInlineApplication(
-    allocator: std.mem.Allocator,
-    app: RuleApplication,
-) ![]const u8 {
-    var buf = std.ArrayListUnmanaged(u8).empty;
-    errdefer buf.deinit(allocator);
-    try renderRef(allocator, &buf, .{ .application = app });
-    return try buf.toOwnedSlice(allocator);
-}
-
-fn renderRef(
-    allocator: std.mem.Allocator,
-    buf: *std.ArrayListUnmanaged(u8),
-    ref: ProofScript.Ref,
-) anyerror!void {
-    switch (ref) {
-        .hyp => |hyp| if (hyp.name) |name|
-            try buf.print(allocator, "#{s}", .{name})
-        else
-            try buf.print(allocator, "#{}", .{hyp.index}),
-        .line => |line| try buf.appendSlice(allocator, line.label),
-        .application => |app| {
-            const rendered = try renderApplication(
-                allocator,
-                app.rule_name,
-                app.arg_bindings,
-                app.refs,
-            );
-            defer allocator.free(rendered);
-            try buf.appendSlice(allocator, rendered);
-            // An inline 0-ref application must keep explicit `[]`, otherwise a
-            // bare rule name re-parses as a line-label ref (`unknown proof line
-            // label`). Top-level applications don't need this (a bare rule name
-            // after `by` is an application there).
-            if (app.refs.len == 0) try buf.appendSlice(allocator, " []");
-        },
-    }
 }

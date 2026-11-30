@@ -6,7 +6,7 @@
 //! `docs/design_notes/conversion_egraph.md`.
 //!
 //! Everything here is per-search-call and allocated on the caller's work
-//! arena; nothing outlives the call except the copied-out replacement text.
+//! arena; nothing outlives the call.
 
 const std = @import("std");
 const egraph = @import("./egraph.zig");
@@ -17,7 +17,7 @@ const expr_mod = @import("../../expr.zig");
 const ExprId = expr_mod.ExprId;
 const VarId = expr_mod.VarId;
 const TheoremContext = expr_mod.TheoremContext;
-const ViewTrace = @import("../../view_trace.zig");
+const tactic = @import("./tactic.zig");
 const TemplateExpr = @import("../../rules.zig").TemplateExpr;
 const GlobalEnv = @import("../../env.zig").GlobalEnv;
 const ArgInfo = @import("../../parse_recovery.zig").ArgInfo;
@@ -112,9 +112,9 @@ pub const BlockedCongrNames = struct {
 };
 
 pub const Result = struct {
-    /// Full replacement text for the placeholder line's span (the emitted
-    /// chain lines plus the transported goal line), or null on a miss.
-    replacement: ?[]const u8 = null,
+    /// The proof found (the chain's lines, and the transport or closing
+    /// step that proves the goal line from them), or null on a miss.
+    fragment: ?tactic.Fragment = null,
     /// The cited reference's source text (`#N` or a line label) on success.
     via: ?[]const u8 = null,
     /// Name of a head term with no `@congr` rule that blocked lowering a
@@ -164,9 +164,7 @@ pub fn run(
     work: std.mem.Allocator,
     context: *const Context,
     theorem: *TheoremContext,
-    theorem_vars: *const NameExprMap,
     goal: ExprId,
-    proof_src: []const u8,
     block_lines: []const ProofScript.ProofLine,
     target_line: ProofScript.ProofLine,
     opts: Options,
@@ -475,15 +473,7 @@ pub fn run(
         .pool = pool,
         .ac_certs = &ac_certs,
         .goal_expr = goal,
-        .names = try ViewTrace.DiagNames.build(
-            work,
-            theorem,
-            context.parser,
-            theorem_vars,
-        ),
-        .proof_src = proof_src,
         .target_line = target_line,
-        .indent = proof_src[target_line.span.start..target_line.label_span.start],
     };
 
     // Saturate one iteration at a time and stop as soon as the goal shares
@@ -602,8 +592,8 @@ pub fn run(
                 } },
                 steps,
             );
-            if (lowered.best) |replacement| {
-                result.replacement = replacement;
+            if (lowered.best) |fragment| {
+                result.fragment = fragment;
                 result.via = try lowering.renderRefText(work, entry.ref);
                 return result;
             }
@@ -638,8 +628,8 @@ pub fn run(
                         .{ .equation = sides },
                         steps,
                     );
-                    if (lowered.best) |replacement| {
-                        result.replacement = replacement;
+                    if (lowered.best) |fragment| {
+                        result.fragment = fragment;
                         return result;
                     }
                     result.convertible_unlowered = true;
@@ -696,7 +686,7 @@ const LowerJob = union(enum) {
 const DualLowering = struct {
     /// The shorter of the two orientations' emissions; null when neither
     /// lowered.
-    best: ?[]const u8 = null,
+    best: ?tactic.Fragment = null,
     /// Set when either orientation aborted on an emission cap rather than a
     /// structural gap — the driver reports the two differently.
     any_cap: bool = false,

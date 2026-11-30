@@ -11,6 +11,7 @@ const ProofScript = @import("../../../proof_script.zig");
 const RuleApplication = ProofScript.RuleApplication;
 const text_util = @import("../../../text_util.zig");
 const SourceSuggestion = types.SourceSuggestion;
+const ParamValue = @import("../tactic.zig").ParamValue;
 const source_mod = @import("../source.zig");
 const copyOutSuggestions = source_mod.copyOutSuggestions;
 
@@ -425,17 +426,17 @@ fn writeRetryAdvice(
 }
 
 /// The code action for a retry: the placeholder with its parameter list
-/// rewritten to carry the raised limits. Bindings and every parameter the
-/// retry does not set are kept verbatim. Requesting code actions again on
-/// the edited placeholder runs the larger search.
+/// rewritten to carry the raised values of `retry`. Bindings and every
+/// parameter the retry does not set are kept verbatim. Requesting code
+/// actions again on the edited placeholder runs the larger search.
 pub fn retrySuggestion(
     allocator: std.mem.Allocator,
     proof_src: []const u8,
     application: RuleApplication,
-    retry: miss.Retry,
+    retry: []const ParamValue,
 ) !SourceSuggestion {
     return .{
-        .title = try std.fmt.allocPrint(allocator, "Retry with {f}", .{retry}),
+        .title = try text_util.allocRender(allocator, writeRetryTitle, .{retry}),
         .replacement = try text_util.allocRender(
             allocator,
             writeRetryReplacement,
@@ -449,21 +450,37 @@ pub fn retrySuggestion(
     };
 }
 
+fn writeRetryTitle(w: *std.Io.Writer, retry: []const ParamValue) std.Io.Writer.Error!void {
+    try w.writeAll("Retry with ");
+    try writeParams(w, retry);
+}
+
+/// `retry` as `name: value` pairs joined by ", ".
+fn writeParams(w: *std.Io.Writer, retry: []const ParamValue) std.Io.Writer.Error!void {
+    for (retry, 0..) |param, idx| {
+        if (idx != 0) try w.writeAll(", ");
+        try w.print("{s}: {d}", .{ param.name, param.value });
+    }
+}
+
 /// The placeholder with its parameter list rewritten: bindings, then the
 /// parameters `retry` leaves alone, then the ones it raises.
 fn writeRetryReplacement(
     w: *std.Io.Writer,
     proof_src: []const u8,
     application: RuleApplication,
-    retry: miss.Retry,
+    retry: []const ParamValue,
 ) std.Io.Writer.Error!void {
     try w.print("{s} (", .{application.rule_name});
     for (application.arg_bindings) |binding| {
         try w.print("{s}, ", .{proof_src[binding.span.start..binding.span.end]});
     }
-    for (application.search_params) |param| {
-        if (retry.sets(param.name)) continue;
+    kept: for (application.search_params) |param| {
+        for (retry) |raised| {
+            if (std.mem.eql(u8, raised.name, param.name)) continue :kept;
+        }
         try w.print("{s}, ", .{proof_src[param.span.start..param.span.end]});
     }
-    try w.print("{f})", .{retry});
+    try writeParams(w, retry);
+    try w.writeByte(')');
 }

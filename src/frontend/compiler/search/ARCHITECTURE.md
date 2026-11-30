@@ -35,6 +35,18 @@ calls the tactic's `run`. A host passes its registry in
 The completion list, the placeholder notices and parameter validation read
 the same registry.
 
+A tactic writes no proof text. It returns an `Outcome`: the proofs it
+found as `Fragment`s (new lines, each a label, a term and a rule
+application, and the application or cited fact that replaces the marker),
+how the search ended should none be offered, and the parameters a retry
+would raise. `source/land.zig:land` turns fragments into edits, the first
+that check, up to the host's limit. It steps a fragment's new lines through
+the checker's own walk of the block (`Check.LineWalk.step`, taken back by
+`rewind`), checks the marker's line with the fragment in the marker's
+place, trims the bindings (below) and renders the text. Nothing a tactic
+returns is offered unchecked. A tactic picks the labels of its new lines
+(`ProofScript.FreshLabels`); bindings on a new line are not trimmed.
+
 A provider also registers the annotation directives that feed its tactics
 (`tactic.Directive`): `@auto` for the search provider (`auto_rules.zig`),
 `@conversion` and `@compute` for the conversion provider
@@ -108,11 +120,11 @@ oracle checks again with the kept bindings stated, keeping whatever more it
 takes. Forcing and the widest retry over-approximate, so each binding they
 supplied is then dropped if the line still checks without it (one check
 each; the other paths cost none). Should an oracle check fail, the
-suggestion is offered untrimmed and counted in `SearchCounters.untrimmed`;
+suggestion is offered untrimmed and counted in `Cost.untrimmed`;
 the bench, and search tests that go through `tests/helpers.zig`, fail on
 any, so every corpus line must trim.
 Trimming costs checker runs per surfaced suggestion only, never search ticks
-(`SearchCounters.trim_ns` times it, and the bench's `-v` rows print it as
+(`Cost.trim_ns` times it, and the bench's `-v` rows print it as
 `trim=`), and cannot change what is found.
 
 **Holey goals (type inference).** A line whose assertion has proof holes
@@ -216,10 +228,10 @@ each `spendCandidate` (the core's close-out probe, each rule probe, each
 pool ref tried in an inline slot); exhaustion unwinds as
 `error.SearchBudgetExhausted`. The one sub-candidate poll is the inference
 solver's (`expr.zig` `WorkBudget`). `exact?` and the rule probe stop there
-with what they have found. `source.zig` `CallBudgets` holds the call's budget and
-a second of the same size for checking and trimming the results found, each
-charged only for its own work (`GlobalBudget.pause`), so a search that spent
-its budget still has its results checked.
+with what they have found. The budget is the search's alone
+(`source.zig` `SearchBudget`). Checking and trimming the fragments found
+draws on a second budget, the host's `work_budget` (`source/land.zig`), so
+a search that spent its own still has its results checked.
 
 The default is set by latency, not by the corpus's most expensive proof: a
 few proofs cost more and need a raised `budget:`, which the miss report
@@ -554,7 +566,8 @@ Notes:
 | `shape.zig` / `clipper.zig` | shape extraction + discrimination index |
 | `ref_index.zig` / `refs.zig` / `rule_index.zig` | candidate/ref indexing |
 | `fixture.zig` | theorem-prefix preparation and test setup (walks the `.mm0` through `pipeline/common.zig`'s shared statement helpers, recovering from broken earlier declarations like the analysis) |
-| `source.zig` | `suggestionsAtSourceOffset` (LSP entry; reports a `SearchStatus` outcome): runs the search for one placeholder and renders its suggestions; `CallBudgets` |
+| `source.zig` | `suggestionsAtSourceOffset` (LSP entry; reports a `SearchStatus` outcome): builds the `Site`, runs the marker's tactic and lands its fragments; the `exact?`/`auto?`/`conversion?` run functions |
+| `source/land.zig` | `land`: check a tactic's fragments, trim them and build the edits |
 | `source/placeholders.zig` | `searchPlaceholders` (placeholder enumeration for the LSP status diagnostics and the search CLI) + the placeholder at a source offset |
 | `source/inline_target.zig` | the expected goal of a placeholder nested inside an application |
 | `source/trim.zig` | `trimBindings`: keep only the bindings the checker cannot infer |

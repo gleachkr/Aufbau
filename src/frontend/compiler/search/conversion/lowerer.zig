@@ -1,6 +1,6 @@
 //! Explanation lowering for conversion?: turns an egraph explanation chain
-//! into proof-script source text (split out of conversion.zig; the one
-//! construction site is conversion.zig's run()).
+//! into proof lines, as a `tactic.Fragment` (split out of conversion.zig;
+//! the one construction site is conversion.zig's run()).
 //!
 //! On theories with `@rewrite` rules the lowering emits BIG STEPS: a rule
 //! step whose result spawns a rewrite cascade (a beta step's substitution
@@ -13,10 +13,12 @@ const egraph = @import("../egraph.zig");
 const types = @import("../types.zig");
 const Refs = @import("../refs.zig");
 const ProofScript = @import("../../../proof_script.zig");
+const Ref = ProofScript.Ref;
+const tactic = @import("../tactic.zig");
+const Fragment = tactic.Fragment;
 const expr_mod = @import("../../../expr.zig");
 const ExprId = expr_mod.ExprId;
 const TheoremContext = expr_mod.TheoremContext;
-const ViewTrace = @import("../../../view_trace.zig");
 const rewrite_registry = @import("../../../rewrite_registry.zig");
 const ResolvedRelation = rewrite_registry.ResolvedRelation;
 const conversion_rules = @import("./rules.zig");
@@ -25,6 +27,7 @@ const ConversionRule = conversion_rules.ConversionRule;
 const TemplateExpr = @import("../../../rules.zig").TemplateExpr;
 const templateBinderMask = @import("../../../rules.zig").templateBinderMask;
 const Context = types.Context;
+const no_span: ProofScript.Span = .{ .start = 0, .end = 0 };
 
 const conversion = @import("../conversion.zig");
 const AcCert = conversion.AcCert;
@@ -54,9 +57,9 @@ pub fn renderRefText(
     };
 }
 
-/// Lowers one explanation into proof-script source text. Every emitted line
-/// asserts its full conclusion, so unification replay solves all rule
-/// binders — no explicit bindings are needed on any line.
+/// Lowers one explanation into proof lines. Every emitted line asserts its
+/// full conclusion, so unification replay solves all rule binders — no
+/// explicit bindings are needed on any line.
 /// A congruence step through `head` that its `@congr` rule `rule_id`
 /// cannot justify: the rule's regular binder `arg_idx` may not mention
 /// its bound binder `bound_idx` (rule binder indices), yet the step needs
@@ -78,10 +81,7 @@ pub const Lowerer = struct {
     /// The goal formula as written: the endpoint the chain must reach
     /// (the canonical comb rendering is aligned to it at the final seam).
     goal_expr: ExprId,
-    names: ViewTrace.DiagNames,
-    proof_src: []const u8,
     target_line: ProofScript.ProofLine,
-    indent: []const u8,
     /// Set by `seedLabels`.
     labels: ProofScript.FreshLabels = .{ .base = "" },
     /// Safety valve: re-treeing seams are O(members²) lines each, so a
@@ -107,8 +107,9 @@ pub const Lowerer = struct {
     norm_state: ?*NormState = null,
     /// Labels of already-emitted lines keyed by content (formula, rule,
     /// references); see `emitLine`.
-    line_memo: std.StringHashMapUnmanaged([]const u8) = .{},
-    out: std.ArrayListUnmanaged(u8) = .empty,
+    line_memo: std.StringHashMapUnmanaged(Ref) = .{},
+    /// The lines emitted so far, in order.
+    lines: std.ArrayListUnmanaged(tactic.NewLine) = .empty,
 
     const NormState = struct {
         /// Proof lines the normalizer emits as it reduces; discarded —
@@ -122,16 +123,6 @@ pub const Lowerer = struct {
         block_lines: []const ProofScript.ProofLine,
     ) !void {
         self.labels = try .init(self.work, self.target_line.label, block_lines);
-    }
-
-    fn ppExpr(self: *Lowerer, expr_id: ExprId) ![]const u8 {
-        return try ViewTrace.formatExprNamed(
-            self.work,
-            self.theorem,
-            self.context.env,
-            &self.names,
-            expr_id,
-        );
     }
 
     fn ruleName(self: *Lowerer, rule_id: u32) []const u8 {
@@ -266,48 +257,52 @@ pub const Lowerer = struct {
         }
     }
 
-    /// Emit `label: $ <formula> $ by <rule> [refs...]` and return the label.
-    /// A line identical to one already emitted (same formula, rule, and
-    /// references — chains repeat `refl` siblings and re-cite the same
-    /// rule instance at several positions) returns the earlier label
-    /// instead of re-emitting: a proof line is a fact any later line may
-    /// reference.
+    /// Emit the line `<formula> by <rule> [refs...]` under a fresh label
+    /// and return a reference to it. A line identical to one already
+    /// emitted (same formula, rule, and references — chains repeat `refl`
+    /// siblings and re-cite the same rule instance at several positions)
+    /// returns the earlier line instead of re-emitting: a proof line is a
+    /// fact any later line may reference.
     fn emitLine(
         self: *Lowerer,
         formula: ExprId,
         rule_id: u32,
-        ref_labels: []const []const u8,
-    ) !?[]const u8 {
+        refs: []const Ref,
+    ) !?Ref {
         var key = std.ArrayListUnmanaged(u8).empty;
         try key.print(self.work, "{d}:{d}", .{ formula, rule_id });
-        for (ref_labels) |ref_label| {
-            try key.print(self.work, ":{s}", .{ref_label});
+        for (refs) |ref| {
+            try key.print(self.work, ":{s}", .{try renderRefText(self.work, ref)});
         }
-        if (self.line_memo.get(key.items)) |label| return label;
+        if (self.line_memo.get(key.items)) |line| return line;
         self.lines_emitted += 1;
         if (self.lines_emitted > 4096) {
             self.cap_tripped = true;
             return null;
         }
-        const text = (try self.ppExpr(formula));
         const label = try self.labels.next(self.work);
-        try self.out.print(self.work, "{s}{s}: $ {s} $ by {s}", .{
-            self.indent,
-            label,
-            text,
-            self.ruleName(rule_id),
+        try self.lines.append(self.work, .{
+            .label = label,
+            .assertion = formula,
+            .by = try self.application(rule_id, refs),
         });
-        if (ref_labels.len != 0) {
-            try self.out.appendSlice(self.work, " [");
-            for (ref_labels, 0..) |ref_label, idx| {
-                if (idx != 0) try self.out.appendSlice(self.work, ", ");
-                try self.out.appendSlice(self.work, ref_label);
-            }
-            try self.out.appendSlice(self.work, "]");
-        }
-        try self.out.appendSlice(self.work, "\n");
-        try self.line_memo.put(self.work, key.items, label);
-        return label;
+        const line: Ref = .{ .line = .{ .label = label, .span = no_span } };
+        try self.line_memo.put(self.work, key.items, line);
+        return line;
+    }
+
+    /// `rule [refs...]`, with no binding.
+    fn application(
+        self: *Lowerer,
+        rule_id: u32,
+        refs: []const Ref,
+    ) !ProofScript.RuleApplication {
+        return .{
+            .rule_name = self.ruleName(rule_id),
+            .rule_span = no_span,
+            .refs = try self.work.dupe(Ref, refs),
+            .span = no_span,
+        };
     }
 
     /// Replace the redex at `position` in `term`, verifying it matches
@@ -353,13 +348,13 @@ pub const Lowerer = struct {
         full_before: *const egraph.Term,
         full_after: *const egraph.Term,
         lift_to: usize,
-    ) !?[]const u8 {
+    ) !?Ref {
         if (step.bag != null) {
             return try self.emitBagStep(step, full_before, full_after, lift_to);
         }
         const redex_relation = self.relationForTerm(step.before) orelse
             self.relationForTerm(step.after) orelse return null;
-        var label: []const u8 = undefined;
+        var label: Ref = undefined;
         switch (step.source) {
             // Redex-level rule instance: a fresh line, since the rule
             // proves any instance.
@@ -415,7 +410,7 @@ pub const Lowerer = struct {
             // traversed backwards); when the chain's canonical renderings
             // differ from the written sides (AC bags), align the seams.
             .pool_equation => |pool_idx| {
-                label = try renderRefText(self.work, self.pool[pool_idx].ref);
+                label = self.pool[pool_idx].ref;
                 const written = Refs.sourceRefExpr(
                     self.context,
                     self.theorem,
@@ -528,9 +523,9 @@ pub const Lowerer = struct {
     fn emitPremises(
         self: *Lowerer,
         step: egraph.Step,
-    ) EmitError!?[]const []const u8 {
+    ) EmitError!?[]const Ref {
         if (step.premises.len == 0) return &.{};
-        const labels = try self.work.alloc([]const u8, step.premises.len);
+        const labels = try self.work.alloc(Ref, step.premises.len);
         for (step.premises, 0..) |premise, idx| {
             const to_expr = (try self.termToExpr(premise.to)) orelse {
                 return null;
@@ -538,7 +533,7 @@ pub const Lowerer = struct {
             switch (premise.kind) {
                 .fact => {
                     const ref = self.pool[premise.pool_index].ref;
-                    const ref_label = try renderRefText(self.work, ref);
+                    const ref_label = ref;
                     const written = Refs.sourceRefExpr(
                         self.context,
                         self.theorem,
@@ -605,8 +600,8 @@ pub const Lowerer = struct {
         before_parent: *const egraph.Term,
         after_parent: *const egraph.Term,
         changed_idx: u32,
-        child_label: []const u8,
-    ) !?[]const u8 {
+        child_label: Ref,
+    ) !?Ref {
         const app = switch (self.eg.nodes.items[before_parent.node].node) {
             .app => |app| app,
             .leaf => return null,
@@ -615,7 +610,7 @@ pub const Lowerer = struct {
         const congr_rule = self.congrRule(app.term_id) orelse return null;
         const decl = &self.context.env.terms.items[app.term_id];
 
-        var ref_labels: std.ArrayListUnmanaged([]const u8) = .empty;
+        var ref_labels: std.ArrayListUnmanaged(Ref) = .empty;
         for (decl.args, 0..) |arg_info, idx| {
             if (arg_info.bound) continue;
             if (idx == changed_idx) {
@@ -662,8 +657,8 @@ pub const Lowerer = struct {
         congr_rule: u32,
         from: ExprId,
         to: ExprId,
-        ref_labels: []const []const u8,
-    ) AlignErr!?[]const u8 {
+        ref_labels: []const Ref,
+    ) AlignErr!?Ref {
         const decl = &self.context.env.terms.items[head];
         const from_args = (self.exprApp(from) orelse return null).args;
         const to_args = (self.exprApp(to) orelse return null).args;
@@ -741,7 +736,7 @@ pub const Lowerer = struct {
     const Prim = enum { comm, assoc_ltr, assoc_rtl };
 
     /// A lifted child rewrite: the proving label and the rebuilt root.
-    const Rewritten = struct { label: []const u8, root: ExprId };
+    const Rewritten = struct { label: Ref, root: ExprId };
 
     /// Error set for the mutually recursive alignment family (emitLine's
     /// inferred set plus the interner's).
@@ -849,7 +844,7 @@ pub const Lowerer = struct {
         root: ExprId,
         path: []const u32,
         replacement: ExprId,
-        child_label: []const u8,
+        child_label: Ref,
     ) AlignErr!?Rewritten {
         if (path.len == 0) {
             return .{ .label = child_label, .root = replacement };
@@ -871,7 +866,7 @@ pub const Lowerer = struct {
         );
         const congr_rule = self.congrRule(app.term_id) orelse return null;
         const decl = &self.context.env.terms.items[app.term_id];
-        var ref_labels: std.ArrayListUnmanaged([]const u8) = .empty;
+        var ref_labels: std.ArrayListUnmanaged(Ref) = .empty;
         for (decl.args, app.args, 0..) |arg_info, old_arg, i| {
             if (arg_info.bound) continue;
             if (i == idx) {
@@ -955,7 +950,7 @@ pub const Lowerer = struct {
         const relation = self.relationForSort(
             self.sortOfExpr(redex) orelse return null,
         ) orelse return null;
-        var label: []const u8 = undefined;
+        var label: Ref = undefined;
         if (needs_symm) {
             label = (try self.emitLine(
                 try self.relIds(relation, redex_after, redex),
@@ -981,10 +976,10 @@ pub const Lowerer = struct {
         self: *Lowerer,
         relation: ResolvedRelation,
         base_from: ExprId,
-        chain: ?[]const u8,
-        step_label: []const u8,
+        chain: ?Ref,
+        step_label: Ref,
         current: ExprId,
-    ) !?[]const u8 {
+    ) !?Ref {
         const prev = chain orelse return step_label;
         return try self.emitLine(
             try self.relIds(relation, base_from, current),
@@ -1070,7 +1065,7 @@ pub const Lowerer = struct {
         cert: AcCert,
         relation: ResolvedRelation,
         base_from: ExprId,
-        chain: *?[]const u8,
+        chain: *?Ref,
         current_in: ExprId,
         s: usize,
         count: usize,
@@ -1157,7 +1152,7 @@ pub const Lowerer = struct {
         from: ExprId,
         to: ExprId,
         sort_hint: ?[]const u8,
-    ) AlignErr!?[]const u8 {
+    ) AlignErr!?Ref {
         if (self.align_depth >= 64) {
             self.cap_tripped = true;
             return null;
@@ -1187,7 +1182,7 @@ pub const Lowerer = struct {
         if (decl.args.len != fa.args.len or fa.args.len != ta.args.len) {
             return null;
         }
-        var ref_labels: std.ArrayListUnmanaged([]const u8) = .empty;
+        var ref_labels: std.ArrayListUnmanaged(Ref) = .empty;
         for (decl.args, fa.args, ta.args) |arg_info, fc, tc| {
             if (arg_info.bound) {
                 if (fc != tc) return null;
@@ -1220,7 +1215,7 @@ pub const Lowerer = struct {
         relation: ResolvedRelation,
         from: ExprId,
         to: ExprId,
-    ) AlignErr!?[]const u8 {
+    ) AlignErr!?Ref {
         var from_members: std.ArrayListUnmanaged(ExprId) = .empty;
         var from_paths: std.ArrayListUnmanaged([]const u32) = .empty;
         try self.collectAcLeaves(head, from, &.{}, &from_members, &from_paths);
@@ -1259,7 +1254,7 @@ pub const Lowerer = struct {
             if (pair[i] == null) return null;
         }
 
-        var chain: ?[]const u8 = null;
+        var chain: ?Ref = null;
         var current = from;
         // Phase 1: align member expressions at their original positions
         // (tree shape is preserved, so the recorded paths stay valid).
@@ -1424,7 +1419,7 @@ pub const Lowerer = struct {
         full_before: *const egraph.Term,
         full_after: *const egraph.Term,
         lift_to: usize,
-    ) !?[]const u8 {
+    ) !?Ref {
         const info = step.bag.?;
         const rule_id = step.source.rule;
         const sides: struct { lhs: TemplateExpr, rhs: TemplateExpr } =
@@ -1456,7 +1451,7 @@ pub const Lowerer = struct {
             inst_before = rhs_inst;
             inst_after = lhs_inst;
         }
-        var label: []const u8 = undefined;
+        var label: Ref = undefined;
         if (conversion.defRuleTermId(rule_id) != null) {
             // A def step lowers as one orientation-free `refl` line (see
             // emitStep); the swap above already put the instances in
@@ -1634,8 +1629,8 @@ pub const Lowerer = struct {
         before_parent: *const egraph.Term,
         after_parent: *const egraph.Term,
         changed_idx: u32,
-        child_label: []const u8,
-    ) !?[]const u8 {
+        child_label: Ref,
+    ) !?Ref {
         return switch (self.eg.nodes.items[before_parent.node].node) {
             .bag => try self.emitBagCongruence(
                 before_parent,
@@ -1659,8 +1654,8 @@ pub const Lowerer = struct {
         before_parent: *const egraph.Term,
         after_parent: *const egraph.Term,
         changed_idx: u32,
-        child_label: []const u8,
-    ) !?[]const u8 {
+        child_label: Ref,
+    ) !?Ref {
         const bag = switch (self.eg.nodes.items[before_parent.node].node) {
             .bag => |bag| bag,
             else => return null,
@@ -2077,7 +2072,7 @@ pub const Lowerer = struct {
         ref_term: *const egraph.Term,
         ref_expr: ExprId,
         steps: []const egraph.Step,
-    ) !?[]const u8 {
+    ) !?Fragment {
         return try self.lowerOriented(
             ref,
             ref_term,
@@ -2103,7 +2098,7 @@ pub const Lowerer = struct {
         goal_term: *const egraph.Term,
         ref_expr: ExprId,
         reversed_steps: []const egraph.Step,
-    ) !?[]const u8 {
+    ) !?Fragment {
         return try self.lowerOriented(
             ref,
             goal_term,
@@ -2127,11 +2122,11 @@ pub const Lowerer = struct {
         end_expr: ExprId,
         steps: []const egraph.Step,
         reversed: bool,
-    ) !?[]const u8 {
+    ) !?Fragment {
         const root_relation = self.relationForTerm(start_term) orelse {
             return null;
         };
-        const chain: ?[]const u8 = switch (try self.emitChain(
+        const chain: ?Ref = switch (try self.emitChain(
             root_relation,
             start_term,
             start_expr,
@@ -2144,22 +2139,21 @@ pub const Lowerer = struct {
         };
         if (chain) |label| {
             if (reversed) {
-                try self.printTargetLine(root_relation.symm_id, &.{label});
+                return try self.finish(root_relation.symm_id, &.{label});
             } else {
                 const refl_label = (try self.emitLine(
                     try self.relIds(root_relation, start_expr, start_expr),
                     root_relation.refl_id,
                     &.{},
                 )) orelse return null;
-                try self.printTargetLine(
+                return try self.finish(
                     root_relation.trans_id,
                     &.{ refl_label, label },
                 );
             }
         } else {
-            try self.printTargetLine(root_relation.refl_id, &.{});
+            return try self.finish(root_relation.refl_id, &.{});
         }
-        return try self.out.toOwnedSlice(self.work);
     }
 
     fn lowerOriented(
@@ -2170,14 +2164,14 @@ pub const Lowerer = struct {
         end_expr: ExprId,
         steps: []const egraph.Step,
         reversed: bool,
-    ) !?[]const u8 {
+    ) !?Fragment {
         const root_relation = self.relationForTerm(start_term) orelse {
             return null;
         };
         const transport_id = root_relation.transport_id orelse return null;
         const ref_expr = if (reversed) end_expr else start_expr;
 
-        var chain_label: ?[]const u8 = switch (try self.emitChain(
+        var chain_label: ?Ref = switch (try self.emitChain(
             root_relation,
             start_term,
             start_expr,
@@ -2210,16 +2204,15 @@ pub const Lowerer = struct {
         }
 
         // The original line, verbatim label and assertion, transported.
-        try self.printTargetLine(
+        return try self.finish(
             transport_id,
-            &.{ chain_label.?, try renderRefText(self.work, ref) },
+            &.{ chain_label.?, ref },
         );
-        return try self.out.toOwnedSlice(self.work);
     }
 
     const Chain = union(enum) {
         /// Label of the emitted line proving rel(start_expr, end_expr).
-        label: []const u8,
+        label: Ref,
         /// No steps and no seams: the endpoints are structurally identical.
         empty,
         /// Emission aborted (a cap tripped or a step could not be lifted).
@@ -2237,7 +2230,7 @@ pub const Lowerer = struct {
         prefix: []const u32,
         start_root: *const egraph.Term,
         start_expr: ExprId,
-        label: ?[]const u8,
+        label: ?Ref,
     };
 
     /// Lift a frame's label from its own prefix up to depth `target`,
@@ -2248,7 +2241,7 @@ pub const Lowerer = struct {
         frame: Frame,
         target: usize,
         current: *const egraph.Term,
-    ) !?[]const u8 {
+    ) !?Ref {
         var label = frame.label.?;
         var depth = frame.prefix.len;
         while (depth > target) {
@@ -2277,7 +2270,7 @@ pub const Lowerer = struct {
     fn joinAtFrame(
         self: *Lowerer,
         frame: *Frame,
-        label: []const u8,
+        label: Ref,
         current: *const egraph.Term,
     ) !bool {
         if (frame.label == null) {
@@ -2389,10 +2382,7 @@ pub const Lowerer = struct {
 
     /// Explicit error type for the chain emitter: a conditional step's
     /// premise sub-chains recurse `emitChain -> emitStep -> emitPremises
-    /// -> emitChain`, which an inferred set cannot resolve. It is the
-    /// global set because every line goes through `ppExpr`, whose
-    /// formatter (`ViewTrace.formatExprNamed`) is `anyerror`-typed — the
-    /// inferred set was already that wide.
+    /// -> emitChain`, which an inferred set cannot resolve.
     const EmitError = anyerror;
 
     fn emitChain(
@@ -2597,30 +2587,17 @@ pub const Lowerer = struct {
 
     /// Re-emit the target line verbatim — the user's label and assertion
     /// text — with a fresh justification.
-    fn printTargetLine(
+    /// The fragment: the lines emitted, and `rule [refs...]` in the
+    /// marker's place, proving the target line as it is stated.
+    fn finish(
         self: *Lowerer,
         rule_id: u32,
-        ref_labels: []const []const u8,
-    ) !void {
-        const line = self.target_line;
-        try self.out.print(self.work, "{s}{s}: {s} by {s}", .{
-            self.indent,
-            line.label,
-            self.proof_src[line.assertion.span.start..line.assertion.span.end],
-            self.ruleName(rule_id),
-        });
-        if (ref_labels.len != 0) {
-            try self.out.appendSlice(self.work, " [");
-            for (ref_labels, 0..) |ref_label, idx| {
-                if (idx != 0) try self.out.appendSlice(self.work, ", ");
-                try self.out.appendSlice(self.work, ref_label);
-            }
-            try self.out.appendSlice(self.work, "]");
-        }
-        try self.out.appendSlice(
-            self.work,
-            self.proof_src[line.application.span.end..line.span.end],
-        );
+        refs: []const Ref,
+    ) !Fragment {
+        return .{
+            .lines = self.lines.items,
+            .by = .{ .application = try self.application(rule_id, refs) },
+        };
     }
 };
 

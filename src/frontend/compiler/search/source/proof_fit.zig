@@ -16,24 +16,27 @@ const Analyze = @import("../../pipeline/analyze.zig");
 const DiagnosticSink = @import("../../diagnostic_sink.zig").DiagnosticSink;
 const Diagnostic = @import("../../../diag.zig").Diagnostic;
 const SourceSuggestion = @import("../types.zig").SourceSuggestion;
+const TacticRegistry = @import("../tactic.zig").Registry;
 
 /// The suggestions of `items` that keep `block`, a block of `proof_src`,
 /// checking: with one in place, no line fails that checks without it, or
 /// that fails without it only for a named unknown the proof does not yet
-/// determine (it may check once the unknown is). The result is allocated
-/// with `allocator`, as the checks are.
+/// determine (it may check once the unknown is). `tactics` is the table
+/// the theory is read with. The result is allocated with `allocator`, as
+/// the checks are.
 pub fn keptInProof(
     allocator: std.mem.Allocator,
     mm0_src: []const u8,
     proof_src: []const u8,
     block: ProofBlock,
     known_bodies: ?ProofScript.KnownBodies,
+    tactics: *const TacticRegistry,
     items: []const SourceSuggestion,
 ) ![]const SourceSuggestion {
     if (items.len == 0) return items;
     // The text the block is checked in changes only inside the block, so
     // one walk to it serves every check.
-    var point = Analyze.blockPoint(allocator, mm0_src, proof_src, block, known_bodies, null) catch |err| switch (err) {
+    var point = Analyze.blockPoint(allocator, mm0_src, proof_src, block, known_bodies, tactics) catch |err| switch (err) {
         error.OutOfMemory => return err,
         // The search's own fixture took this walk; it cannot fail here.
         else => return items,

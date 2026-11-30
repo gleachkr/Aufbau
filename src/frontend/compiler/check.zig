@@ -190,6 +190,22 @@ pub const LineWalk = struct {
         self.* = undefined;
     }
 
+    /// Where the walk stands (`rewind`).
+    pub const Mark = struct { checked: usize, last: ?LastLine };
+
+    pub fn mark(self: *const LineWalk) Mark {
+        return .{ .checked = self.checked.items.len, .last = self.last };
+    }
+
+    /// Forget the lines stepped since `at`, whose labels are `labels`: for
+    /// lines checked on trial, which are not the proof's.
+    pub fn rewind(self: *LineWalk, at: Mark, labels: []const []const u8) void {
+        for (labels) |label| _ = self.labels.remove(label);
+        CheckedIr.deinitLines(self.allocator, self.checked.items[at.checked..]);
+        self.checked.shrinkRetainingCapacity(at.checked);
+        self.last = at.last;
+    }
+
     /// Check `line`. With `CompilerContext.keep_checking`, a line that fails
     /// is reported and its statement taken as written, so the walk goes on.
     pub fn step(self: *LineWalk, line: ProofLine) !Next {

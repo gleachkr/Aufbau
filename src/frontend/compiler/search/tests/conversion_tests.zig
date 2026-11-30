@@ -165,8 +165,8 @@ test "conversion? proves an equation goal with no references" {
 test "conversion? closes a structurally reflexive equation goal" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    // Zero steps: both sides are the same expression, so the target line
-    // is restated with a bare refl.
+    // Zero steps: both sides are the same expression, so a bare refl
+    // takes the marker's place and no line is added.
     const mm0_src = conversion_prelude ++
         \\theorem conv_eq_triv (p q: wff): $ iff (an p q) (an p q) $;
     ;
@@ -180,12 +180,7 @@ test "conversion? closes a structurally reflexive equation goal" {
     var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
     defer found.deinit();
     try std.testing.expectEqual(types.SearchStatus.found, found.status);
-    const replacement = found.items[0].replacement;
-    try std.testing.expect(std.mem.indexOf(
-        u8,
-        replacement,
-        "goal: $ iff (an p q) (an p q) $ by iff_refl",
-    ) != null);
+    try std.testing.expectEqualStrings("iff_refl", found.items[0].replacement);
 
     try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
 }
