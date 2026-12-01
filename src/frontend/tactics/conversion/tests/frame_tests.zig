@@ -445,3 +445,166 @@ test "conversion in a frame: a conditional rule's premise is not met without the
     defer found.deinit();
     try std.testing.expect(found.status != types.SearchStatus.found);
 }
+
+// A calculus with a context: conversion `entails G (conv a b)` stated in
+// a frame, substitution pushed by bare `@rewrite` rules. The checker
+// replays those on any line once the bare congruences reach through
+// `conv` and `entails`.
+const calc_head =
+    \\delimiter $ ( ) $;
+    \\sort tm;
+    \\sort fml;
+    \\sort hyps;
+    \\provable sort seq;
+    \\term teq (a b: tm): seq;
+    \\term fiff (p q: fml): seq;
+    \\term heq (G H: hyps): seq;
+    \\term jeq (s t: seq): seq;
+    \\term conv (a b: tm): fml;
+    \\term entails (G: hyps) (p: fml): seq;
+    \\term c: tm;
+    \\term d: tm;
+    \\term app (f a: tm): tm;
+    \\term lam {x: tm} (b: tm x): tm;
+    \\term sb {x: tm} (a: tm) (b: tm x): tm;
+    \\--| @relation tm teq teq_refl teq_trans teq_sym _
+    \\axiom teq_refl (a: tm): $ teq a a $;
+    \\axiom teq_trans (a b c: tm): $ teq a b $ > $ teq b c $ > $ teq a c $;
+    \\axiom teq_sym (a b: tm): $ teq a b $ > $ teq b a $;
+    \\--| @relation fml fiff fiff_refl fiff_trans fiff_sym _
+    \\axiom fiff_refl (p: fml): $ fiff p p $;
+    \\axiom fiff_trans (p q r: fml): $ fiff p q $ > $ fiff q r $ > $ fiff p r $;
+    \\axiom fiff_sym (p q: fml): $ fiff p q $ > $ fiff q p $;
+    \\--| @relation hyps heq heq_refl heq_trans heq_sym _
+    \\axiom heq_refl (G: hyps): $ heq G G $;
+    \\axiom heq_trans (G H K: hyps): $ heq G H $ > $ heq H K $ > $ heq G K $;
+    \\axiom heq_sym (G H: hyps): $ heq G H $ > $ heq H G $;
+    \\--| @relation seq jeq jeq_refl jeq_trans jeq_sym jeq_mp
+    \\axiom jeq_refl (s: seq): $ jeq s s $;
+    \\axiom jeq_trans (s t u: seq): $ jeq s t $ > $ jeq t u $ > $ jeq s u $;
+    \\axiom jeq_sym (s t: seq): $ jeq s t $ > $ jeq t s $;
+    \\axiom jeq_mp (s t: seq): $ jeq s t $ > $ s $ > $ t $;
+    \\--| @congr
+    \\axiom app_teq (f f2 a a2: tm): $ teq f f2 $ > $ teq a a2 $ > $ teq (app f a) (app f2 a2) $;
+    \\--| @congr
+    \\axiom sb_teq {x: tm} (a a2: tm) (b b2: tm x):
+    \\  $ teq a a2 $ > $ teq b b2 $ > $ teq (sb x a b) (sb x a2 b2) $;
+    \\--| @congr
+    \\axiom lam_teq {x: tm} (b b2: tm x): $ teq b b2 $ > $ teq (lam x b) (lam x b2) $;
+    \\--| @congr
+    \\axiom conv_teq (a a2 b b2: tm): $ teq a a2 $ > $ teq b b2 $ > $ fiff (conv a b) (conv a2 b2) $;
+;
+
+const calc_entails =
+    \\--| @congr
+    \\axiom entails_jeq (G H: hyps) (p q: fml):
+    \\  $ heq G H $ > $ fiff p q $ > $ jeq (entails G p) (entails H q) $;
+    \\
+;
+
+const calc_rules =
+    \\--| @rewrite
+    \\--| @conversion ltr
+    \\axiom sb_app {x: tm} (a: tm) (f g: tm x):
+    \\  $ teq (sb x a (app f g)) (app (sb x a f) (sb x a g)) $;
+    \\--| @rewrite
+    \\--| @conversion ltr
+    \\axiom sb_var {x: tm} (a: tm): $ teq (sb x a x) a $;
+    \\--| @rewrite
+    \\--| @conversion ltr
+    \\axiom sb_c {x: tm} (a: tm): $ teq (sb x a c) c $;
+    \\--| @rewrite
+    \\--| @conversion ltr
+    \\axiom sb_d {x: tm} (a: tm): $ teq (sb x a d) d $;
+    \\--| @relation tm conv conv_refl conv_trans conv_sym _
+    \\axiom conv_refl (G: hyps) (a: tm): $ entails G (conv a a) $;
+    \\axiom conv_sym (G: hyps) (a b: tm): $ entails G (conv a b) $ > $ entails G (conv b a) $;
+    \\axiom conv_trans (G: hyps) (a b e: tm):
+    \\  $ entails G (conv a b) $ > $ entails G (conv b e) $ > $ entails G (conv a e) $;
+    \\--| @congr
+    \\axiom app_conv (G: hyps) (f f2 a a2: tm):
+    \\  $ entails G (conv f f2) $ > $ entails G (conv a a2) $ >
+    \\  $ entails G (conv (app f a) (app f2 a2)) $;
+    \\--| @conversion ltr
+    \\axiom beta (G: hyps) {x: tm} (a: tm) (b: tm x):
+    \\  $ entails G (conv (app (lam x b) a) (sb x a b)) $;
+    \\
+;
+
+const calc = calc_head ++ calc_entails ++ calc_rules;
+
+fn calcCase(comptime theory_src: []const u8, comptime goal: []const u8) [2][]const u8 {
+    return .{
+        theory_src ++ "theorem main (G: hyps) {x y: tm}:\n  $ " ++ goal ++ " $;\n",
+        "main\n----\ngoal: $ " ++ goal ++ " $ by conversion?\n",
+    };
+}
+
+test "conversion in a frame: a rule line states the result of the rewrites after it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const case = calcCase(calc, "entails G (conv (app (lam x (app x x)) c) (app c c))");
+    var found = try conversionSuggestions(&arena, case[0], case[1], .{});
+    defer found.deinit();
+    try std.testing.expectEqual(types.SearchStatus.found, found.status);
+    const replacement = found.items[0].replacement;
+    // One `beta` line states the normal form; no line cites a rewrite.
+    try std.testing.expect(contains(
+        replacement,
+        "$ entails G (conv (app (lam x (app x x)) c) (app c c)) $ by beta",
+    ));
+    try std.testing.expect(!contains(replacement, "sb_"));
+    try expectConversionCompiles(&arena, case[0], case[1], found.items[0]);
+}
+
+test "conversion in a frame: rewrites alone are one reflexivity line" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const case = calcCase(calc, "entails G (conv (sb x c (app x d)) (app c d))");
+    var found = try conversionSuggestions(&arena, case[0], case[1], .{});
+    defer found.deinit();
+    try std.testing.expectEqual(types.SearchStatus.found, found.status);
+    const replacement = found.items[0].replacement;
+    try std.testing.expect(contains(
+        replacement,
+        "$ entails G (conv (sb x c (app x d)) (app c d)) $ by conv_refl",
+    ));
+    try std.testing.expect(!contains(replacement, "sb_"));
+    try expectConversionCompiles(&arena, case[0], case[1], found.items[0]);
+}
+
+test "conversion in a frame: rewrites after a rule line beneath a congruence" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const case = calcCase(calc, "entails G (conv (app d (app (lam x x) c)) (app d c))");
+    try expectFound(&arena, case[0], case[1], &.{
+        "$ entails G (conv (app (lam x x) c) c) $ by beta",
+        "by app_conv",
+    });
+}
+
+test "conversion in a frame: two redexes, each with its rewrites" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const case = calcCase(
+        calc,
+        "entails G (conv (app (lam x (app x d)) (app (lam y y) c)) (app c d))",
+    );
+    var found = try conversionSuggestions(&arena, case[0], case[1], .{});
+    defer found.deinit();
+    try std.testing.expectEqual(types.SearchStatus.found, found.status);
+    try std.testing.expect(!contains(found.items[0].replacement, "sb_"));
+    try expectConversionCompiles(&arena, case[0], case[1], found.items[0]);
+}
+
+test "conversion in a frame: no rewrite is replayed without a congruence through the frame" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const case = calcCase(
+        calc_head ++ calc_rules,
+        "entails G (conv (app (lam x (app x x)) c) (app c c))",
+    );
+    var found = try conversionSuggestions(&arena, case[0], case[1], .{});
+    defer found.deinit();
+    try std.testing.expect(found.status != types.SearchStatus.found);
+}

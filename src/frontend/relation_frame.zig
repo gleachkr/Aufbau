@@ -30,6 +30,34 @@ pub const RelationFrame = struct {
         return self.params == other.params and self.template.eql(other.template);
     }
 
+    /// The heads of the applications the relation term stands beneath,
+    /// innermost first.
+    pub fn enclosingHeads(
+        self: RelationFrame,
+        allocator: std.mem.Allocator,
+        out: *std.ArrayListUnmanaged(u32),
+    ) !void {
+        _ = try headsAround(self.template, allocator, out);
+    }
+
+    fn headsAround(
+        template: TemplateExpr,
+        allocator: std.mem.Allocator,
+        out: *std.ArrayListUnmanaged(u32),
+    ) !bool {
+        switch (template) {
+            .binder => |idx| return idx == hole,
+            .app => |app| {
+                for (app.args) |arg| {
+                    if (!try headsAround(arg, allocator, out)) continue;
+                    try out.append(allocator, app.term_id);
+                    return true;
+                }
+                return false;
+            },
+        }
+    }
+
     pub const Read = struct {
         frame: RelationFrame,
         /// The relation term's two arguments.

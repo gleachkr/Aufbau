@@ -796,12 +796,20 @@ pub const Lowerer = struct {
                 // of the stated formula), so one `refl` line states the
                 // boundary in traversal order and the checker closes it.
                 // No symm — refl is orientation-free here.
-                if (conversion.defRuleTermId(rule_id) != null) {
+                if (conversion.defRuleTermId(rule_id) != null or
+                    self.replayed(rule_id))
+                {
                     const instance = (try self.relExpr(
                         redex_relation,
                         step.before,
                         step.after,
                     )) orelse return null;
+                    if (self.replayed(rule_id) and
+                        !try self.checkerReplays(redex_relation, step.before, instance))
+                    {
+                        try self.noteUnreplayed(redex_relation);
+                        return null;
+                    }
                     label = (try self.emitLine(
                         instance,
                         redex_relation.refl_id,
@@ -1926,12 +1934,26 @@ pub const Lowerer = struct {
             inst_after = lhs_inst;
         }
         var label: Ref = undefined;
-        if (conversion.defRuleTermId(rule_id) != null) {
-            // A def step lowers as one orientation-free `refl` line (see
-            // emitStep); the swap above already put the instances in
-            // traversal order.
+        if (conversion.defRuleTermId(rule_id) != null or
+            self.replayed(rule_id))
+        {
+            // A def step or a replayed rewrite lowers as one
+            // orientation-free `refl` line (see emitStep); the swap above
+            // already put the instances in traversal order.
+            const instance = try self.relIds(
+                redex_relation,
+                inst_before,
+                inst_after,
+            );
+            if (self.replayed(rule_id) and !try self.checkerConverts(
+                try self.relIds(redex_relation, inst_before, inst_before),
+                instance,
+            )) {
+                try self.noteUnreplayed(redex_relation);
+                return null;
+            }
             label = (try self.emitLine(
-                try self.relIds(redex_relation, inst_before, inst_after),
+                instance,
                 redex_relation.refl_id,
                 &.{},
             )) orelse return null;
@@ -2281,8 +2303,6 @@ pub const Lowerer = struct {
     /// structure would leave the emitted line uninferable). False keeps
     /// the elementary stanza.
     fn canDriveBigStep(self: *Lowerer, step: egraph.Step) !bool {
-        // The checker's normalizer reads bare relation statements only.
-        if (self.frame != 0) return false;
         if (step.bag != null) return false;
         const rule_id = switch (step.source) {
             .rule => |rule_id| rule_id,
@@ -2451,10 +2471,63 @@ pub const Lowerer = struct {
             try self.relIds(relation, redex_expr, before_expr)
         else
             try self.relIds(relation, before_expr, redex_expr);
-        const derived = if (step.needs_symm)
+        // A replayed rewrite's line is cited by `refl` (see `replayed`).
+        const derived = if (self.replayed(step.source.rule))
+            try self.relIds(relation, before_expr, before_expr)
+        else if (step.needs_symm)
             try self.relIds(relation, after_expr, before_expr)
         else
             try self.relIds(relation, before_expr, after_expr);
+        return try self.checkerConverts(derived, stated);
+    }
+
+    /// True when a rule of a bare relation is used in a frame: the
+    /// checker replays the rewrite itself (`driver.joinsCall` admits only
+    /// `@rewrite` rules), so the step is stated by a `refl` line of the
+    /// frame's relation, or by no line at all inside a big-step group.
+    fn replayed(self: *Lowerer, rule_id: u32) bool {
+        if (self.frame == 0) return false;
+        const conv = self.conversionRuleById(rule_id) orelse return false;
+        return conv.frame == 0;
+    }
+
+    /// The checker would not replay a rewrite on a line of the frame.
+    /// It reaches the rewritten side through a bare `@congr` rule for the
+    /// relation's head and for each head of the frame around it: name the
+    /// first that has none.
+    fn noteUnreplayed(self: *Lowerer, relation: ResolvedRelation) !void {
+        if (self.missing_congr != null) return;
+        var heads: std.ArrayListUnmanaged(u32) = .empty;
+        try heads.append(self.work, relation.rel_term_id);
+        try self.context.registry.frame(self.frame).enclosingHeads(
+            self.work,
+            &heads,
+        );
+        for (heads.items) |head| {
+            if (self.context.registry.getCongruenceRule(head) != null) continue;
+            self.missing_congr = head;
+            return;
+        }
+    }
+
+    /// Whether the checker accepts `stated`, which relates `before` to
+    /// another form of it, on a `refl` line.
+    fn checkerReplays(
+        self: *Lowerer,
+        relation: ResolvedRelation,
+        before: *const egraph.Term,
+        stated: ExprId,
+    ) !bool {
+        const before_expr = (try self.termToExpr(before)) orelse return false;
+        return try self.checkerConverts(
+            try self.relIds(relation, before_expr, before_expr),
+            stated,
+        );
+    }
+
+    /// Whether the checker's conversion ladder turns a line deriving
+    /// `derived` into one stating `stated`.
+    fn checkerConverts(self: *Lowerer, derived: ExprId, stated: ExprId) !bool {
         var checked = std.ArrayListUnmanaged(CheckedLine).empty;
         defer {
             CheckedIr.deinitLines(self.work, checked.items);
@@ -2495,7 +2568,6 @@ pub const Lowerer = struct {
         to: ExprId,
     ) !bool {
         if (from == to) return true;
-        if (self.frame != 0) return false;
         if (!self.context.registry.hasStructuralCombiners()) return false;
         const relation = self.relationForSort(
             self.sortOfExpr(from) orelse sort_hint orelse return false,
@@ -2510,6 +2582,23 @@ pub const Lowerer = struct {
             formula,
         ) orelse return false;
         if (line_relation.transport_id == null) return false;
+        // In a frame the sides sit beneath the frame and the relation's
+        // head, and the checker reaches them only through bare
+        // congruences for both: compare the whole statements.
+        if (self.frame != 0) {
+            const same = try self.relIds(relation, from, from);
+            const norm_same = state.normalizer.normalize(same) catch |err|
+                switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => return false,
+                };
+            const norm_formula = state.normalizer.normalize(formula) catch |err|
+                switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => return false,
+                };
+            return norm_same.result_expr == norm_formula.result_expr;
+        }
         const norm_from = state.normalizer.normalize(from) catch |err|
             switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,

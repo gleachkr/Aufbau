@@ -42,6 +42,36 @@ pub const AcCert = struct {
 
 pub const AcCertMap = std.AutoArrayHashMapUnmanaged(u32, AcCert);
 
+/// Whether a call in `frame` saturates with `conv`: a rule stated in
+/// that frame, or, in a frame, a bare `@rewrite` rule over a sort the
+/// frame relates. The checker's normalizer replays such a rewrite on any
+/// line, so a line in the frame may state its result with no line citing
+/// the rule (see `Lowerer.replayed`).
+pub fn joinsCall(
+    context: *const Context,
+    frame: u32,
+    conv: ConversionRule,
+) bool {
+    if (conv.frame == frame) return true;
+    if (conv.frame != 0 or conv.role != .none) return false;
+    if (conv.premises.len != 0) return false;
+    for ([_]TemplateExpr{ conv.lhs, conv.rhs }) |side| {
+        const head = switch (side) {
+            .app => |app| app.term_id,
+            .binder => continue,
+        };
+        for (context.registry.getRewriteRules(head)) |rule| {
+            if (rule.rule_id != conv.rule_id) continue;
+            return context.registry.resolveRelationAt(
+                context.env,
+                context.env.terms.items[head].ret_sort_name,
+                frame,
+            ) != null;
+        }
+    }
+    return false;
+}
+
 /// Assemble per-head AC policies: a head absorbed into bag interning needs
 /// both certificates and a `@congr` rule (extraction lifts through bag
 /// positions with it). Heads with only one certificate keep saturating.
@@ -221,7 +251,7 @@ pub fn run(
     // matches the verifier's disjointness conditions can accept.
     var rules: std.ArrayListUnmanaged(egraph.Rule) = .empty;
     for (enrolled.conversions.items) |conv| {
-        if (conv.frame != call.frame) continue;
+        if (!joinsCall(context, call.frame, conv)) continue;
         if (conv.role != .none and conv.role != .alpha) {
             const head = conv.head_term_id orelse continue;
             if (ac_certs.contains(head)) continue;
@@ -329,7 +359,7 @@ pub fn run(
     // rules; the fold's shared apply path runs the same dep gate, and a
     // dep-deferred designated redex stays unconsumed.
     for (enrolled.computes.items) |comp| {
-        if (comp.frame != call.frame) continue;
+        if (!joinsCall(context, call.frame, comp)) continue;
         const decl = &context.env.rules.items[comp.rule_id];
         const restricted = try ruleRestrictions(work, decl.args);
         try rules.append(work, .{
