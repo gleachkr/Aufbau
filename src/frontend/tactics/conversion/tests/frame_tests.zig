@@ -731,3 +731,95 @@ test "conversion in a frame: an equation between bound variables" {
         "by eq_sym [l1_1]",
     });
 }
+
+// What lets the checker move a statement between two spellings of one
+// context: a relation on statements with transport, and congruences
+// through `entails` and `cat`.
+const moved =
+    \\term fiff (p q: fml): seq;
+    \\term jeq (s t: seq): seq;
+    \\--| @relation fml fiff fiff_refl fiff_trans fiff_sym _
+    \\axiom fiff_refl (p: fml): $ fiff p p $;
+    \\axiom fiff_trans (p q r: fml): $ fiff p q $ > $ fiff q r $ > $ fiff p r $;
+    \\axiom fiff_sym (p q: fml): $ fiff p q $ > $ fiff q p $;
+    \\--| @relation seq jeq jeq_refl jeq_trans jeq_sym jeq_mp
+    \\axiom jeq_refl (s: seq): $ jeq s s $;
+    \\axiom jeq_trans (s t u: seq): $ jeq s t $ > $ jeq t u $ > $ jeq s u $;
+    \\axiom jeq_sym (s t: seq): $ jeq s t $ > $ jeq t s $;
+    \\axiom jeq_mp (s t: seq): $ jeq s t $ > $ s $ > $ t $;
+    \\--| @congr
+    \\axiom entails_jeq (G H: hyps) (p q: fml):
+    \\  $ heq G H $ > $ fiff p q $ > $ jeq (entails G p) (entails H q) $;
+    \\--| @congr
+    \\axiom cat_congr (G G2 H H2: hyps): $ heq G G2 $ > $ heq H H2 $ > $ heq (cat G H) (cat G2 H2) $;
+    \\axiom cat_unit (a: hyps): $ heq (cat emp a) a $;
+    \\
+;
+
+fn contextCase(
+    comptime theory_src: []const u8,
+    comptime have: []const u8,
+    comptime want: []const u8,
+) [2][]const u8 {
+    const goal = "entails " ++ want ++ " (iff (mem a A) (mem a B))";
+    return .{
+        theory_src ++ "theorem main (G: hyps) (A B a: obj) (p q: fml)\n" ++
+            "  (h: $ entails " ++ have ++ " (eq A B) $):\n  $ " ++ goal ++ " $;\n",
+        "main\n----\ngoal: $ " ++ goal ++ " $ by conversion?\n",
+    };
+}
+
+test "conversion in a frame: a line at the same context in another order" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // No weaken rule is needed: nothing is added.
+    const case = contextCase(
+        theory_base ++ moved,
+        "(cat (one p) (one q))",
+        "(cat (one q) (one p))",
+    );
+    try expectFound(&arena, case[0], case[1], &.{"#1]"});
+}
+
+test "conversion in a frame: a line at the same context with a member repeated" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const case = contextCase(
+        theory_base ++ moved,
+        "(cat (cat G (one p)) (one p))",
+        "(cat G (one p))",
+    );
+    try expectFound(&arena, case[0], case[1], &.{"#1]"});
+}
+
+test "conversion in a frame: a line at the same context with the unit" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const case = contextCase(theory_base ++ moved, "(cat emp G)", "G");
+    try expectFound(&arena, case[0], case[1], &.{"#1]"});
+}
+
+test "conversion in a frame: a repeated member does not count as two" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // `p, p` holds one member of `p, q`: the line is weakened.
+    const case = contextCase(
+        theory ++ moved,
+        "(cat (one p) (one p))",
+        "(cat (one p) (one q))",
+    );
+    try expectFound(&arena, case[0], case[1], &.{"by weaken [#1]"});
+}
+
+test "conversion in a frame: without a weaken rule a smaller context is not used" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const case = contextCase(
+        theory_base ++ moved,
+        "(one p)",
+        "(cat (one p) (one q))",
+    );
+    var found = try conversionSuggestions(&arena, case[0], case[1], .{});
+    defer found.deinit();
+    try std.testing.expect(found.status != types.SearchStatus.found);
+}

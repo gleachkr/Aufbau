@@ -97,9 +97,10 @@ pub const Fact = struct {
 };
 
 /// How a statement at one value of a frame parameter serves one at
-/// another: not at all, as it stands (the values agree up to the order
-/// of a context's members), or through the `@conversion weaken` rule
-/// named, when its context holds only some of the other's members.
+/// another: not at all, as it stands (the two values are one context
+/// under the laws of its `@acui` combiner), or through the
+/// `@conversion weaken` rule named, when its context holds only some of
+/// the other's members.
 pub const Fit = union(enum) { no, same, smaller: u32 };
 
 pub fn paramFit(
@@ -112,27 +113,56 @@ pub fn paramFit(
     want: ExprId,
 ) !Fit {
     if (have == want) return .same;
-    const rule = factRule(context, frame, .weaken, param) orelse return .no;
-    const combiner = AcuiBag.Combiner.of(
-        context.registry,
-        context.env,
-        rule.combiner,
-    ) orelse return .no;
-    var had: std.ArrayListUnmanaged(ExprId) = .empty;
-    var wanted: std.ArrayListUnmanaged(ExprId) = .empty;
-    try combiner.spine().collect(work, theorem, have, &had);
-    try combiner.spine().collect(work, theorem, want, &wanted);
-    const taken = try work.alloc(bool, wanted.items.len);
-    @memset(taken, false);
-    var left = wanted.items.len;
-    for (had.items) |member| {
-        const hit = for (wanted.items, 0..) |candidate, idx| {
-            if (!taken[idx] and candidate == member) break idx;
-        } else return .no;
-        taken[hit] = true;
-        left -= 1;
+    const combiner = contextCombiner(context, theorem, have) orelse
+        contextCombiner(context, theorem, want) orelse return .no;
+    const had = try contextMembers(work, theorem, combiner, have);
+    const wanted = try contextMembers(work, theorem, combiner, want);
+    if (!combiner.law.isCommutative()) {
+        return if (std.mem.eql(ExprId, had, wanted)) .same else .no;
     }
-    return if (left == 0) .same else .{ .smaller = rule.rule_id };
+    // Both are sorted: every member had must be wanted, as often.
+    var next: usize = 0;
+    for (had) |member| {
+        while (next < wanted.len and wanted[next] < member) next += 1;
+        if (next == wanted.len or wanted[next] != member) return .no;
+        next += 1;
+    }
+    if (had.len == wanted.len) return .same;
+    const rule = factRule(context, frame, .weaken, param) orelse return .no;
+    return .{ .smaller = rule.rule_id };
+}
+
+/// The `@acui` combiner heading `expr`, read as a proof can follow it.
+fn contextCombiner(
+    context: *const Context,
+    theorem: *const TheoremContext,
+    expr: ExprId,
+) ?AcuiBag.Combiner {
+    return switch (theorem.interner.node(expr).*) {
+        .app => |app| AcuiBag.Combiner.provable(
+            context.registry,
+            context.env,
+            app.term_id,
+        ),
+        .variable, .placeholder => null,
+    };
+}
+
+/// The members of a context as its combiner's laws count them: sorted
+/// when their order is free, and once each when repeats are.
+fn contextMembers(
+    work: std.mem.Allocator,
+    theorem: *const TheoremContext,
+    combiner: AcuiBag.Combiner,
+    expr: ExprId,
+) ![]ExprId {
+    var members: std.ArrayListUnmanaged(ExprId) = .empty;
+    try combiner.spine().collect(work, theorem, expr, &members);
+    if (combiner.law.isCommutative()) {
+        std.mem.sort(ExprId, members.items, {}, std.sort.asc(ExprId));
+    }
+    if (combiner.law.isIdempotent()) return AcuiBag.mergeRepeats(members.items);
+    return members.items;
 }
 
 /// The `@conversion hypothesis` or `weaken` rule of a frame parameter.
