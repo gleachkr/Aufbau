@@ -39,6 +39,8 @@ const CheckedIr = @import("../../checked_ir.zig");
 const CheckedLine = CheckedIr.CheckedLine;
 const CompilerDiag = @import("../../diag.zig");
 const Matching = @import("../../compiler/check/matching.zig");
+const AcuiBag = @import("../../acui_bag.zig");
+const BindingValidation = @import("../../binding_validation.zig");
 
 /// A reference as it is written in a proof line: `#name`/`#index` for a
 /// hypothesis, the label for an earlier line. Depends on nothing but the
@@ -65,18 +67,121 @@ pub fn renderRefText(
 /// its bound binder `bound_idx` (rule binder indices), yet the step needs
 /// it to.
 pub const BlockedCongr = struct {
-    head: u32,
+    /// Null when `rule_id` is the `@conversion` rule of the step itself.
+    head: ?u32,
     rule_id: u32,
     arg_idx: usize,
     bound_idx: usize,
 };
+
+/// A proven formula a call may use.
+pub const Fact = struct {
+    /// What it states, inside the call's frame; null for a reference
+    /// that does not resolve.
+    expr: ?ExprId,
+    source: Source,
+
+    pub const Source = union(enum) {
+        /// A line or hypothesis stating it at these parameters of the
+        /// call's frame (none over bare relations).
+        ref: struct { ref: Ref, params: []const ExprId = &.{} },
+        /// The member `member` of the context at parameter `param`, by
+        /// the `@conversion hypothesis` rule `rule_id`.
+        hypothesis: struct {
+            rule_id: u32,
+            param: usize,
+            combiner: u32,
+            member: ExprId,
+        },
+    };
+};
+
+/// How a statement at one value of a frame parameter serves one at
+/// another: not at all, as it stands (the values agree up to the order
+/// of a context's members), or through the `@conversion weaken` rule
+/// named, when its context holds only some of the other's members.
+pub const Fit = union(enum) { no, same, smaller: u32 };
+
+pub fn paramFit(
+    work: std.mem.Allocator,
+    context: *const Context,
+    theorem: *const TheoremContext,
+    frame: u32,
+    param: usize,
+    have: ExprId,
+    want: ExprId,
+) !Fit {
+    if (have == want) return .same;
+    const rule = factRule(context, frame, .weaken, param) orelse return .no;
+    const combiner = AcuiBag.Combiner.of(
+        context.registry,
+        context.env,
+        rule.combiner,
+    ) orelse return .no;
+    var had: std.ArrayListUnmanaged(ExprId) = .empty;
+    var wanted: std.ArrayListUnmanaged(ExprId) = .empty;
+    try combiner.spine().collect(work, theorem, have, &had);
+    try combiner.spine().collect(work, theorem, want, &wanted);
+    const taken = try work.alloc(bool, wanted.items.len);
+    @memset(taken, false);
+    var left = wanted.items.len;
+    for (had.items) |member| {
+        const hit = for (wanted.items, 0..) |candidate, idx| {
+            if (!taken[idx] and candidate == member) break idx;
+        } else return .no;
+        taken[hit] = true;
+        left -= 1;
+    }
+    return if (left == 0) .same else .{ .smaller = rule.rule_id };
+}
+
+/// The `@conversion hypothesis` or `weaken` rule of a frame parameter.
+pub fn factRule(
+    context: *const Context,
+    frame: u32,
+    kind: conversion_rules.FactRule.Kind,
+    param: usize,
+) ?conversion_rules.FactRule {
+    for (ConversionRules.of(context.provider_states).facts.items) |rule| {
+        if (rule.kind == kind and rule.frame == frame and rule.param == param) {
+            return rule;
+        }
+    }
+    return null;
+}
+
+/// A `@congr` rule and where its binders stand.
+pub const Congr = struct {
+    rule_id: u32,
+    /// The rule binder at each parameter of the call's frame.
+    params: []const usize,
+    /// For each argument of the head, the rule binders of its old and
+    /// new value; one binder twice for a bound argument.
+    args: []const [2]usize,
+    /// The bound arguments of the head the rule keeps a parameter apart
+    /// from: beneath the head that parameter may not mention them.
+    scoped: []const Scoped = &.{},
+
+    pub const Scoped = struct { param: usize, arg: usize };
+};
+
+pub const CongrMap = std.AutoArrayHashMapUnmanaged(u32, Congr);
 
 pub const Lowerer = struct {
     work: std.mem.Allocator,
     context: *const Context,
     theorem: *TheoremContext,
     eg: *egraph.EGraph,
-    pool: []const Refs.RefPoolEntry,
+    facts: []const Fact,
+    /// The call's frame, and the parameters lines are written at: the
+    /// goal's at the root of a chain. Beneath a binder whose congruence
+    /// keeps a context apart from its variable they are the goal's less
+    /// the context members mentioning that variable (see `paramsAt`), so
+    /// the parameters are a function of the position in the term.
+    frame: u32 = 0,
+    params: []const ExprId = &.{},
+    /// The `@congr` rules of the call's frame, by head.
+    congr: *const CongrMap,
     ac_certs: *const AcCertMap,
     /// The goal formula as written: the endpoint the chain must reach
     /// (the canonical comb rendering is aligned to it at the final seam).
@@ -130,9 +235,10 @@ pub const Lowerer = struct {
     }
 
     fn relationForSort(self: *Lowerer, sort_name: []const u8) ?ResolvedRelation {
-        return self.context.registry.resolveRelation(
+        return self.context.registry.resolveRelationAt(
             self.context.env,
             sort_name,
+            self.frame,
         );
     }
 
@@ -232,10 +338,332 @@ pub const Lowerer = struct {
         lhs: ExprId,
         rhs: ExprId,
     ) !ExprId {
-        return try self.theorem.interner.internApp(
+        return try self.inFrame(try self.theorem.interner.internApp(
             relation.rel_term_id,
             &.{ lhs, rhs },
+        ));
+    }
+
+    /// `body` as a line states it: inside the call's frame at the
+    /// current parameters.
+    fn inFrame(self: *Lowerer, body: ExprId) !ExprId {
+        if (self.frame == 0) return body;
+        return try self.context.registry.frame(self.frame).build(
+            self.work,
+            self.theorem,
+            self.params,
+            body,
         );
+    }
+
+    /// The reference citing fact `idx` at the current parameters, after
+    /// writing the line that proves it there when no line states it so.
+    /// Null when it does not hold there: a line resting on a context
+    /// member the current parameters lack, or a hypothesis that is not
+    /// one of their members.
+    fn factRef(self: *Lowerer, idx: u32) !?Ref {
+        const fact = self.facts[idx];
+        switch (fact.source) {
+            .ref => |stated| {
+                if (self.frame == 0) return stated.ref;
+                return try self.widen(
+                    stated.ref,
+                    fact.expr orelse return null,
+                    stated.params,
+                );
+            },
+            .hypothesis => |hyp| {
+                const combiner = AcuiBag.Combiner.of(
+                    self.context.registry,
+                    self.context.env,
+                    hyp.combiner,
+                ) orelse return null;
+                var members: std.ArrayListUnmanaged(ExprId) = .empty;
+                try combiner.spine().collect(
+                    self.work,
+                    self.theorem,
+                    self.params[hyp.param],
+                    &members,
+                );
+                if (std.mem.indexOfScalar(ExprId, members.items, hyp.member) == null) {
+                    return null;
+                }
+                return try self.emitLine(
+                    try self.inFrame(fact.expr.?),
+                    hyp.rule_id,
+                    &.{},
+                );
+            },
+        }
+    }
+
+    /// `label` proves `body` at the parameters `from`; the reference
+    /// proving it at the current ones, through one `@conversion weaken`
+    /// line per context that grows. Null when `from` holds a member the
+    /// current parameters lack.
+    fn widen(
+        self: *Lowerer,
+        label: Ref,
+        body: ExprId,
+        from: []const ExprId,
+    ) !?Ref {
+        if (from.ptr == self.params.ptr) return label;
+        const stated = self.context.registry.frame(self.frame);
+        const at = try self.work.dupe(ExprId, from);
+        var out = label;
+        for (at, self.params, 0..) |*have, want, param| {
+            const fit = try paramFit(
+                self.work,
+                self.context,
+                self.theorem,
+                self.frame,
+                param,
+                have.*,
+                want,
+            );
+            have.* = want;
+            switch (fit) {
+                .no => return null,
+                .same => {},
+                .smaller => |rule_id| out = (try self.emitLine(
+                    try stated.build(self.work, self.theorem, at, body),
+                    rule_id,
+                    &.{out},
+                )) orelse return null,
+            }
+        }
+        return out;
+    }
+
+    /// The dependencies of `expr`; null when it cannot be classified.
+    fn depsOf(self: *Lowerer, expr: ExprId) ?u55 {
+        const info = BindingValidation.exprInfo(
+            self.context.env,
+            self.theorem,
+            expr,
+        ) catch return null;
+        return info.deps;
+    }
+
+    /// `context`, the value of parameter `param`, less its members that
+    /// mention `variable`. Null when they cannot be left out: no
+    /// `@conversion weaken` rule splits the parameter, or nothing would
+    /// remain and the context has no unit.
+    fn contextLess(
+        self: *Lowerer,
+        param: usize,
+        context: ExprId,
+        variable: ExprId,
+    ) !?ExprId {
+        const mask = (self.depsOf(variable)) orelse return null;
+        const deps = (self.depsOf(context)) orelse return null;
+        if (deps & mask == 0) return context;
+        const rule = factRule(self.context, self.frame, .weaken, param) orelse
+            return null;
+        const combiner = AcuiBag.Combiner.provable(
+            self.context.registry,
+            self.context.env,
+            rule.combiner,
+        ) orelse return null;
+        var members: std.ArrayListUnmanaged(ExprId) = .empty;
+        try combiner.spine().collect(self.work, self.theorem, context, &members);
+        var kept: std.ArrayListUnmanaged(ExprId) = .empty;
+        for (members.items) |member| {
+            const member_deps = (self.depsOf(member)) orelse return null;
+            if (member_deps & mask == 0) try kept.append(self.work, member);
+        }
+        return try combiner.build(self.theorem, kept.items);
+    }
+
+    /// The current parameters less the context members that mention a
+    /// variable a congruence keeps them apart from: `variables[k]` is the
+    /// one at the head's argument `scoped[k].arg`. A member that cannot
+    /// be left out stays, and the congruence line is then refused (see
+    /// `emitCongrLine`).
+    fn paramsLess(
+        self: *Lowerer,
+        scoped: []const Congr.Scoped,
+        variables: []const ExprId,
+    ) ![]const ExprId {
+        var out: ?[]ExprId = null;
+        for (scoped, variables) |entry, variable| {
+            const current = if (out) |params|
+                params[entry.param]
+            else
+                self.params[entry.param];
+            const kept = (try self.contextLess(
+                entry.param,
+                current,
+                variable,
+            )) orelse continue;
+            if (kept == current) continue;
+            if (out == null) out = try self.work.dupe(ExprId, self.params);
+            out.?[entry.param] = kept;
+        }
+        return if (out) |params| params else self.params;
+    }
+
+    /// The parameters lines beneath the application of `head` to `args`
+    /// are written at; the current slice itself when nothing is left out.
+    fn paramsUnder(
+        self: *Lowerer,
+        head: u32,
+        args: []const ExprId,
+    ) ![]const ExprId {
+        if (self.frame == 0) return self.params;
+        const layout = self.congr.get(head) orelse return self.params;
+        if (layout.scoped.len == 0) return self.params;
+        const variables = try self.work.alloc(ExprId, layout.scoped.len);
+        for (layout.scoped, variables) |entry, *out| out.* = args[entry.arg];
+        return try self.paramsLess(layout.scoped, variables);
+    }
+
+    /// `paramsUnder` for a resolved term.
+    fn paramsUnderTerm(
+        self: *Lowerer,
+        term: *const egraph.Term,
+    ) ![]const ExprId {
+        if (self.frame == 0) return self.params;
+        const app = switch (self.eg.nodes.items[term.node].node) {
+            .app => |app| app,
+            .leaf, .bag => return self.params,
+        };
+        const layout = self.congr.get(app.term_id) orelse return self.params;
+        if (layout.scoped.len == 0) return self.params;
+        const variables = try self.work.alloc(ExprId, layout.scoped.len);
+        for (layout.scoped, variables) |entry, *out| {
+            out.* = switch (app.children[entry.arg]) {
+                .bound => |leaf| try self.theorem.interner.internVar(
+                    varIdForLeaf(leaf),
+                ),
+                .class => return self.params,
+            };
+        }
+        return try self.paramsLess(layout.scoped, variables);
+    }
+
+    /// The parameters the line citing `rule_id` at `bindings` is written
+    /// at: the current ones less the context members mentioning a
+    /// variable the rule binds where its parameter may not depend on it
+    /// (see `ConversionRule.scoped`). Null, with the refusal noted, when
+    /// such a member cannot be left out.
+    fn paramsForRule(
+        self: *Lowerer,
+        rule_id: u32,
+        bindings: []const ?egraph.BindingValue,
+    ) !?[]const ExprId {
+        if (self.frame == 0) return self.params;
+        const conv = self.conversionRuleById(rule_id) orelse return self.params;
+        if (conv.scoped.len == 0) return self.params;
+        var scoped: std.ArrayListUnmanaged(Congr.Scoped) = .empty;
+        var variables: std.ArrayListUnmanaged(ExprId) = .empty;
+        var contexts: std.ArrayListUnmanaged(u32) = .empty;
+        for (conv.scoped) |entry| {
+            if (entry.bound >= bindings.len) continue;
+            const leaf = switch (bindings[entry.bound] orelse continue) {
+                .bound => |leaf| leaf,
+                .term => continue,
+            };
+            try scoped.append(self.work, .{
+                .param = entry.param,
+                .arg = entry.bound,
+            });
+            try variables.append(
+                self.work,
+                try self.theorem.interner.internVar(varIdForLeaf(leaf)),
+            );
+            try contexts.append(self.work, entry.context);
+        }
+        const params = try self.paramsLess(scoped.items, variables.items);
+        for (scoped.items, variables.items, contexts.items) |entry, variable, context| {
+            const mask = self.depsOf(variable) orelse return null;
+            const deps = self.depsOf(params[entry.param]) orelse return null;
+            if (deps & mask == 0) continue;
+            if (self.blocked_congr == null) self.blocked_congr = .{
+                .head = null,
+                .rule_id = rule_id,
+                .arg_idx = context,
+                .bound_idx = entry.arg,
+            };
+            return null;
+        }
+        return params;
+    }
+
+    /// The parameters at `path` below `root`, where `base` are those at
+    /// the root: narrowed once per node passed (see `paramsUnder`).
+    fn paramsAt(
+        self: *Lowerer,
+        base: []const ExprId,
+        root: *const egraph.Term,
+        path: []const u32,
+    ) !?[]const ExprId {
+        if (self.frame == 0) return base;
+        const saved = self.params;
+        defer self.params = saved;
+        self.params = base;
+        var term = root;
+        for (path) |idx| {
+            self.params = try self.paramsUnderTerm(term);
+            if (idx >= term.children.len) return null;
+            term = term.children[idx] orelse return null;
+        }
+        return self.params;
+    }
+
+    /// Lift `child`, proving the rewrite at `position` between the roots
+    /// `before` and `after`, up to depth `target`: one congruence per
+    /// level, innermost first. Each level's lines are written at that
+    /// level's parameters, and a result whose context is smaller than
+    /// the level above's is widened to it. `base` are the parameters at
+    /// the root; on return the current ones are those at `target`.
+    fn liftTo(
+        self: *Lowerer,
+        base: []const ExprId,
+        child: Ref,
+        before: *const egraph.Term,
+        after: *const egraph.Term,
+        position: []const u32,
+        target: usize,
+    ) !?Ref {
+        var label = child;
+        var depth = position.len;
+        var inner = (try self.paramsAt(base, before, position)) orelse
+            return null;
+        self.params = inner;
+        while (depth > target) {
+            depth -= 1;
+            const before_parent = termAt(before, position[0..depth]) orelse
+                return null;
+            const after_parent = termAt(after, position[0..depth]) orelse
+                return null;
+            label = (try self.emitParentCongruence(
+                before_parent,
+                after_parent,
+                position[depth],
+                label,
+            )) orelse return null;
+            const outer = (try self.paramsAt(
+                base,
+                before,
+                position[0..depth],
+            )) orelse return null;
+            self.params = outer;
+            if (outer.ptr != inner.ptr) {
+                const relation = self.relationForTerm(before_parent) orelse
+                    return null;
+                label = (try self.widen(
+                    label,
+                    try self.theorem.interner.internApp(relation.rel_term_id, &.{
+                        (try self.termToExpr(before_parent)) orelse return null,
+                        (try self.termToExpr(after_parent)) orelse return null,
+                    }),
+                    inner,
+                )) orelse return null;
+            }
+            inner = outer;
+        }
+        return label;
     }
 
     fn sortOfExpr(self: *Lowerer, expr: ExprId) ?[]const u8 {
@@ -349,8 +777,12 @@ pub const Lowerer = struct {
         full_after: *const egraph.Term,
         lift_to: usize,
     ) !?Ref {
+        const base = self.params;
+        defer self.params = base;
+        self.params = (try self.paramsAt(base, full_before, step.position)) orelse
+            return null;
         if (step.bag != null) {
-            return try self.emitBagStep(step, full_before, full_after, lift_to);
+            return try self.emitBagStep(step, full_before, full_after, lift_to, base);
         }
         const redex_relation = self.relationForTerm(step.before) orelse
             self.relationForTerm(step.after) orelse return null;
@@ -376,6 +808,12 @@ pub const Lowerer = struct {
                         &.{},
                     )) orelse return null;
                 } else {
+                    const at = self.params;
+                    const rule_params = (try self.paramsForRule(
+                        rule_id,
+                        step.bindings,
+                    )) orelse return null;
+                    self.params = rule_params;
                     const thm_lhs = if (step.needs_symm) step.after else step.before;
                     const thm_rhs = if (step.needs_symm) step.before else step.after;
                     const instance = (try self.relExpr(
@@ -403,6 +841,22 @@ pub const Lowerer = struct {
                             &.{label},
                         )) orelse return null;
                     }
+                    self.params = at;
+                    if (rule_params.ptr != at.ptr) {
+                        label = (try self.widen(
+                            label,
+                            try self.theorem.interner.internApp(
+                                redex_relation.rel_term_id,
+                                &.{
+                                    (try self.termToExpr(step.before)) orelse
+                                        return null,
+                                    (try self.termToExpr(step.after)) orelse
+                                        return null,
+                                },
+                            ),
+                            rule_params,
+                        )) orelse return null;
+                    }
                 }
             },
             // The pool entry asserts rel(before, after) — or its flip —
@@ -410,12 +864,8 @@ pub const Lowerer = struct {
             // traversed backwards); when the chain's canonical renderings
             // differ from the written sides (AC bags), align the seams.
             .pool_equation => |pool_idx| {
-                label = self.pool[pool_idx].ref;
-                const written = Refs.sourceRefExpr(
-                    self.context,
-                    self.theorem,
-                    self.pool[pool_idx].ref,
-                ) catch return null;
+                label = (try self.factRef(pool_idx)) orelse return null;
+                const written = self.facts[pool_idx].expr orelse return null;
                 const wapp = self.exprApp(written) orelse return null;
                 if (wapp.args.len != 2) return null;
                 var w_before = wapp.args[0];
@@ -493,22 +943,14 @@ pub const Lowerer = struct {
             },
         }
 
-        // Congruence lifting, innermost level first.
-        var depth = step.position.len;
-        while (depth > lift_to) {
-            depth -= 1;
-            const before_parent = termAt(full_before, step.position[0..depth]) orelse
-                return null;
-            const after_parent = termAt(full_after, step.position[0..depth]) orelse
-                return null;
-            label = (try self.emitParentCongruence(
-                before_parent,
-                after_parent,
-                step.position[depth],
-                label,
-            )) orelse return null;
-        }
-        return label;
+        return try self.liftTo(
+            base,
+            label,
+            full_before,
+            full_after,
+            step.position,
+            lift_to,
+        );
     }
 
     /// Lines proving a conditional-rule step's premises, one label per
@@ -532,13 +974,10 @@ pub const Lowerer = struct {
             };
             switch (premise.kind) {
                 .fact => {
-                    const ref = self.pool[premise.pool_index].ref;
-                    const ref_label = ref;
-                    const written = Refs.sourceRefExpr(
-                        self.context,
-                        self.theorem,
-                        ref,
-                    ) catch return null;
+                    const ref_label = (try self.factRef(premise.pool_index)) orelse
+                        return null;
+                    const written = self.facts[premise.pool_index].expr orelse
+                        return null;
                     const relation = self.relationForSort(
                         self.sortOfExpr(to_expr) orelse return null,
                     ) orelse return null;
@@ -560,7 +999,7 @@ pub const Lowerer = struct {
                         return null;
                     };
                     labels[idx] = (try self.emitLine(
-                        to_expr,
+                        try self.inFrame(to_expr),
                         transport_id,
                         &.{ chain, ref_label },
                     )) orelse return null;
@@ -665,18 +1104,21 @@ pub const Lowerer = struct {
         if (from_args.len != decl.args.len or to_args.len != decl.args.len) {
             return null;
         }
-        // Binder layout as enrollment validates it: one binder per bound
-        // argument, an old/new pair per regular one, in argument order.
-        var bindings: std.ArrayListUnmanaged(ExprId) = .empty;
-        for (decl.args, from_args, to_args) |arg_info, old, new| {
-            try bindings.append(self.work, old);
-            if (!arg_info.bound) try bindings.append(self.work, new);
+        const layout = self.congr.get(head) orelse return null;
+        const bindings = try self.work.alloc(
+            ExprId,
+            self.context.env.rules.items[congr_rule].args.len,
+        );
+        for (layout.params, self.params) |binder, value| bindings[binder] = value;
+        for (layout.args, from_args, to_args) |pair, old, new| {
+            bindings[pair[0]] = old;
+            bindings[pair[1]] = new;
         }
         const violation = CheckedIr.ruleDepViolation(
             self.context.env,
             self.theorem,
             congr_rule,
-            bindings.items,
+            bindings,
         ) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             // An argument the checker could not classify: decline
@@ -717,7 +1159,7 @@ pub const Lowerer = struct {
     /// The `@congr` rule lifting through `head`; null records the head
     /// as the gap the miss report names.
     fn congrRule(self: *Lowerer, head: u32) ?u32 {
-        const congr = self.context.registry.congr_by_head.get(head) orelse {
+        const congr = self.congr.get(head) orelse {
             self.missing_congr = head;
             return null;
         };
@@ -852,6 +1294,10 @@ pub const Lowerer = struct {
         const app = self.exprApp(root) orelse return null;
         const idx = path[0];
         if (idx >= app.args.len) return null;
+        const outer = self.params;
+        defer self.params = outer;
+        const inner = try self.paramsUnder(app.term_id, app.args);
+        self.params = inner;
         const sub = (try self.liftExprLabel(
             app.args[idx],
             path[1..],
@@ -883,13 +1329,26 @@ pub const Lowerer = struct {
             )) orelse return null;
             try ref_labels.append(self.work, refl_label);
         }
-        const label = (try self.emitCongrLine(
+        var label = (try self.emitCongrLine(
             app.term_id,
             congr_rule,
             root,
             new_root,
             ref_labels.items,
         )) orelse return null;
+        self.params = outer;
+        if (inner.ptr != outer.ptr) {
+            const relation = self.relationForSort(decl.ret_sort_name) orelse
+                return null;
+            label = (try self.widen(
+                label,
+                try self.theorem.interner.internApp(
+                    relation.rel_term_id,
+                    &.{ root, new_root },
+                ),
+                inner,
+            )) orelse return null;
+        }
         return .{ .label = label, .root = new_root };
     }
 
@@ -1182,6 +1641,10 @@ pub const Lowerer = struct {
         if (decl.args.len != fa.args.len or fa.args.len != ta.args.len) {
             return null;
         }
+        const outer = self.params;
+        defer self.params = outer;
+        const inner = try self.paramsUnder(fa.term_id, fa.args);
+        self.params = inner;
         var ref_labels: std.ArrayListUnmanaged(Ref) = .empty;
         for (decl.args, fa.args, ta.args) |arg_info, fc, tc| {
             if (arg_info.bound) {
@@ -1195,12 +1658,22 @@ pub const Lowerer = struct {
             )) orelse return null;
             try ref_labels.append(self.work, label);
         }
-        return try self.emitCongrLine(
+        const line = (try self.emitCongrLine(
             fa.term_id,
             congr_rule,
             from,
             to,
             ref_labels.items,
+        )) orelse return null;
+        self.params = outer;
+        if (inner.ptr == outer.ptr) return line;
+        return try self.widen(
+            line,
+            try self.theorem.interner.internApp(
+                relation.rel_term_id,
+                &.{ from, to },
+            ),
+            inner,
         );
     }
 
@@ -1419,6 +1892,7 @@ pub const Lowerer = struct {
         full_before: *const egraph.Term,
         full_after: *const egraph.Term,
         lift_to: usize,
+        base: []const ExprId,
     ) !?Ref {
         const info = step.bag.?;
         const rule_id = step.source.rule;
@@ -1462,6 +1936,12 @@ pub const Lowerer = struct {
                 &.{},
             )) orelse return null;
         } else {
+            const at = self.params;
+            const rule_params = (try self.paramsForRule(
+                rule_id,
+                step.bindings,
+            )) orelse return null;
+            self.params = rule_params;
             const premise_labels = (try self.emitPremises(step)) orelse {
                 return null;
             };
@@ -1475,6 +1955,17 @@ pub const Lowerer = struct {
                     try self.relIds(redex_relation, inst_before, inst_after),
                     redex_relation.symm_id,
                     &.{label},
+                )) orelse return null;
+            }
+            self.params = at;
+            if (rule_params.ptr != at.ptr) {
+                label = (try self.widen(
+                    label,
+                    try self.theorem.interner.internApp(
+                        redex_relation.rel_term_id,
+                        &.{ inst_before, inst_after },
+                    ),
+                    rule_params,
                 )) orelse return null;
             }
         }
@@ -1602,26 +2093,14 @@ pub const Lowerer = struct {
             )) orelse return null;
         }
 
-        // Lift through the enclosing structure.
-        var depth = step.position.len;
-        while (depth > lift_to) {
-            depth -= 1;
-            const before_parent = termAt(
-                full_before,
-                step.position[0..depth],
-            ) orelse return null;
-            const after_parent = termAt(
-                full_after,
-                step.position[0..depth],
-            ) orelse return null;
-            chain = (try self.emitParentCongruence(
-                before_parent,
-                after_parent,
-                step.position[depth],
-                chain,
-            )) orelse return null;
-        }
-        return chain;
+        return try self.liftTo(
+            base,
+            chain,
+            full_before,
+            full_after,
+            step.position,
+            lift_to,
+        );
     }
 
     fn emitParentCongruence(
@@ -1802,6 +2281,8 @@ pub const Lowerer = struct {
     /// structure would leave the emitted line uninferable). False keeps
     /// the elementary stanza.
     fn canDriveBigStep(self: *Lowerer, step: egraph.Step) !bool {
+        // The checker's normalizer reads bare relation statements only.
+        if (self.frame != 0) return false;
         if (step.bag != null) return false;
         const rule_id = switch (step.source) {
             .rule => |rule_id| rule_id,
@@ -2014,6 +2495,7 @@ pub const Lowerer = struct {
         to: ExprId,
     ) !bool {
         if (from == to) return true;
+        if (self.frame != 0) return false;
         if (!self.context.registry.hasStructuralCombiners()) return false;
         const relation = self.relationForSort(
             self.sortOfExpr(from) orelse sort_hint orelse return false,
@@ -2068,7 +2550,7 @@ pub const Lowerer = struct {
     /// are aligned to them at both seams.
     pub fn lower(
         self: *Lowerer,
-        ref: ProofScript.Ref,
+        ref: u32,
         ref_term: *const egraph.Term,
         ref_expr: ExprId,
         steps: []const egraph.Step,
@@ -2094,7 +2576,7 @@ pub const Lowerer = struct {
     /// orientations and keeps the shorter emission.
     pub fn lowerReversed(
         self: *Lowerer,
-        ref: ProofScript.Ref,
+        ref: u32,
         goal_term: *const egraph.Term,
         ref_expr: ExprId,
         reversed_steps: []const egraph.Step,
@@ -2158,7 +2640,7 @@ pub const Lowerer = struct {
 
     fn lowerOriented(
         self: *Lowerer,
-        ref: ProofScript.Ref,
+        ref: u32,
         start_term: *const egraph.Term,
         start_expr: ExprId,
         end_expr: ExprId,
@@ -2206,7 +2688,7 @@ pub const Lowerer = struct {
         // The original line, verbatim label and assertion, transported.
         return try self.finish(
             transport_id,
-            &.{ chain_label.?, ref },
+            &.{ chain_label.?, (try self.factRef(ref)) orelse return null },
         );
     }
 
@@ -2242,26 +2724,16 @@ pub const Lowerer = struct {
         target: usize,
         current: *const egraph.Term,
     ) !?Ref {
-        var label = frame.label.?;
-        var depth = frame.prefix.len;
-        while (depth > target) {
-            depth -= 1;
-            const before_parent = termAt(
-                frame.start_root,
-                frame.prefix[0..depth],
-            ) orelse return null;
-            const after_parent = termAt(
-                current,
-                frame.prefix[0..depth],
-            ) orelse return null;
-            label = (try self.emitParentCongruence(
-                before_parent,
-                after_parent,
-                frame.prefix[depth],
-                label,
-            )) orelse return null;
-        }
-        return label;
+        const base = self.params;
+        defer self.params = base;
+        return try self.liftTo(
+            base,
+            frame.label.?,
+            frame.start_root,
+            current,
+            frame.prefix,
+            target,
+        );
     }
 
     /// Trans-join a label proving the frame's subterm onward onto the
@@ -2280,6 +2752,13 @@ pub const Lowerer = struct {
         const here = termAt(current, frame.prefix) orelse return false;
         const relation = self.relationForTerm(here) orelse return false;
         const end_expr = (try self.termToExpr(here)) orelse return false;
+        const base = self.params;
+        defer self.params = base;
+        self.params = (try self.paramsAt(
+            base,
+            frame.start_root,
+            frame.prefix,
+        )) orelse return false;
         frame.label = (try self.emitLine(
             try self.relIds(relation, frame.start_expr, end_expr),
             relation.trans_id,

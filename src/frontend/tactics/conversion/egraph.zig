@@ -100,6 +100,29 @@ pub const BlockedLift = struct {
     restriction: Restriction,
 };
 
+/// A bound position of a head beneath which one part of the statement's
+/// surroundings may not mention the variable bound there. The parts are
+/// the driver's (a frame's parameters, by index); the graph only keeps
+/// facts resting on such a part from being cited where it is cut down.
+pub const ScopedSlot = struct {
+    bound_slot: u32,
+    part: u32,
+};
+
+/// A citation `explain` refused: pool fact `pool_index` rests on a part
+/// of the surroundings that mentions a variable bound where it is cited,
+/// by a head above the step or by the rule whose premise it proves.
+pub const OutOfScope = struct {
+    origin: Origin,
+    pool_index: u32,
+
+    pub const Origin = union(enum) {
+        head: u32,
+        /// Caller tag, as `Rule.rule_id`.
+        rule: u32,
+    };
+};
+
 /// One enrolled `@conversion` orientation. `match_side` is e-matched;
 /// `target_side` is instantiated over the resulting substitution and
 /// unioned with the matched class. The caller guarantees `match_side` is an
@@ -148,6 +171,10 @@ pub const Rule = struct {
     /// match whose premises do not all discharge is deferred: not
     /// applied, not recorded as applied, re-checked next iteration.
     premises: []const Premise = &.{},
+    /// Bound binders (`bound_slot`) a part of the surroundings may not
+    /// mention in an instance: the premises are proved where that part
+    /// is cut down, as beneath a head with `EGraph.scoped_slots`.
+    scoped: []const ScopedSlot = &.{},
 
     pub const Premise = struct {
         template: TemplateExpr,
@@ -572,6 +599,14 @@ pub const EGraph = struct {
     /// that call returned null, where the driver names it in the miss
     /// report.
     explain_blocked: ?BlockedLift = null,
+    /// Per head: its `ScopedSlot`s. Heads without an entry scope nothing.
+    scoped_slots: std.AutoArrayHashMapUnmanaged(u32, []const ScopedSlot) = .{},
+    /// Per pool fact, per part of the surroundings: the leaves of what
+    /// the fact rests on there. Empty when no head scopes anything.
+    fact_scopes: []const []const []const LeafId = &.{},
+    /// The first citation the last `explain` call refused for a
+    /// `scoped_slots` entry; as `explain_blocked`.
+    explain_out_of_scope: ?OutOfScope = null,
     /// Binary heads certified assoc+comm: applications intern as sorted
     /// bags. The driver must only police heads that are congruence-gated
     /// (`congr_heads`) and have no bound positions — extraction lifts
@@ -4132,6 +4167,7 @@ pub const EGraph = struct {
         opts: ExplainOptions,
     ) !?[]const Step {
         self.explain_blocked = null;
+        self.explain_out_of_scope = null;
         const from_class = self.nodes.items[from.node].class;
         const to_class = self.nodes.items[to.node].class;
         if (!self.sameClass(from_class, to_class)) return null;

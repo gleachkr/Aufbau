@@ -25,7 +25,10 @@ const Context = types.Context;
 const NameExprMap = types.NameExprMap;
 const lowering = @import("./lowerer.zig");
 const ConversionRules = @import("./rules.zig").ConversionRules;
+const ConversionRule = @import("./rules.zig").ConversionRule;
 const Lowerer = lowering.Lowerer;
+const CongrMap = lowering.CongrMap;
+const AcuiBag = @import("../../acui_bag.zig");
 
 /// The certificates backing one AC-absorbed operator: the `@conversion
 /// comm`/`assoc` theorems the lowering cites for re-treeing chains.
@@ -45,6 +48,8 @@ pub const AcCertMap = std.AutoArrayHashMapUnmanaged(u32, AcCert);
 fn buildAcCerts(
     work: std.mem.Allocator,
     context: *const Context,
+    frame: u32,
+    congr: *const CongrMap,
 ) !AcCertMap {
     const Partial = struct {
         comm: ?u32 = null,
@@ -54,6 +59,7 @@ fn buildAcCerts(
     var partial: std.AutoArrayHashMapUnmanaged(u32, Partial) = .{};
     const enrolled = ConversionRules.of(context.provider_states);
     for (enrolled.conversions.items) |conv| {
+        if (conv.frame != frame) continue;
         if (conv.role == .none or conv.role == .alpha) continue;
         const head = conv.head_term_id orelse continue;
         const gop = try partial.getOrPut(work, head);
@@ -75,7 +81,7 @@ fn buildAcCerts(
         const head = entry.key_ptr.*;
         const p = entry.value_ptr.*;
         if (p.comm == null or p.assoc == null) continue;
-        if (!context.registry.congr_by_head.contains(head)) continue;
+        if (!congr.contains(head)) continue;
         try certs.put(work, head, .{
             .comm_rule_id = p.comm.?,
             .assoc_rule_id = p.assoc.?,
@@ -102,8 +108,18 @@ pub fn defRuleTermId(rule_id: u32) ?u32 {
     return rule_id & ~def_rule_tag;
 }
 
-pub const BlockedCongrNames = struct {
+pub const ScopedFactNames = struct {
+    /// What binds the variable: a term above the step, or with `by_rule`
+    /// the rule whose premise the fact proves.
     head: []const u8,
+    by_rule: bool,
+    /// The fact as a proof line cites it.
+    fact: []const u8,
+};
+
+pub const BlockedCongrNames = struct {
+    /// Null when `rule` is the `@conversion` rule of the step itself.
+    head: ?[]const u8,
     rule: []const u8,
     /// The regular binder denied the variable.
     arg: []const u8,
@@ -127,6 +143,9 @@ pub const Result = struct {
     /// `EGraph.explain_blocked`); named in the failure report so the
     /// theory author can weigh relaxing it.
     blocked_congr: ?BlockedCongrNames = null,
+    /// A fact the found conversion cites beneath a binder whose variable
+    /// the fact's context mentions (see `EGraph.explain_out_of_scope`).
+    scoped_fact: ?ScopedFactNames = null,
     /// A pool formula shares the goal's e-class, but no proof chain could
     /// be extracted or lowered from it. Keeps the failure report honest: a
     /// saturated outcome with this flag set is NOT a forced negative.
@@ -175,18 +194,23 @@ pub fn run(
     // Heads certified assoc+comm absorb those laws into bag interning;
     // their certificate theorems are cited by the lowering instead of
     // being enrolled for saturation.
-    var ac_certs = try buildAcCerts(work, context);
+    // The goal read as a statement in a relation's frame fixes the
+    // call's parameters: its rules, relations and congruences are that
+    // frame's, and every line written stands at those parameters.
+    const call = try readCall(work, context, theorem, goal);
+    const congr = try callCongruences(work, context, call.frame);
+    var ac_certs = try buildAcCerts(work, context, call.frame, &congr);
 
     // Registered relation heads: pool entries with one of these at the top
     // are proven `rel(lhs, rhs)` facts whose sides may be unioned, and a
     // rule hypothesis with one at the top is an equational premise. Set
     // semantics, so hash-map iteration order is fine.
     var rel_heads: std.AutoArrayHashMapUnmanaged(u32, void) = .{};
-    var sort_it = context.registry.relations.keyIterator();
-    while (sort_it.next()) |sort_name| {
-        const relation = context.registry.resolveRelation(
+    for (context.registry.relations.items) |bundle| {
+        const relation = context.registry.resolveRelationAt(
             context.env,
-            sort_name.*,
+            bundle.sort_name,
+            call.frame,
         ) orelse continue;
         try rel_heads.put(work, relation.rel_term_id, {});
     }
@@ -197,6 +221,7 @@ pub fn run(
     // matches the verifier's disjointness conditions can accept.
     var rules: std.ArrayListUnmanaged(egraph.Rule) = .empty;
     for (enrolled.conversions.items) |conv| {
+        if (conv.frame != call.frame) continue;
         if (conv.role != .none and conv.role != .alpha) {
             const head = conv.head_term_id orelse continue;
             if (ac_certs.contains(head)) continue;
@@ -210,7 +235,7 @@ pub fn run(
         // across the class). Shared by both orientations.
         const premises = try work.alloc(egraph.Rule.Premise, conv.premises.len);
         for (conv.premises, 0..) |hyp, idx| {
-            premises[idx] = premiseFor(context, &rel_heads, decl, hyp);
+            premises[idx] = premiseFor(context, &rel_heads, call.frame, decl, hyp);
         }
         const restricted = try ruleRestrictions(work, decl.args);
         // Alpha rules enroll their match orientation only, flagged for
@@ -242,6 +267,7 @@ pub fn run(
             .bound_slots = restricted.bound_slots.items,
             .restrictions = restricted.restrictions.items,
             .premises = premises,
+            .scoped = try ruleScopes(work, conv.scoped),
         });
         if (conv.rtl) try rules.append(work, .{
             .rule_id = conv.rule_id,
@@ -252,6 +278,7 @@ pub fn run(
             .bound_slots = restricted.bound_slots.items,
             .restrictions = restricted.restrictions.items,
             .premises = premises,
+            .scoped = try ruleScopes(work, conv.scoped),
         });
     }
     // Enrolled defs: the def's own equation `rel(definiens, head args)` as
@@ -302,6 +329,7 @@ pub fn run(
     // rules; the fold's shared apply path runs the same dep gate, and a
     // dep-deferred designated redex stays unconsumed.
     for (enrolled.computes.items) |comp| {
+        if (comp.frame != call.frame) continue;
         const decl = &context.env.rules.items[comp.rule_id];
         const restricted = try ruleRestrictions(work, decl.args);
         try rules.append(work, .{
@@ -321,6 +349,7 @@ pub fn run(
     {
         var partial: std.AutoArrayHashMapUnmanaged(u32, void) = .{};
         for (enrolled.conversions.items) |conv| {
+            if (conv.frame != call.frame) continue;
             if (conv.role == .none or conv.role == .alpha) continue;
             const head = conv.head_term_id orelse continue;
             if (ac_certs.contains(head)) continue;
@@ -332,17 +361,24 @@ pub fn run(
     var eg = egraph.EGraph.init(work);
     // The congruence gate: only heads with a `@congr` proof step may drive
     // congruence unions. Set semantics, so hash-map iteration order is fine.
-    var congr_it = context.registry.congr_by_head.iterator();
-    while (congr_it.next()) |entry| {
-        const head = entry.key_ptr.*;
+    for (congr.keys(), congr.values()) |head, entry| {
         try eg.congr_heads.put(work, head, {});
         const restrictions = try congrRestrictions(
             work,
             context.env.terms.items[head].args,
-            context.env.rules.items[entry.value_ptr.rule_id].args,
+            context.env.rules.items[entry.rule_id].args,
+            entry.args,
         );
         if (restrictions.len != 0) {
             try eg.congr_restrictions.put(work, head, restrictions);
+        }
+        if (entry.scoped.len != 0) {
+            const slots = try work.alloc(egraph.ScopedSlot, entry.scoped.len);
+            for (entry.scoped, slots) |scoped, *slot| slot.* = .{
+                .bound_slot = @intCast(scoped.arg),
+                .part = @intCast(scoped.param),
+            };
+            try eg.scoped_slots.put(work, head, slots);
         }
     }
     for (ac_certs.keys()) |head| {
@@ -388,7 +424,7 @@ pub fn run(
             );
         }
     }
-    const goal_term = (try addExpr(&eg, context.env, theorem, goal)) orelse {
+    const goal_term = (try addExpr(&eg, context.env, theorem, call.body)) orelse {
         return result;
     };
 
@@ -397,25 +433,25 @@ pub fn run(
     // of the goal seed, so this adds no nodes). If saturation joins their
     // classes the line is provable with no pool reference at all. The
     // sides are never unioned up front — that would assume the goal.
-    const eq_sides = goalEqSides(theorem, goal, &rel_heads, goal_term);
+    const eq_sides = goalEqSides(theorem, call.body, &rel_heads, goal_term);
     result.equation_goal = eq_sides != null;
 
-    const pool = try Refs.buildReferencePool(work, context, theorem);
+    const pool = try collectFacts(work, context, theorem, call);
     result.pool_size = pool.len;
     var pool_terms = try work.alloc(?*const egraph.Term, pool.len);
-    var pool_exprs = try work.alloc(?ExprId, pool.len);
     for (pool, 0..) |entry, idx| {
-        const expr = Refs.sourceRefExpr(context, theorem, entry.ref) catch {
+        const expr = entry.expr orelse {
             pool_terms[idx] = null;
-            pool_exprs[idx] = null;
             continue;
         };
-        pool_exprs[idx] = expr;
         pool_terms[idx] = try addExpr(&eg, context.env, theorem, expr);
         // Every pool entry is a proven formula: its class discharges
         // fact premises of conditional rules, and congruence spreads
         // that to every formula the class comes to hold.
         if (pool_terms[idx]) |term| try eg.addFact(term, @intCast(idx));
+    }
+    if (eg.scoped_slots.count() != 0) {
+        eg.fact_scopes = try factScopes(work, theorem, call, pool);
     }
 
     // Local equations: a pool entry shaped `rel(lhs, rhs)` is itself a
@@ -470,9 +506,12 @@ pub fn run(
         .context = context,
         .theorem = theorem,
         .eg = &eg,
-        .pool = pool,
+        .facts = pool,
+        .frame = call.frame,
+        .params = call.params,
+        .congr = &congr,
         .ac_certs = &ac_certs,
-        .goal_expr = goal,
+        .goal_expr = call.body,
         .target_line = target_line,
     };
 
@@ -537,7 +576,7 @@ pub fn run(
                     eqSidesConverged(&eg, eq_sides);
                 return result;
             };
-            extract_sides = goalEqSides(theorem, goal, &rel_heads, extract_goal);
+            extract_sides = goalEqSides(theorem, call.body, &rel_heads, extract_goal);
             const refreshed = try work.alloc(?*const egraph.Term, pool.len);
             for (pool_terms, 0..) |maybe_seed, idx| {
                 refreshed[idx] = if (maybe_seed) |seed|
@@ -549,12 +588,7 @@ pub fn run(
         }
 
         const goal_class = termClass(&eg, extract_goal);
-        for (
-            pool,
-            extract_pool,
-            pool_exprs,
-            0..,
-        ) |entry, maybe_term, maybe_expr, idx| {
+        for (pool, extract_pool, 0..) |entry, maybe_term, idx| {
             const ref_term = maybe_term orelse {
                 // The seed term could not be re-paired (a member's class
                 // drifted away from every child). If the seed-time term
@@ -578,23 +612,24 @@ pub fn run(
                 .{},
             )) orelse {
                 result.convertible_unlowered = true;
-                noteExplainBlocked(&result, context, &eg);
+                noteExplainBlocked(&result, context, &congr, &eg);
+                try noteOutOfScope(&result, work, context, pool, &eg);
                 continue;
             };
             const lowered = try lowerBothOrientations(
                 lowerer_proto,
                 block_lines,
                 .{ .pool = .{
-                    .ref = entry.ref,
+                    .fact = @intCast(idx),
                     .ref_term = ref_term,
                     .goal_term = extract_goal,
-                    .ref_expr = maybe_expr.?,
+                    .ref_expr = entry.expr.?,
                 } },
                 steps,
             );
             if (lowered.best) |fragment| {
                 result.fragment = fragment;
-                result.via = try lowering.renderRefText(work, entry.ref);
+                result.via = try factText(work, context, entry);
                 return result;
             }
             result.convertible_unlowered = true;
@@ -641,7 +676,8 @@ pub fn run(
                     noteBlockedCongr(&result, context.env, lowered.blocked_congr);
                 } else {
                     result.convertible_unlowered = true;
-                    noteExplainBlocked(&result, context, &eg);
+                    noteExplainBlocked(&result, context, &congr, &eg);
+                    try noteOutOfScope(&result, work, context, pool, &eg);
                 }
             } else if (eqSidesConverged(&eg, eq_sides)) {
                 // The extraction rebuild re-spliced the sides into
@@ -675,7 +711,8 @@ pub fn run(
 /// line is transported from, or the goal's own equation sides.
 const LowerJob = union(enum) {
     pool: struct {
-        ref: ProofScript.Ref,
+        /// The fact's place in the call's pool.
+        fact: u32,
         ref_term: *const egraph.Term,
         goal_term: *const egraph.Term,
         ref_expr: ExprId,
@@ -742,24 +779,19 @@ fn ruleRestrictions(
 
 /// The (bound, regular) argument pairs of a head term that its `@congr`
 /// rule keeps apart: the rule's old or new binder for the regular argument
-/// lacks the dep bit of the bound one. Binder layout as enrollment
-/// validates it — one binder per bound argument, an old/new pair per
-/// regular one, in argument order.
+/// lacks the dep bit of the bound one. `layout` gives the rule's old and
+/// new binder for each argument; the rule's bound binders come in the
+/// order of the head's bound arguments, so one ordinal indexes both.
 fn congrRestrictions(
     work: std.mem.Allocator,
     term_args: []const ArgInfo,
     rule_args: []const ArgInfo,
+    layout: []const [2]usize,
 ) ![]const egraph.Restriction {
     var out: std.ArrayListUnmanaged(egraph.Restriction) = .empty;
-    var binder_idx: usize = 0;
-    for (term_args, 0..) |term_arg, term_slot| {
-        if (term_arg.bound) {
-            binder_idx += 1;
-            continue;
-        }
-        const allowed = rule_args[binder_idx].deps &
-            rule_args[binder_idx + 1].deps;
-        binder_idx += 2;
+    for (term_args, layout, 0..) |term_arg, pair, term_slot| {
+        if (term_arg.bound) continue;
+        const allowed = rule_args[pair[0]].deps & rule_args[pair[1]].deps;
         var bound_ordinal: u6 = 0;
         for (term_args, 0..) |bound_arg, bound_slot| {
             if (!bound_arg.bound) continue;
@@ -775,6 +807,19 @@ fn congrRestrictions(
     return out.items;
 }
 
+/// A rule's `ConversionRule.scoped` as the graph reads it.
+fn ruleScopes(
+    work: std.mem.Allocator,
+    scoped: []const ConversionRule.Scoped,
+) ![]const egraph.ScopedSlot {
+    const out = try work.alloc(egraph.ScopedSlot, scoped.len);
+    for (scoped, out) |entry, *slot| slot.* = .{
+        .bound_slot = entry.bound,
+        .part = @intCast(entry.param),
+    };
+    return out;
+}
+
 /// Name a refused congruence in the failure report; the first one found
 /// wins.
 fn noteBlockedCongr(
@@ -786,11 +831,101 @@ fn noteBlockedCongr(
     const blocked = maybe_blocked orelse return;
     const rule = &env.rules.items[blocked.rule_id];
     result.blocked_congr = .{
-        .head = env.terms.items[blocked.head].name,
+        .head = if (blocked.head) |head| env.terms.items[head].name else null,
         .rule = rule.name,
         .arg = rule.arg_names[blocked.arg_idx] orelse "_",
         .bound = rule.arg_names[blocked.bound_idx] orelse "_",
     };
+}
+
+/// A fact as the report names it: its reference, or the rule proving a
+/// context member.
+fn factText(
+    work: std.mem.Allocator,
+    context: *const Context,
+    fact: lowering.Fact,
+) ![]const u8 {
+    return switch (fact.source) {
+        .ref => |stated| try lowering.renderRefText(work, stated.ref),
+        .hypothesis => |hyp| context.env.rules.items[hyp.rule_id].name,
+    };
+}
+
+/// Name the citation the last failed `explain` refused; the first one
+/// found wins.
+fn noteOutOfScope(
+    result: *Result,
+    work: std.mem.Allocator,
+    context: *const Context,
+    pool: []const lowering.Fact,
+    eg: *const egraph.EGraph,
+) !void {
+    if (result.scoped_fact != null) return;
+    const miss = eg.explain_out_of_scope orelse return;
+    result.scoped_fact = .{
+        .head = switch (miss.origin) {
+            .head => |head| context.env.terms.items[head].name,
+            .rule => |rule_id| context.env.rules.items[rule_id].name,
+        },
+        .by_rule = miss.origin == .rule,
+        .fact = try factText(work, context, pool[miss.pool_index]),
+    };
+}
+
+/// For each fact, per parameter of the call's frame: the leaves of what
+/// the fact rests on there (the parameter a line is stated at, or the
+/// context member a hypothesis rule proves).
+fn factScopes(
+    work: std.mem.Allocator,
+    theorem: *const TheoremContext,
+    call: Call,
+    pool: []const lowering.Fact,
+) ![]const []const []const egraph.LeafId {
+    const out = try work.alloc([]const []const egraph.LeafId, pool.len);
+    for (pool, out) |fact, *fact_out| {
+        const parts = try work.alloc([]const egraph.LeafId, call.params.len);
+        for (parts) |*part| part.* = &.{};
+        switch (fact.source) {
+            .ref => |stated| for (stated.params, parts) |param, *part| {
+                part.* = try exprLeaves(work, theorem, param);
+            },
+            .hypothesis => |hyp| {
+                parts[hyp.param] = try exprLeaves(work, theorem, hyp.member);
+            },
+        }
+        fact_out.* = parts;
+    }
+    return out;
+}
+
+fn exprLeaves(
+    work: std.mem.Allocator,
+    theorem: *const TheoremContext,
+    expr: ExprId,
+) ![]const egraph.LeafId {
+    var out: std.ArrayListUnmanaged(egraph.LeafId) = .empty;
+    try collectLeaves(work, theorem, expr, &out);
+    return out.items;
+}
+
+fn collectLeaves(
+    work: std.mem.Allocator,
+    theorem: *const TheoremContext,
+    expr: ExprId,
+    out: *std.ArrayListUnmanaged(egraph.LeafId),
+) !void {
+    switch (theorem.interner.node(expr).*) {
+        .variable => |var_id| {
+            const leaf = leafIdFor(var_id);
+            if (std.mem.indexOfScalar(egraph.LeafId, out.items, leaf) == null) {
+                try out.append(work, leaf);
+            }
+        },
+        .app => |app| for (app.args) |arg| {
+            try collectLeaves(work, theorem, arg, out);
+        },
+        .placeholder => {},
+    }
 }
 
 /// Name the lift the last failed `explain` refused, mapped from the
@@ -798,10 +933,11 @@ fn noteBlockedCongr(
 fn noteExplainBlocked(
     result: *Result,
     context: *const Context,
+    congr_map: *const CongrMap,
     eg: *const egraph.EGraph,
 ) void {
     const lift = eg.explain_blocked orelse return;
-    const congr = context.registry.congr_by_head.get(lift.head) orelse return;
+    const congr = congr_map.get(lift.head) orelse return;
     const term_args = context.env.terms.items[lift.head].args;
     const rule_args = context.env.rules.items[congr.rule_id].args;
     const bound_slot = lift.restriction.bound_slot;
@@ -810,23 +946,177 @@ fn noteExplainBlocked(
         if (arg.bound) ordinal += 1;
     }
     // Name whichever of the old/new pair is denied the variable.
-    var arg_idx = congrBinderIndex(term_args, lift.restriction.term_slot);
-    if ((rule_args[arg_idx].deps >> ordinal) & 1 != 0) arg_idx += 1;
+    const pair = congr.args[lift.restriction.term_slot];
+    const arg_idx = if ((rule_args[pair[0]].deps >> ordinal) & 1 != 0) pair[1] else pair[0];
     noteBlockedCongr(result, context.env, .{
         .head = lift.head,
         .rule_id = congr.rule_id,
         .arg_idx = arg_idx,
-        .bound_idx = congrBinderIndex(term_args, bound_slot),
+        .bound_idx = congr.args[bound_slot][0],
     });
 }
 
-/// The `@congr` binder for head argument `slot` (the old one of a regular
-/// argument's pair): one binder per bound argument, an old/new pair per
-/// regular one, in argument order.
-fn congrBinderIndex(term_args: []const ArgInfo, slot: u32) usize {
-    var idx: usize = 0;
-    for (term_args[0..slot]) |arg| idx += if (arg.bound) 1 else 2;
-    return idx;
+/// The frame a `conversion?` call runs in: the goal's parameters and
+/// what it states inside the frame.
+const Call = struct {
+    /// Zero when the goal is in no relation's frame: the call is over
+    /// bare relations and `body` is the goal itself.
+    frame: u32,
+    params: []const ExprId,
+    body: ExprId,
+};
+
+fn readCall(
+    work: std.mem.Allocator,
+    context: *const Context,
+    theorem: *const TheoremContext,
+    goal: ExprId,
+) !Call {
+    for (context.registry.frames.items, 1..) |stated, id| {
+        const found = try work.alloc(?ExprId, stated.params);
+        const body = stated.matchExpr(theorem, goal, found) orelse continue;
+        const params = try work.alloc(ExprId, found.len);
+        for (found, params) |param, *out| out.* = param.?;
+        return .{ .frame = @intCast(id), .params = params, .body = body };
+    }
+    return .{ .frame = 0, .params = &.{}, .body = goal };
+}
+
+/// The `@congr` rule of each head in the call's frame, with its binder
+/// layout. A bare `@congr` rule has one binder per bound argument and an
+/// old/new pair per regular one, in argument order.
+fn callCongruences(
+    work: std.mem.Allocator,
+    context: *const Context,
+    frame: u32,
+) !CongrMap {
+    var out: CongrMap = .{};
+    if (frame != 0) {
+        for (context.registry.framed_congr.items) |entry| {
+            if (entry.frame != frame) continue;
+            // A parameter binder without a bound binder's dep bit: the
+            // context there may not mention the variable.
+            const term_args = context.env.terms.items[entry.head_term_id].args;
+            const rule_args = context.env.rules.items[entry.rule_id].args;
+            var scoped: std.ArrayListUnmanaged(lowering.Congr.Scoped) = .empty;
+            for (entry.params, 0..) |binder, param| {
+                for (term_args, entry.args, 0..) |term_arg, pair, arg| {
+                    if (!term_arg.bound) continue;
+                    var ordinal: u6 = 0;
+                    for (rule_args[0..pair[0]]) |rule_arg| {
+                        if (rule_arg.bound) ordinal += 1;
+                    }
+                    if ((rule_args[binder].deps >> ordinal) & 1 == 0) {
+                        try scoped.append(work, .{ .param = param, .arg = arg });
+                    }
+                }
+            }
+            try out.put(work, entry.head_term_id, .{
+                .rule_id = entry.rule_id,
+                .params = entry.params,
+                .args = entry.args,
+                .scoped = scoped.items,
+            });
+        }
+        return out;
+    }
+    var it = context.registry.congr_by_head.iterator();
+    while (it.next()) |entry| {
+        const term_args = context.env.terms.items[entry.key_ptr.*].args;
+        const args = try work.alloc([2]usize, term_args.len);
+        var binder: usize = 0;
+        for (term_args, args) |term_arg, *pair| {
+            if (term_arg.bound) {
+                pair.* = .{ binder, binder };
+                binder += 1;
+            } else {
+                pair.* = .{ binder, binder + 1 };
+                binder += 2;
+            }
+        }
+        try out.put(work, entry.key_ptr.*, .{
+            .rule_id = entry.value_ptr.rule_id,
+            .params = &.{},
+            .args = args,
+        });
+    }
+    return out;
+}
+
+/// The proven formulas a call may use, each with where it comes from.
+/// Over bare relations these are the lines and hypotheses in scope. In
+/// a frame they are the ones stated at the goal's parameters or at a
+/// smaller context a `@conversion weaken` rule lifts from, then the
+/// members of the goal's context that a `@conversion hypothesis` rule
+/// proves.
+fn collectFacts(
+    work: std.mem.Allocator,
+    context: *const Context,
+    theorem: *TheoremContext,
+    call: Call,
+) ![]const lowering.Fact {
+    var out: std.ArrayListUnmanaged(lowering.Fact) = .empty;
+    const pool = try Refs.buildReferencePool(work, context, theorem);
+    const enrolled = ConversionRules.of(context.provider_states);
+    const stated = context.registry.frame(call.frame);
+    const found = try work.alloc(?ExprId, stated.params);
+    entries: for (pool) |entry| {
+        const maybe_expr: ?ExprId = Refs.sourceRefExpr(context, theorem, entry.ref) catch null;
+        if (call.frame == 0) {
+            try out.append(work, .{
+                .expr = maybe_expr,
+                .source = .{ .ref = .{ .ref = entry.ref } },
+            });
+            continue;
+        }
+        const expr = maybe_expr orelse continue;
+        const body = stated.matchExpr(theorem, expr, found) orelse continue;
+        const params = try work.alloc(ExprId, found.len);
+        for (found, call.params, params, 0..) |have, want, *param_out, param| {
+            const fit = try lowering.paramFit(
+                work,
+                context,
+                theorem,
+                call.frame,
+                param,
+                have.?,
+                want,
+            );
+            if (fit == .no) continue :entries;
+            param_out.* = have.?;
+        }
+        try out.append(work, .{
+            .expr = body,
+            .source = .{ .ref = .{ .ref = entry.ref, .params = params } },
+        });
+    }
+    if (call.frame == 0) return out.items;
+    for (enrolled.facts.items) |rule| {
+        if (rule.kind != .hypothesis or rule.frame != call.frame) continue;
+        const combiner = AcuiBag.Combiner.of(context.registry, context.env, rule.combiner) orelse continue;
+        var members: std.ArrayListUnmanaged(ExprId) = .empty;
+        try combiner.spine().collect(work, theorem, call.params[rule.param], &members);
+        for (members.items, 0..) |member, idx| {
+            if (std.mem.indexOfScalar(ExprId, members.items[0..idx], member) != null) continue;
+            const expr = if (rule.coercion) |coercion|
+                switch (theorem.interner.node(member).*) {
+                    .app => |app| if (app.term_id == coercion and app.args.len == 1)
+                        app.args[0]
+                    else
+                        continue,
+                    else => continue,
+                }
+            else
+                member;
+            try out.append(work, .{ .expr = expr, .source = .{ .hypothesis = .{
+                .rule_id = rule.rule_id,
+                .param = rule.param,
+                .combiner = rule.combiner,
+                .member = member,
+            } } });
+        }
+    }
+    return out.items;
 }
 
 fn lowerBothOrientations(
@@ -840,7 +1130,7 @@ fn lowerBothOrientations(
     var result = DualLowering{
         .best = switch (job) {
             .pool => |ref| try lowerer.lower(
-                ref.ref,
+                ref.fact,
                 ref.ref_term,
                 ref.ref_expr,
                 steps,
@@ -866,7 +1156,7 @@ fn lowerBothOrientations(
     const reversed_steps = try reverseSteps(proto.work, steps);
     const reversed = switch (job) {
         .pool => |ref| try reversed_lowerer.lowerReversed(
-            ref.ref,
+            ref.fact,
             ref.goal_term,
             ref.ref_expr,
             reversed_steps,
@@ -977,6 +1267,7 @@ fn reverseSteps(
 fn premiseFor(
     context: *const Context,
     rel_heads: *const std.AutoArrayHashMapUnmanaged(u32, void),
+    frame: u32,
     decl: *const @import("../../env.zig").RuleDecl,
     hyp: TemplateExpr,
 ) egraph.Rule.Premise {
@@ -994,9 +1285,10 @@ fn premiseFor(
             null,
     };
     const class_level = if (sort_name) |name| blk: {
-        const relation = context.registry.resolveRelation(
+        const relation = context.registry.resolveRelationAt(
             context.env,
             name,
+            frame,
         ) orelse break :blk false;
         break :blk relation.transport_id != null;
     } else false;

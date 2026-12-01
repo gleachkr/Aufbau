@@ -263,6 +263,106 @@ test "compiler checks @relation members against the shapes proofs cite" {
     try compiler.check();
 }
 
+const framed_prelude =
+    \\delimiter $ ( ) $;
+    \\sort obj;
+    \\sort fml;
+    \\sort hyps;
+    \\provable sort seq;
+    \\term eq (a b: obj): fml;
+    \\term iff (p q: fml): fml;
+    \\term mem (a b: obj): fml;
+    \\term al {x: obj} (p: fml x): fml;
+    \\term same (p q: fml): seq;
+    \\term entails (G: hyps) (p: fml): seq;
+    \\
+;
+
+const framed_members =
+    \\--| @relation obj eq eq_refl eq_trans eq_sym _
+    \\axiom eq_refl (G: hyps) (a: obj): $ entails G (eq a a) $;
+    \\axiom eq_sym (G: hyps) (a b: obj): $ entails G (eq a b) $ > $ entails G (eq b a) $;
+    \\axiom eq_trans (a b c: obj) (G: hyps):
+    \\  $ entails G (eq a b) $ > $ entails G (eq b c) $ > $ entails G (eq a c) $;
+    \\--| @relation fml iff iff_refl iff_trans iff_sym iff_mp
+    \\axiom iff_refl (G: hyps) (p: fml): $ entails G (iff p p) $;
+    \\axiom iff_sym (G: hyps) (p q: fml): $ entails G (iff p q) $ > $ entails G (iff q p) $;
+    \\axiom iff_trans (G: hyps) (p q r: fml):
+    \\  $ entails G (iff p q) $ > $ entails G (iff q r) $ > $ entails G (iff p r) $;
+    \\axiom iff_mp (G: hyps) (p q: fml):
+    \\  $ entails G (iff p q) $ > $ entails G p $ > $ entails G q $;
+    \\
+;
+
+test "compiler accepts @relation laws stated in a frame" {
+    // A sort may hold one relation per frame: `same` bare and `iff`
+    // inside `entails G _`, both on `fml`.
+    var compiler = Compiler.init(
+        std.testing.allocator,
+        framed_prelude ++ framed_members ++
+            \\--| @relation fml same same_refl same_trans same_sym _
+            \\axiom same_refl (p: fml): $ same p p $;
+            \\axiom same_trans (p q r: fml): $ same p q $ > $ same q r $ > $ same p r $;
+            \\axiom same_sym (p q: fml): $ same p q $ > $ same q p $;
+            \\--| @congr
+            \\axiom mem_congr (G: hyps) (a a2 b b2: obj):
+            \\  $ entails G (eq a a2) $ > $ entails G (eq b b2) $ >
+            \\  $ entails G (iff (mem a b) (mem a2 b2)) $;
+            \\--| @congr
+            \\axiom al_congr (G: hyps) {x: obj} (p q: fml x):
+            \\  $ entails G (iff p q) $ > $ entails G (iff (al x p) (al x q)) $;
+            \\
+        ,
+    );
+    try compiler.check();
+}
+
+test "compiler checks framed @relation laws and @congr rules" {
+    // Every statement of a law stands at the same parameter.
+    try expectShapeError(framed_prelude ++
+        \\--| @relation obj eq eq_refl eq_trans eq_sym _
+        \\axiom eq_refl (G: hyps) (a: obj): $ entails G (eq a a) $;
+        \\axiom eq_sym (G H: hyps) (a b: obj): $ entails G (eq a b) $ > $ entails H (eq b a) $;
+    , error.RelationSymmShape, "eq_sym", "eq_sym");
+    // A law in another frame than the first one declared.
+    try expectShapeError(framed_prelude ++
+        \\--| @relation fml iff iff_refl iff_trans iff_sym _
+        \\axiom iff_refl (G: hyps) (p: fml): $ entails G (iff p p) $;
+        \\axiom iff_sym (p q: fml): $ same p q $ > $ same q p $;
+    , error.RelationSymmShape, "iff_sym", "iff_sym");
+    // `entails G _` holds a `fml`, so `eq` on `obj` has no transport.
+    try expectShapeError(framed_prelude ++
+        \\--| @relation obj eq eq_refl eq_trans eq_sym eq_mp
+        \\axiom eq_refl (G: hyps) (a: obj): $ entails G (eq a a) $;
+        \\axiom eq_mp (G: hyps) (a b: obj) (p: fml):
+        \\  $ entails G (eq a b) $ > $ entails G p $ > $ entails G p $;
+    , error.RelationTransportShape, "eq_mp", "eq_mp");
+    // The relation term must occur once in the law that fixes the frame.
+    try expectShapeError(framed_prelude ++
+        \\--| @relation fml iff iff_refl iff_trans iff_sym _
+        \\axiom iff_refl (G: hyps) (p: fml): $ entails G (iff (iff p p) (iff p p)) $;
+    , error.RelationReflShape, "iff_refl", "iff_refl");
+    // One relation per sort and frame.
+    try expectShapeError(framed_prelude ++ framed_members ++
+        \\term iff2 (p q: fml): fml;
+        \\--| @relation fml iff2 iff2_refl iff2_trans iff2_sym _
+        \\axiom iff2_refl (G: hyps) (p: fml): $ entails G (iff2 p p) $;
+    , error.DuplicateRelationForSort, "iff2_refl", "@relation fml iff2 iff2_refl iff2_trans iff2_sym _");
+    // A congruence premise at another parameter.
+    try expectShapeError(framed_prelude ++ framed_members ++
+        \\--| @congr
+        \\axiom mem_congr (G H: hyps) (a a2 b b2: obj):
+        \\  $ entails G (eq a a2) $ > $ entails H (eq b b2) $ >
+        \\  $ entails G (iff (mem a b) (mem a2 b2)) $;
+    , error.InvalidCongruenceAnnotation, "mem_congr", "@congr");
+    // A congruence premise by the wrong relation for its argument.
+    try expectShapeError(framed_prelude ++ framed_members ++
+        \\--| @congr
+        \\axiom al_congr (G: hyps) {x: obj} (p q: fml x):
+        \\  $ entails G (eq x x) $ > $ entails G (iff (al x p) (al x q)) $;
+    , error.CongruenceBinderOrderMismatch, "al_congr", "@congr");
+}
+
 test "compiler rejects @rewrite rules that are not bare relation steps" {
     try expectShapeError(relation_prelude ++ relation_members ++
         \\--| @rewrite

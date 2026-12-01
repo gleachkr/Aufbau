@@ -55,9 +55,46 @@ pub const ConversionRule = struct {
     /// fresh (rhs-only) bound binder. Meaningless for other roles.
     alpha_old_slot: u32 = 0,
     alpha_new_slot: u32 = 0,
-    /// The theorem's hypotheses, in declaration order (the rule's `hyps`
-    /// slice; always empty for a role rule).
+    /// The theorem's hypotheses, in declaration order (always empty for a
+    /// role rule); for a rule in a frame, what each states inside it.
     premises: []const TemplateExpr = &.{},
+    /// The frame the rule's statements stand in (`RewriteRegistry.frame`);
+    /// zero for a bare relation. A `conversion?` call uses the rules of
+    /// its goal's frame.
+    frame: u32 = 0,
+    /// For a rule in a frame: the bound binders a parameter of the frame
+    /// may not depend on. An instance holds only at a context that says
+    /// nothing about the variables bound there.
+    scoped: []const Scoped = &.{},
+
+    pub const Scoped = struct {
+        /// The frame parameter.
+        param: usize,
+        /// The rule binder holding it.
+        context: u32,
+        /// The bound binder it may not depend on.
+        bound: u32,
+    };
+};
+
+/// A `@conversion hypothesis` or `@conversion weaken` rule: where the
+/// facts of a `conversion?` call in a frame come from. `hypothesis`
+/// (`G, p ⇒ p`) makes every member of the goal's context a fact;
+/// `weaken` (`G ⇒ p > G, H ⇒ p`) lifts a line proved in a smaller
+/// context.
+pub const FactRule = struct {
+    pub const Kind = enum { hypothesis, weaken };
+
+    rule_id: u32,
+    frame: u32,
+    kind: Kind,
+    /// The frame parameter whose value the rule splits into parts.
+    param: usize,
+    /// The `@acui` combiner joining the parts.
+    combiner: u32,
+    /// For `hypothesis`: the term wrapping a fact as a member of the
+    /// parameter (a coercion), or null when the member is the fact.
+    coercion: ?u32 = null,
 };
 
 /// A `@conversion`-enrolled definition: the def's own equation
@@ -89,6 +126,8 @@ pub const ConversionRules = struct {
     /// ltr/rtl, role always .none) the egraph applies through its directed
     /// fold scheduler instead of general saturation.
     computes: std.ArrayListUnmanaged(ConversionRule) = .empty,
+    /// `@conversion hypothesis` and `@conversion weaken` rules.
+    facts: std.ArrayListUnmanaged(FactRule) = .empty,
 
     pub const state_spec = tactic.stateSpec(ConversionRules);
 
@@ -105,6 +144,7 @@ pub const ConversionRules = struct {
             .conversions = try self.conversions.clone(allocator),
             .defs = try self.defs.clone(allocator),
             .computes = try self.computes.clone(allocator),
+            .facts = try self.facts.clone(allocator),
         };
     }
 
@@ -149,6 +189,9 @@ fn handleConversion(_: ?*anyopaque, site: *const tactic.DirectiveSite) anyerror!
         return enrollDef(self, site, term_id, token);
     }
     const rule_id = env.getRuleId(site.name) orelse return;
+    if (std.meta.stringToEnum(FactRule.Kind, token)) |kind| {
+        return enrollFact(self, site, rule_id, kind);
+    }
 
     const role: ConversionRole = if (std.mem.eql(u8, token, "assoc"))
         .assoc
@@ -194,19 +237,17 @@ fn handleConversion(_: ?*anyopaque, site: *const tactic.DirectiveSite) anyerror!
         return error.ConversionRuleHasHypotheses;
     }
 
-    const app = switch (rule.concl) {
-        .app => |value| value,
-        else => return error.ConversionConclusionNotRelation,
-    };
-    if (app.args.len != 2) return error.ConversionConclusionNotRelation;
     // Proof extraction lowers a conversion chain with the relation's
     // refl/trans/symm/transport laws.
-    if (!site.registry.isRelationTerm(env, app.term_id)) {
-        return error.ConversionMissingRelation;
-    }
-
-    const lhs = app.args[0];
-    const rhs = app.args[1];
+    const stated = (try readStated(site, rule)) orelse return switch (rule.concl) {
+        .app => |app| if (app.args.len == 2)
+            error.ConversionMissingRelation
+        else
+            error.ConversionConclusionNotRelation,
+        .binder => error.ConversionConclusionNotRelation,
+    };
+    const lhs = stated.lhs;
+    const rhs = stated.rhs;
 
     // Role certificates are validated against the exact law shape
     // (before the generic orientation checks, whose validity the shape
@@ -230,8 +271,7 @@ fn handleConversion(_: ?*anyopaque, site: *const tactic.DirectiveSite) anyerror!
         // A registered @relation head must stay a plain application:
         // local equations cite `rel(lhs, rhs)` nodes directly, and an
         // absorbed relation would intern them as bags.
-        var rel_it = site.registry.relations.valueIterator();
-        while (rel_it.next()) |relation| {
+        for (site.registry.relations.items) |relation| {
             const rel_id = env.term_names.get(
                 relation.rel_term_name,
             ) orelse continue;
@@ -251,8 +291,8 @@ fn handleConversion(_: ?*anyopaque, site: *const tactic.DirectiveSite) anyerror!
     // An alpha rule fails generic coverage by design (the fresh binder
     // is rhs-only); its shape validation above stands in.
     if (role != .alpha) {
-        if (ltr) try validateConversionOrientation(lhs, rhs, rule.hyps);
-        if (rtl) try validateConversionOrientation(rhs, lhs, rule.hyps);
+        if (ltr) try validateConversionOrientation(lhs, rhs, stated.premises);
+        if (rtl) try validateConversionOrientation(rhs, lhs, stated.premises);
     }
 
     try self.conversions.append(allocator, .{
@@ -266,8 +306,181 @@ fn handleConversion(_: ?*anyopaque, site: *const tactic.DirectiveSite) anyerror!
         .head_term_id = head_term_id,
         .alpha_old_slot = alpha_slots[0],
         .alpha_new_slot = alpha_slots[1],
-        .premises = rule.hyps,
+        .premises = stated.premises,
+        .frame = stated.frame,
+        .scoped = stated.scoped,
     });
+}
+
+/// A rule's conclusion read as a relation statement, and its hypotheses
+/// read in the same frame.
+const Stated = struct {
+    frame: u32,
+    lhs: TemplateExpr,
+    rhs: TemplateExpr,
+    premises: []const TemplateExpr,
+    scoped: []const ConversionRule.Scoped = &.{},
+};
+
+/// Null when the conclusion is no statement of a registered relation. A
+/// rule in a frame holds at any parameter: the parameters are distinct
+/// regular binders, and every hypothesis stands in the frame at the same
+/// ones.
+fn readStated(site: *const tactic.DirectiveSite, rule: *const RuleDecl) !?Stated {
+    const allocator = site.states.allocator;
+    const statement = (try site.registry.relationStatement(
+        allocator,
+        site.env,
+        rule.concl,
+    )) orelse return null;
+    if (statement.frame == 0) return .{
+        .frame = 0,
+        .lhs = statement.lhs,
+        .rhs = statement.rhs,
+        .premises = rule.hyps,
+    };
+    for (statement.params, 0..) |param, idx| {
+        const binder = bareBinder(param) orelse return error.ConversionStatementFrame;
+        if (rule.args[binder].bound) return error.ConversionStatementFrame;
+        for (statement.params[0..idx]) |earlier| {
+            if (earlier.eql(param)) return error.ConversionStatementFrame;
+        }
+    }
+    const stated = site.registry.frame(statement.frame);
+    const premises = try allocator.alloc(TemplateExpr, rule.hyps.len);
+    const found = try allocator.alloc(?TemplateExpr, stated.params);
+    defer allocator.free(found);
+    for (rule.hyps, premises) |hyp, *out| {
+        out.* = stated.matchTemplate(hyp, found) orelse
+            return error.ConversionStatementFrame;
+        for (found, statement.params) |hyp_param, param| {
+            if (!hyp_param.?.eql(param)) return error.ConversionStatementFrame;
+        }
+    }
+    var scoped: std.ArrayListUnmanaged(ConversionRule.Scoped) = .empty;
+    for (statement.params, 0..) |param, idx| {
+        const context = bareBinder(param).?;
+        var ordinal: u6 = 0;
+        for (rule.args, 0..) |arg, bound| {
+            if (!arg.bound) continue;
+            if ((rule.args[context].deps >> ordinal) & 1 == 0) {
+                try scoped.append(allocator, .{
+                    .param = idx,
+                    .context = @intCast(context),
+                    .bound = @intCast(bound),
+                });
+            }
+            ordinal += 1;
+        }
+    }
+    return .{
+        .frame = statement.frame,
+        .lhs = statement.lhs,
+        .rhs = statement.rhs,
+        .premises = premises,
+        .scoped = try scoped.toOwnedSlice(allocator),
+    };
+}
+
+/// Enroll a `@conversion hypothesis` or `@conversion weaken` rule: the
+/// first registered frame the rule has the mode's shape in.
+fn enrollFact(
+    self: *ConversionRules,
+    site: *const tactic.DirectiveSite,
+    rule_id: u32,
+    kind: FactRule.Kind,
+) !void {
+    const allocator = site.states.allocator;
+    const rule = &site.env.rules.items[rule_id];
+    for (self.facts.items) |existing| {
+        if (existing.rule_id == rule_id) return error.DuplicateConversionAnnotation;
+    }
+    if (rule.hyps.len != @intFromBool(kind == .weaken)) return error.ConversionFactShape;
+    for (site.registry.frames.items, 1..) |stated, id| {
+        const found = try allocator.alloc(?TemplateExpr, 2 * stated.params);
+        defer allocator.free(found);
+        if (factRuleIn(site, rule, kind, stated, found)) |shape| {
+            try self.facts.append(allocator, .{
+                .rule_id = rule_id,
+                .frame = @intCast(id),
+                .kind = kind,
+                .param = shape.param,
+                .combiner = shape.combiner,
+                .coercion = shape.coercion,
+            });
+            return;
+        }
+    }
+    return error.ConversionFactShape;
+}
+
+const FactShape = struct { param: usize, combiner: u32, coercion: ?u32 };
+
+/// The shape of `rule` as a fact rule in the frame `stated`, or null.
+/// The conclusion is the frame around a bare binder `p`. One parameter
+/// is an `@acui` combiner of two parts and the others are bare binders.
+/// For `hypothesis` one part is `p`, or `p` under a one-argument term.
+/// For `weaken` the one premise is the frame around `p` at bare
+/// binders, one part is the premise's binder at that parameter, and the
+/// other parameters are the premise's.
+fn factRuleIn(
+    site: *const tactic.DirectiveSite,
+    rule: *const RuleDecl,
+    kind: FactRule.Kind,
+    stated: @import("../../rewrite_registry.zig").RelationFrame,
+    found: []?TemplateExpr,
+) ?FactShape {
+    const concl_params = found[0..stated.params];
+    const premise_params = found[stated.params..];
+    const body = stated.matchTemplate(rule.concl, concl_params) orelse return null;
+    const fact = bareBinder(body) orelse return null;
+    if (kind == .weaken) {
+        const premise_body = stated.matchTemplate(rule.hyps[0], premise_params) orelse return null;
+        if (!premise_body.eql(body)) return null;
+        for (premise_params) |param| {
+            if (bareBinder(param.?) == null) return null;
+        }
+    }
+    var shape: ?FactShape = null;
+    for (concl_params, 0..) |param, idx| {
+        const app = switch (param.?) {
+            .binder => {
+                if (kind == .weaken and !param.?.eql(premise_params[idx].?)) return null;
+                continue;
+            },
+            .app => |app| app,
+        };
+        if (shape != null) return null;
+        if (app.args.len != 2 or !site.registry.acui_by_head.contains(app.term_id)) return null;
+        var coercion: ?u32 = null;
+        const ok = switch (kind) {
+            .hypothesis => blk: {
+                for (app.args, 0..) |part, side| {
+                    if (bareBinder(app.args[1 - side]) == null) continue;
+                    if (bareBinder(part) == fact) break :blk true;
+                    switch (part) {
+                        .app => |wrapped| if (wrapped.args.len == 1 and
+                            bareBinder(wrapped.args[0]) == fact)
+                        {
+                            coercion = wrapped.term_id;
+                            break :blk true;
+                        },
+                        .binder => {},
+                    }
+                }
+                break :blk false;
+            },
+            .weaken => blk: {
+                const left = bareBinder(app.args[0]) orelse break :blk false;
+                const right = bareBinder(app.args[1]) orelse break :blk false;
+                const base = bareBinder(premise_params[idx].?).?;
+                break :blk left != right and (left == base or right == base);
+            },
+        };
+        if (!ok) return null;
+        shape = .{ .param = idx, .combiner = app.term_id, .coercion = coercion };
+    }
+    return shape;
 }
 
 /// Enroll a hypothesis-free `rel(lhs, rhs)` theorem as a `@compute`
@@ -308,17 +521,15 @@ fn handleCompute(_: ?*anyopaque, site: *const tactic.DirectiveSite) anyerror!voi
 
     if (rule.hyps.len != 0) return error.ComputeRuleHasHypotheses;
 
-    const app = switch (rule.concl) {
-        .app => |value| value,
-        else => return error.ComputeConclusionNotRelation,
+    const stated = (try readStated(site, rule)) orelse return switch (rule.concl) {
+        .app => |app| if (app.args.len == 2)
+            error.ComputeMissingRelation
+        else
+            error.ComputeConclusionNotRelation,
+        .binder => error.ComputeConclusionNotRelation,
     };
-    if (app.args.len != 2) return error.ComputeConclusionNotRelation;
-    if (!site.registry.isRelationTerm(env, app.term_id)) {
-        return error.ComputeMissingRelation;
-    }
-
-    const lhs = app.args[0];
-    const rhs = app.args[1];
+    const lhs = stated.lhs;
+    const rhs = stated.rhs;
     const orient_err = if (ltr)
         validateConversionOrientation(lhs, rhs, &.{})
     else
@@ -340,6 +551,8 @@ fn handleCompute(_: ?*anyopaque, site: *const tactic.DirectiveSite) anyerror!voi
         .ltr = ltr,
         .rtl = rtl,
         .role = .none,
+        .frame = stated.frame,
+        .scoped = stated.scoped,
     });
 }
 

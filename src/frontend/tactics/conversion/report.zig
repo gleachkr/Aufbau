@@ -57,7 +57,34 @@ fn writeConversionDetail(
                     "'{s}' with @congr to let the chain lower.",
                 .{ name, name },
             );
+        } else if (result.scoped_fact) |scoped| {
+            if (scoped.by_rule) try w.print(
+                "a conversion proving this goal was found, but its proof " ++
+                    "chain proves a premise of '{s}' using {s}, which " ++
+                    "rests on an assumption about a variable '{s}' binds. " ++
+                    "The rule holds only where the context says nothing " ++
+                    "about that variable, so the fact cannot be used.",
+                .{ scoped.head, scoped.fact, scoped.head },
+            ) else try w.print(
+                "a conversion proving this goal was found, but its proof " ++
+                    "chain rewrites under '{s}' using {s}, which rests on " ++
+                    "an assumption about the variable '{s}' binds there. " ++
+                    "Beneath the binder that assumption says nothing about " ++
+                    "the bound variable, so the fact cannot be used.",
+                .{ scoped.head, scoped.fact, scoped.head },
+            );
         } else if (result.blocked_congr) |blocked| {
+            const head = blocked.head orelse {
+                try w.print(
+                    "a conversion proving this goal was found, but its " ++
+                        "proof chain uses '{s}' where '{s}' may not " ++
+                        "depend on '{s}', and here the context mentions " ++
+                        "that variable. A @conversion weaken rule lets " ++
+                        "the step be proved in a smaller context.",
+                    .{ blocked.rule, blocked.arg, blocked.bound },
+                );
+                return;
+            };
             try w.print(
                 "a conversion proving this goal was found, but its proof " ++
                     "chain rewrites under '{s}' where the @congr rule " ++
@@ -67,8 +94,8 @@ fn writeConversionDetail(
                     "depend on '{s}' in '{s}' is sound and lets the chain " ++
                     "lower.",
                 .{
-                    blocked.head,  blocked.rule, blocked.arg,
-                    blocked.bound, blocked.head, blocked.arg,
+                    head,          blocked.rule, blocked.arg,
+                    blocked.bound, head,         blocked.arg,
                     blocked.bound, blocked.rule,
                 },
             );

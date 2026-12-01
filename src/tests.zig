@@ -29,6 +29,7 @@ comptime {
     _ = @import("./frontend/lsp/navigation_tests.zig");
     _ = @import("./frontend/lsp/rename_tests.zig");
     _ = @import("./frontend/pretty_print.zig");
+    _ = @import("./frontend/relation_frame.zig");
     _ = @import("./frontend/text_util.zig");
     _ = @import("./frontend/view_trace.zig");
     _ = @import("./frontend/compiler/check_memo.zig");

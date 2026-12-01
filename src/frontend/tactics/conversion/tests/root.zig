@@ -7,4 +7,5 @@ comptime {
     _ = @import("./alpha_tests.zig");
     _ = @import("./conditional_tests.zig");
     _ = @import("./ring_tests.zig");
+    _ = @import("./frame_tests.zig");
 }

@@ -4,9 +4,12 @@ const RuleDecl = @import("./env.zig").RuleDecl;
 const TemplateExpr = @import("./rules.zig").TemplateExpr;
 const Containers = @import("./containers.zig");
 const MathSpan = @import("./parse_recovery.zig").MathSpan;
+pub const RelationFrame = @import("./relation_frame.zig").RelationFrame;
 
 /// A relation bundle defines an equivalence relation on a sort, with the
-/// theorem names needed to compose conversion proofs.
+/// theorem names needed to compose conversion proofs. Its statements may
+/// stand in a frame (`G ⇒ A = B`); a sort has at most one relation per
+/// frame.
 pub const RelationBundle = struct {
     sort_name: []const u8,
     rel_term_name: []const u8,
@@ -16,6 +19,10 @@ pub const RelationBundle = struct {
     transport_name: []const u8,
     /// The `@relation` annotation, for `firstUndeclaredLaw`.
     annotation_span: ?MathSpan = null,
+    /// The frame its laws state the relation in (`RewriteRegistry.frame`),
+    /// read from the first of them to be declared; null until then. Zero
+    /// is the empty frame: the relation stated bare.
+    frame: ?u32 = null,
     /// Resolved lazily from names.
     rel_term_id: ?u32 = null,
     refl_id: ?u32 = null,
@@ -28,6 +35,8 @@ pub const RelationBundle = struct {
 pub const ResolvedRelation = struct {
     /// The operand sort the relation equates.
     sort_name: []const u8,
+    /// The frame its statements stand in; zero is the empty frame.
+    frame: u32 = 0,
     rel_term_id: u32,
     refl_id: u32,
     trans_id: u32,
@@ -60,6 +69,19 @@ pub const CongruenceRule = struct {
     rule_id: u32,
     head_term_id: u32,
     num_binders: usize,
+};
+
+/// A `@congr` rule whose statements stand in a non-empty frame. Its
+/// binders may come in any order, so their places are recorded.
+pub const FramedCongruence = struct {
+    rule_id: u32,
+    head_term_id: u32,
+    frame: u32,
+    /// The rule binder at each frame parameter.
+    params: []const usize,
+    /// For each argument of the head, the rule binders of its old and new
+    /// value; one binder twice for a bound argument.
+    args: []const [2]usize,
 };
 
 const UnitRule = struct {
@@ -118,8 +140,11 @@ pub const ResolvedStructuralCombiner = struct {
 
 pub const RewriteRegistry = struct {
     allocator: std.mem.Allocator,
-    /// Relation bundles keyed by sort name.
-    relations: std.StringHashMap(RelationBundle),
+    /// Relation bundles, in declaration order.
+    relations: std.ArrayListUnmanaged(RelationBundle),
+    /// The non-empty frames relations are stated in; frame id `k + 1` is
+    /// entry `k`, and id zero is the empty frame.
+    frames: std.ArrayListUnmanaged(RelationFrame),
     /// Rewrite rules indexed by LHS head term_id.
     rewrites_by_head: std.AutoHashMap(
         u32,
@@ -130,8 +155,10 @@ pub const RewriteRegistry = struct {
         u32,
         std.ArrayListUnmanaged(AlphaRule),
     ),
-    /// Congruence rules by head term_id.
+    /// Congruence rules of the empty frame by head term_id.
     congr_by_head: std.AutoHashMap(u32, CongruenceRule),
+    /// Congruence rules of the other frames, one per head and frame.
+    framed_congr: std.ArrayListUnmanaged(FramedCongruence),
     /// Fallback rules by rule_id.
     fallbacks: std.AutoHashMap(u32, u32),
     /// ACUI structural metadata by combiner head term_id.
@@ -140,7 +167,9 @@ pub const RewriteRegistry = struct {
     pub fn init(allocator: std.mem.Allocator) RewriteRegistry {
         return .{
             .allocator = allocator,
-            .relations = std.StringHashMap(RelationBundle).init(allocator),
+            .relations = .empty,
+            .frames = .empty,
+            .framed_congr = .empty,
             .rewrites_by_head = std.AutoHashMap(
                 u32,
                 std.ArrayListUnmanaged(RewriteRule),
@@ -168,6 +197,8 @@ pub const RewriteRegistry = struct {
         owner,
         /// A managed hash map of plain values, copied entry by entry.
         map,
+        /// An unmanaged list of plain values.
+        list,
         /// A managed hash map whose values are `ArrayListUnmanaged`s; each
         /// list is copied so later appends stay private to one side.
         list_map,
@@ -175,7 +206,9 @@ pub const RewriteRegistry = struct {
 
     const clone_kinds = std.StaticStringMap(CloneKind).initComptime(.{
         .{ "allocator", .owner },
-        .{ "relations", .map },
+        .{ "relations", .list },
+        .{ "frames", .list },
+        .{ "framed_congr", .list },
         .{ "rewrites_by_head", .list_map },
         .{ "alpha_by_head", .list_map },
         .{ "congr_by_head", .map },
@@ -202,6 +235,7 @@ pub const RewriteRegistry = struct {
             @field(out, field_name) = switch (kind) {
                 .owner => allocator,
                 .map => try Containers.cloneManagedMap(allocator, src),
+                .list => try src.clone(allocator),
                 .list_map => try Containers.cloneManagedListMap(
                     allocator,
                     src,
@@ -271,14 +305,7 @@ pub const RewriteRegistry = struct {
         const trans = iter.next() orelse return;
         const symm = iter.next() orelse return;
         const transport = iter.next() orelse return;
-        // Every rule already checked against the sort's relation was
-        // checked against that one; a second bundle would be cited for
-        // them unchecked.
-        if (self.relations.contains(sort_name)) {
-            return error.DuplicateRelationForSort;
-        }
-
-        const bundle: RelationBundle = .{
+        var bundle: RelationBundle = .{
             .sort_name = sort_name,
             .rel_term_name = rel_term,
             .refl_name = refl,
@@ -288,25 +315,111 @@ pub const RewriteRegistry = struct {
             .annotation_span = span,
         };
         // Members usually follow the annotation and are checked as they
-        // are declared (`checkDeclaredMember`); these are the ones already
-        // in scope, along with the laws of the sort's `@acui` combiners,
-        // which relate by this relation.
-        for (env.rules.items) |*rule| {
-            try checkRelationMember(env, &bundle, rule);
+        // are declared (`checkDeclaredMember`). One already in scope
+        // (often the annotated rule itself) fixes the frame now.
+        if (try self.readBundleFrame(env, &bundle)) |found| {
+            try self.checkNewFrame(env, &bundle, null, found);
+            bundle.frame = try self.frameId(found);
         }
-        if (env.term_names.get(rel_term)) |rel| {
-            var combiners = self.acui_by_head.iterator();
-            while (combiners.next()) |entry| {
-                const head = entry.key_ptr.*;
-                const head_sort = env.terms.items[head].ret_sort_name;
-                if (!std.mem.eql(u8, head_sort, sort_name)) continue;
-                for (env.rules.items, 0..) |*rule, rule_id| {
-                    try checkAcuiLaw(env, head, entry.value_ptr, rel, rule);
-                    try noteUnitLaw(env, head, entry.value_ptr, rel, @intCast(rule_id));
+        // The laws of the sort's `@acui` combiners relate by its relation
+        // in the empty frame.
+        if (bundle.frame orelse 0 == 0) {
+            if (env.term_names.get(rel_term)) |rel| {
+                var combiners = self.acui_by_head.iterator();
+                while (combiners.next()) |entry| {
+                    const head = entry.key_ptr.*;
+                    const head_sort = env.terms.items[head].ret_sort_name;
+                    if (!std.mem.eql(u8, head_sort, sort_name)) continue;
+                    for (env.rules.items, 0..) |*rule, rule_id| {
+                        try checkAcuiLaw(env, head, entry.value_ptr, rel, rule);
+                        try noteUnitLaw(env, head, entry.value_ptr, rel, @intCast(rule_id));
+                    }
                 }
             }
         }
-        try self.relations.put(sort_name, bundle);
+        try self.relations.append(self.allocator, bundle);
+    }
+
+    /// The frame id `k + 1` names entry `k` of `frames`; zero is the
+    /// empty frame.
+    pub fn frame(self: *const RewriteRegistry, id: u32) RelationFrame {
+        return if (id == 0) .empty else self.frames.items[id - 1];
+    }
+
+    fn findFrame(self: *const RewriteRegistry, wanted: RelationFrame) ?u32 {
+        if (wanted.isEmpty()) return 0;
+        for (self.frames.items, 1..) |known, id| {
+            if (known.eql(wanted)) return @intCast(id);
+        }
+        return null;
+    }
+
+    fn frameId(self: *RewriteRegistry, wanted: RelationFrame) !u32 {
+        if (self.findFrame(wanted)) |id| return id;
+        try self.frames.append(self.allocator, wanted);
+        return @intCast(self.frames.items.len);
+    }
+
+    /// The frame `bundle`'s laws state its relation in, read from one
+    /// already declared: the transitivity law if it is, else the first
+    /// declared of the others. Every law must use the same frame
+    /// (`checkRelationMember`), so the choice only decides which law a
+    /// mismatch is reported at. Null while no law is declared.
+    fn readBundleFrame(
+        self: *RewriteRegistry,
+        env: *const GlobalEnv,
+        bundle: *const RelationBundle,
+    ) !?RelationFrame {
+        const laws = [_]struct { name: []const u8, role: RelationRole }{
+            .{ .name = bundle.trans_name, .role = .trans },
+            .{ .name = bundle.refl_name, .role = .refl },
+            .{ .name = bundle.symm_name, .role = .symm },
+            .{ .name = bundle.transport_name, .role = .transport },
+        };
+        for (laws) |law| {
+            if (std.mem.eql(u8, law.name, "_")) continue;
+            const rule = &env.rules.items[env.getRuleId(law.name) orelse continue];
+            const rel = env.term_names.get(bundle.rel_term_name) orelse
+                return roleShapeError(law.role);
+            // The relation statement of a transport law is its first
+            // premise; of the others, the conclusion.
+            const statement = if (law.role != .transport)
+                rule.concl
+            else if (rule.hyps.len != 0)
+                rule.hyps[0]
+            else
+                return roleShapeError(law.role);
+            const got = (try RelationFrame.read(self.allocator, statement, rel)) orelse
+                return roleShapeError(law.role);
+            return got.frame;
+        }
+        return null;
+    }
+
+    /// Check a bundle whose frame has just been read: its sort has no
+    /// other relation in that frame, and every law of it in scope has the
+    /// law's shape there. `existing` is the bundle's place in `relations`,
+    /// null for one not yet added.
+    fn checkNewFrame(
+        self: *RewriteRegistry,
+        env: *const GlobalEnv,
+        bundle: *const RelationBundle,
+        existing: ?usize,
+        found: RelationFrame,
+    ) !void {
+        if (self.findFrame(found)) |id| {
+            for (self.relations.items, 0..) |other, idx| {
+                if (idx == existing) continue;
+                if (other.frame == id and
+                    std.mem.eql(u8, other.sort_name, bundle.sort_name))
+                {
+                    return error.DuplicateRelationForSort;
+                }
+            }
+        }
+        for (env.rules.items) |*rule| {
+            try checkRelationMember(self.allocator, env, bundle, found, rule);
+        }
     }
 
     /// Check a newly declared rule against every `@relation` and `@acui`
@@ -323,9 +436,20 @@ pub const RewriteRegistry = struct {
         rule_id: u32,
     ) !void {
         const rule = &env.rules.items[rule_id];
-        var relations = self.relations.valueIterator();
-        while (relations.next()) |bundle| {
-            try checkRelationMember(env, bundle, rule);
+        // A relation's first declared law fixes its frame. The frames
+        // found are recorded after every check below has passed.
+        const Found = struct { bundle: usize, frame: RelationFrame };
+        var found_frames: std.ArrayListUnmanaged(Found) = .empty;
+        defer found_frames.deinit(self.allocator);
+        for (self.relations.items, 0..) |*bundle, idx| {
+            if (!bundleNames(bundle, rule.name)) continue;
+            if (bundle.frame) |id| {
+                try checkRelationMember(self.allocator, env, bundle, self.frame(id), rule);
+                continue;
+            }
+            const found = (try self.readBundleFrame(env, bundle)) orelse continue;
+            try self.checkNewFrame(env, bundle, idx, found);
+            try found_frames.append(self.allocator, .{ .bundle = idx, .frame = found });
         }
         // Every check runs before a unit law is noted, so a rejected rule
         // leaves the registry as it was: a declaration without directives
@@ -347,6 +471,9 @@ pub const RewriteRegistry = struct {
             // The same note succeeded on a copy of these slots just now.
             noteUnitLaw(env, head, entry.value_ptr, rel, rule_id) catch unreachable;
         }
+        for (found_frames.items) |found| {
+            self.relations.items[found.bundle].frame = try self.frameId(found.frame);
+        }
     }
 
     pub const UndeclaredLaw = struct {
@@ -365,8 +492,7 @@ pub const RewriteRegistry = struct {
         env: *const GlobalEnv,
     ) ?UndeclaredLaw {
         var first: ?UndeclaredLaw = null;
-        var relations = self.relations.valueIterator();
-        while (relations.next()) |bundle| {
+        for (self.relations.items) |*bundle| {
             const missing = if (env.term_names.get(bundle.rel_term_name) == null)
                 bundle.rel_term_name
             else
@@ -526,6 +652,11 @@ pub const RewriteRegistry = struct {
     ) !void {
         const rule_id = env.getRuleId(stmt_name) orelse return;
         const rule = &env.rules.items[rule_id];
+        if (try self.relationStatement(self.allocator, env, rule.concl)) |statement| {
+            if (statement.frame != 0) {
+                return try self.processFramedCongr(env, rule_id, statement);
+            }
+        }
         const app = switch (rule.concl) {
             .app => |value| value,
             else => return error.InvalidCongruenceAnnotation,
@@ -544,6 +675,152 @@ pub const RewriteRegistry = struct {
             .head_term_id = head_id,
             .num_binders = rule.args.len,
         });
+    }
+
+    /// Enroll a `@congr` rule whose conclusion is a relation statement in
+    /// a non-empty frame: `F[rel (h a..) (h b..)]` from one premise
+    /// `F[rel_i a_i b_i]` per regular argument of `h`, in argument order,
+    /// each relation the one of its sort in the frame `F`, and every
+    /// statement at the same parameter binders. The binders may come in
+    /// any order, except that the bound ones keep the order of `h`'s
+    /// bound arguments (the dependency bits of both are then the same).
+    fn processFramedCongr(
+        self: *RewriteRegistry,
+        env: *const GlobalEnv,
+        rule_id: u32,
+        statement: Statement,
+    ) !void {
+        const allocator = self.allocator;
+        const rule = &env.rules.items[rule_id];
+        const stated = self.frame(statement.frame);
+        const lhs_app = switch (statement.lhs) {
+            .app => |value| value,
+            else => return error.InvalidCongruenceAnnotation,
+        };
+        const rhs_app = switch (statement.rhs) {
+            .app => |value| value,
+            else => return error.InvalidCongruenceAnnotation,
+        };
+        if (lhs_app.term_id != rhs_app.term_id or
+            lhs_app.term_id >= env.terms.items.len)
+        {
+            return error.InvalidCongruenceAnnotation;
+        }
+        const head_id = lhs_app.term_id;
+        const term = &env.terms.items[head_id];
+        if (!term.available or lhs_app.args.len != term.args.len or
+            rhs_app.args.len != term.args.len)
+        {
+            return error.InvalidCongruenceAnnotation;
+        }
+        if (self.relationTermAt(env, term.ret_sort_name, statement.frame) !=
+            statement.rel_term_id)
+        {
+            return error.InvalidCongruenceAnnotation;
+        }
+
+        const used = try allocator.alloc(bool, rule.args.len);
+        defer allocator.free(used);
+        @memset(used, false);
+        const params = try allocator.alloc(usize, statement.params.len);
+        errdefer allocator.free(params);
+        for (statement.params, params) |param, *out| {
+            const idx = templateBinder(param) orelse
+                return error.InvalidCongruenceAnnotation;
+            if (rule.args[idx].bound) return error.InvalidCongruenceAnnotation;
+            try claimBinder(used, idx);
+            out.* = idx;
+        }
+
+        const args = try allocator.alloc([2]usize, term.args.len);
+        errdefer allocator.free(args);
+        const hyp_params = try allocator.alloc(?TemplateExpr, stated.params);
+        defer allocator.free(hyp_params);
+        var last_bound: ?usize = null;
+        var hyp_idx: usize = 0;
+        for (term.args, lhs_app.args, rhs_app.args, args) |term_arg, lhs_arg, rhs_arg, *out| {
+            const old_idx = templateBinder(lhs_arg) orelse
+                return error.CongruenceBinderOrderMismatch;
+            const new_idx = templateBinder(rhs_arg) orelse
+                return error.CongruenceBinderOrderMismatch;
+            if (term_arg.bound) {
+                if (old_idx != new_idx) return error.CongruenceBinderOrderMismatch;
+                try expectRuleArgCompatible(rule, old_idx, term_arg, true);
+                if (last_bound) |prev| {
+                    if (old_idx <= prev) return error.CongruenceBinderOrderMismatch;
+                }
+                last_bound = old_idx;
+                try claimBinder(used, old_idx);
+                out.* = .{ old_idx, old_idx };
+                continue;
+            }
+            try expectRuleArgCompatible(rule, old_idx, term_arg, false);
+            try expectRuleArgCompatible(rule, new_idx, term_arg, false);
+            try claimBinder(used, old_idx);
+            try claimBinder(used, new_idx);
+            // As for a bare `@congr`: the old and new binders must admit
+            // every bound variable the head lets this argument mention.
+            if (term_arg.deps & ~rule.args[old_idx].deps != 0 or
+                term_arg.deps & ~rule.args[new_idx].deps != 0)
+            {
+                return error.CongruenceBinderMissingDeps;
+            }
+            if (hyp_idx >= rule.hyps.len) return error.InvalidCongruenceAnnotation;
+            const body = stated.matchTemplate(rule.hyps[hyp_idx], hyp_params) orelse
+                return error.InvalidCongruenceAnnotation;
+            for (hyp_params, statement.params) |hyp_param, param| {
+                if (!hyp_param.?.eql(param)) return error.InvalidCongruenceAnnotation;
+            }
+            const hyp_app = switch (body) {
+                .app => |value| value,
+                else => return error.InvalidCongruenceAnnotation,
+            };
+            if (hyp_app.args.len != 2) return error.InvalidCongruenceAnnotation;
+            if (!isBinder(hyp_app.args[0], old_idx) or
+                !isBinder(hyp_app.args[1], new_idx))
+            {
+                return error.CongruenceBinderOrderMismatch;
+            }
+            if (self.relationTermAt(env, term_arg.sort_name, statement.frame) !=
+                hyp_app.term_id)
+            {
+                return error.InvalidCongruenceAnnotation;
+            }
+            hyp_idx += 1;
+            out.* = .{ old_idx, new_idx };
+        }
+        if (hyp_idx != rule.hyps.len) return error.InvalidCongruenceAnnotation;
+        for (used) |claimed| {
+            if (!claimed) return error.InvalidCongruenceAnnotation;
+        }
+
+        const entry: FramedCongruence = .{
+            .rule_id = rule_id,
+            .head_term_id = head_id,
+            .frame = statement.frame,
+            .params = params,
+            .args = args,
+        };
+        for (self.framed_congr.items) |*existing| {
+            if (existing.head_term_id == head_id and existing.frame == statement.frame) {
+                existing.* = entry;
+                return;
+            }
+        }
+        try self.framed_congr.append(allocator, entry);
+    }
+
+    /// The `@congr` rule lifting through `head` in the non-empty frame
+    /// `frame_id`.
+    pub fn framedCongruence(
+        self: *const RewriteRegistry,
+        head: u32,
+        frame_id: u32,
+    ) ?FramedCongruence {
+        for (self.framed_congr.items) |entry| {
+            if (entry.head_term_id == head and entry.frame == frame_id) return entry;
+        }
+        return null;
     }
 
     fn validateCongrRule(
@@ -774,11 +1051,101 @@ pub const RewriteRegistry = struct {
         try self.acui_by_head.put(head_term_id, combiner);
     }
 
+    /// The sort's relation in the empty frame.
     pub fn getRelationForSort(
         self: *const RewriteRegistry,
         sort_name: []const u8,
     ) ?*const RelationBundle {
-        return if (self.relations.getPtr(sort_name)) |ptr| ptr else null;
+        return self.bundleAt(sort_name, 0);
+    }
+
+    /// The sort's relation in the frame `frame_id`. A relation none of
+    /// whose laws is declared yet has no frame; it stands in for the
+    /// empty one when it is the sort's only such relation.
+    fn bundleAt(
+        self: *const RewriteRegistry,
+        sort_name: []const u8,
+        frame_id: u32,
+    ) ?*RelationBundle {
+        var unframed: ?*RelationBundle = null;
+        var unframed_count: usize = 0;
+        for (self.relations.items) |*bundle| {
+            if (!std.mem.eql(u8, bundle.sort_name, sort_name)) continue;
+            if (bundle.frame) |id| {
+                if (id == frame_id) return bundle;
+            } else {
+                unframed = bundle;
+                unframed_count += 1;
+            }
+        }
+        return if (frame_id == 0 and unframed_count == 1) unframed else null;
+    }
+
+    fn relationTermAt(
+        self: *const RewriteRegistry,
+        env: *const GlobalEnv,
+        sort_name: []const u8,
+        frame_id: u32,
+    ) ?u32 {
+        const bundle = self.bundleAt(sort_name, frame_id) orelse return null;
+        return env.term_names.get(bundle.rel_term_name);
+    }
+
+    /// A template read as a relation statement.
+    pub const Statement = struct {
+        /// The frame it stands in; zero when the relation is stated bare.
+        frame: u32,
+        rel_term_id: u32,
+        lhs: TemplateExpr,
+        rhs: TemplateExpr,
+        /// What stands at each parameter of the frame.
+        params: []const TemplateExpr,
+    };
+
+    /// Read `template` as a statement of a registered relation: the
+    /// relation term bare, or inside the frame its laws state it in.
+    /// `params` is allocated from `allocator`.
+    pub fn relationStatement(
+        self: *const RewriteRegistry,
+        allocator: std.mem.Allocator,
+        env: *const GlobalEnv,
+        template: TemplateExpr,
+    ) !?Statement {
+        switch (template) {
+            .app => |app| if (app.args.len == 2 and self.isRelationTerm(env, app.term_id)) {
+                return .{
+                    .frame = 0,
+                    .rel_term_id = app.term_id,
+                    .lhs = app.args[0],
+                    .rhs = app.args[1],
+                    .params = &.{},
+                };
+            },
+            .binder => {},
+        }
+        for (self.frames.items, 1..) |stated, id| {
+            const found = try allocator.alloc(?TemplateExpr, stated.params);
+            defer allocator.free(found);
+            const app = switch (stated.matchTemplate(template, found) orelse continue) {
+                .app => |app| app,
+                .binder => continue,
+            };
+            if (app.args.len != 2 or app.term_id >= env.terms.items.len) continue;
+            const term = &env.terms.items[app.term_id];
+            if (!term.available or term.args.len != 2) continue;
+            if (self.relationTermAt(env, term.args[0].sort_name, @intCast(id)) !=
+                app.term_id) continue;
+            const params = try allocator.alloc(TemplateExpr, found.len);
+            for (found, params) |param, *out| out.* = param.?;
+            return .{
+                .frame = @intCast(id),
+                .rel_term_id = app.term_id,
+                .lhs = app.args[0],
+                .rhs = app.args[1],
+                .params = params,
+            };
+        }
+        return null;
     }
 
     pub fn getFallbackRule(
@@ -811,8 +1178,7 @@ pub const RewriteRegistry = struct {
         rule_id: u32,
     ) bool {
         if (env.rules.items[rule_id].concl != .binder) return false;
-        var it = self.relations.valueIterator();
-        while (it.next()) |bundle| {
+        for (self.relations.items) |*bundle| {
             if (std.mem.eql(u8, bundle.transport_name, "_")) continue;
             if (bundle.transport_id == null) {
                 bundle.transport_id = env.getRuleId(bundle.transport_name);
@@ -824,12 +1190,23 @@ pub const RewriteRegistry = struct {
         return false;
     }
 
+    /// The sort's relation in the empty frame, every law resolved.
     pub fn resolveRelation(
         self: *RewriteRegistry,
         env: *const GlobalEnv,
         sort_name: []const u8,
     ) ?ResolvedRelation {
-        const bundle = self.relations.getPtr(sort_name) orelse return null;
+        return self.resolveRelationAt(env, sort_name, 0);
+    }
+
+    /// The sort's relation in the frame `frame_id`, every law resolved.
+    pub fn resolveRelationAt(
+        self: *RewriteRegistry,
+        env: *const GlobalEnv,
+        sort_name: []const u8,
+        frame_id: u32,
+    ) ?ResolvedRelation {
+        const bundle = self.bundleAt(sort_name, frame_id) orelse return null;
 
         if (bundle.rel_term_id == null) {
             bundle.rel_term_id = env.term_names.get(bundle.rel_term_name);
@@ -850,6 +1227,7 @@ pub const RewriteRegistry = struct {
 
         const resolved = ResolvedRelation{
             .sort_name = bundle.sort_name,
+            .frame = frame_id,
             .rel_term_id = bundle.rel_term_id orelse return null,
             .refl_id = bundle.refl_id orelse return null,
             .trans_id = bundle.trans_id orelse return null,
@@ -1046,10 +1424,13 @@ fn earlierLaw(
     return if (candidate_span.start < kept_span.start) candidate else kept;
 }
 
-/// Check `rule` against each role of `bundle` it is named as.
+/// Check `rule` against each role of `bundle` it is named as, the
+/// bundle's relation stated in the frame `stated`.
 fn checkRelationMember(
+    allocator: std.mem.Allocator,
     env: *const GlobalEnv,
     bundle: *const RelationBundle,
+    stated: RelationFrame,
     rule: *const RuleDecl,
 ) !void {
     const roles = [_]struct { name: []const u8, role: RelationRole }{
@@ -1060,18 +1441,170 @@ fn checkRelationMember(
     };
     for (roles) |entry| {
         if (!std.mem.eql(u8, entry.name, rule.name)) continue;
-        const rel = env.term_names.get(bundle.rel_term_name);
-        if (rel == null or
-            !relationLawShapeOk(rule, bundle.sort_name, rel.?, entry.role))
-        {
-            return switch (entry.role) {
-                .refl => error.RelationReflShape,
-                .trans => error.RelationTransShape,
-                .symm => error.RelationSymmShape,
-                .transport => error.RelationTransportShape,
-            };
-        }
+        const rel = env.term_names.get(bundle.rel_term_name) orelse
+            return roleShapeError(entry.role);
+        const ok = if (stated.isEmpty())
+            relationLawShapeOk(rule, bundle.sort_name, rel, entry.role)
+        else
+            try framedLawShapeOk(allocator, env, rule, bundle.sort_name, rel, stated, entry.role);
+        if (!ok) return roleShapeError(entry.role);
     }
+}
+
+fn roleShapeError(role: RelationRole) error{
+    RelationReflShape,
+    RelationTransShape,
+    RelationSymmShape,
+    RelationTransportShape,
+} {
+    return switch (role) {
+        .refl => error.RelationReflShape,
+        .trans => error.RelationTransShape,
+        .symm => error.RelationSymmShape,
+        .transport => error.RelationTransportShape,
+    };
+}
+
+fn bundleNames(bundle: *const RelationBundle, rule_name: []const u8) bool {
+    const names = [_][]const u8{
+        bundle.refl_name,
+        bundle.trans_name,
+        bundle.symm_name,
+        bundle.transport_name,
+    };
+    for (names) |name| {
+        if (std.mem.eql(u8, name, rule_name)) return true;
+    }
+    return false;
+}
+
+/// The law shapes of `relationLawShapeOk` with every statement inside
+/// the frame `stated`, at the same parameter binders throughout. The
+/// conversion lowerer cites these laws without bindings, so the binders
+/// may come in any order. A transport law needs the frame's hole to have
+/// the relation's own sort.
+fn framedLawShapeOk(
+    allocator: std.mem.Allocator,
+    env: *const GlobalEnv,
+    rule: *const RuleDecl,
+    sort_name: []const u8,
+    rel: u32,
+    stated: RelationFrame,
+    role: RelationRole,
+) !bool {
+    const a: TemplateExpr = .{ .binder = 0 };
+    const b: TemplateExpr = .{ .binder = 1 };
+    const c: TemplateExpr = .{ .binder = 2 };
+    const aa = [_]TemplateExpr{ a, a };
+    const ab = [_]TemplateExpr{ a, b };
+    const ba = [_]TemplateExpr{ b, a };
+    const bc = [_]TemplateExpr{ b, c };
+    const ac = [_]TemplateExpr{ a, c };
+    const rel_ab = binaryApp(rel, &ab);
+    const shape = FramedShape{
+        .allocator = allocator,
+        .rule = rule,
+        .sort_name = sort_name,
+        .stated = stated,
+    };
+    return switch (role) {
+        .refl => try shape.ok(1, &.{}, binaryApp(rel, &aa)),
+        .trans => try shape.ok(3, &.{ rel_ab, binaryApp(rel, &bc) }, binaryApp(rel, &ac)),
+        .symm => try shape.ok(2, &.{rel_ab}, binaryApp(rel, &ba)),
+        .transport => std.mem.eql(u8, env.terms.items[rel].ret_sort_name, sort_name) and
+            try shape.ok(2, &.{ rel_ab, a }, b),
+    };
+}
+
+const FramedShape = struct {
+    allocator: std.mem.Allocator,
+    rule: *const RuleDecl,
+    sort_name: []const u8,
+    stated: RelationFrame,
+
+    /// `rule` is these hypotheses and conclusion, each inside the frame:
+    /// binder `k` of the expected templates is the `k`'th of `operands`
+    /// distinct regular binders of the sort, and the remaining binders
+    /// are the frame's parameters, the same ones in every statement.
+    fn ok(
+        self: FramedShape,
+        operands: usize,
+        hyps: []const TemplateExpr,
+        concl: TemplateExpr,
+    ) !bool {
+        const rule = self.rule;
+        const param_count = self.stated.params;
+        if (rule.hyps.len != hyps.len or rule.args.len != param_count + operands) return false;
+        const params = try self.allocator.alloc(?TemplateExpr, 2 * param_count);
+        defer self.allocator.free(params);
+        const first = params[0..param_count];
+        const next = params[param_count..];
+        var bound: [3]?usize = .{ null, null, null };
+        for (0..hyps.len + 1) |idx| {
+            const actual = if (idx < hyps.len) rule.hyps[idx] else rule.concl;
+            const expected = if (idx < hyps.len) hyps[idx] else concl;
+            const found = if (idx == 0) first else next;
+            const body = self.stated.matchTemplate(actual, found) orelse return false;
+            if (idx != 0) {
+                for (first, next) |kept, seen| {
+                    if (!kept.?.eql(seen.?)) return false;
+                }
+            }
+            if (!matchOperands(expected, body, &bound)) return false;
+        }
+        const used = try self.allocator.alloc(bool, rule.args.len);
+        defer self.allocator.free(used);
+        @memset(used, false);
+        for (first) |param| {
+            const idx = templateBinder(param.?) orelse return false;
+            if (rule.args[idx].bound) return false;
+            claimBinder(used, idx) catch return false;
+        }
+        for (bound[0..operands]) |operand| {
+            const idx = operand orelse return false;
+            const arg = rule.args[idx];
+            if (arg.bound or !std.mem.eql(u8, arg.sort_name, self.sort_name)) return false;
+            claimBinder(used, idx) catch return false;
+        }
+        return true;
+    }
+};
+
+fn matchOperands(expected: TemplateExpr, actual: TemplateExpr, bound: *[3]?usize) bool {
+    switch (expected) {
+        .binder => |operand| {
+            const idx = templateBinder(actual) orelse return false;
+            if (bound[operand]) |seen| return seen == idx;
+            bound[operand] = idx;
+            return true;
+        },
+        .app => |expected_app| {
+            const app = switch (actual) {
+                .app => |app| app,
+                .binder => return false,
+            };
+            if (app.term_id != expected_app.term_id or
+                app.args.len != expected_app.args.len) return false;
+            for (expected_app.args, app.args) |expected_arg, arg| {
+                if (!matchOperands(expected_arg, arg, bound)) return false;
+            }
+            return true;
+        },
+    }
+}
+
+fn templateBinder(template: TemplateExpr) ?usize {
+    return switch (template) {
+        .binder => |idx| idx,
+        .app => null,
+    };
+}
+
+/// Mark a rule binder as taken by one role; a binder given two is an
+/// error.
+fn claimBinder(used: []bool, idx: usize) error{InvalidCongruenceAnnotation}!void {
+    if (idx >= used.len or used[idx]) return error.InvalidCongruenceAnnotation;
+    used[idx] = true;
 }
 
 /// Check `rule` against each law of `combiner` (headed by `head_term_id`)

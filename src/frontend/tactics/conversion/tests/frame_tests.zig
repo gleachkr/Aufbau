@@ -1,0 +1,324 @@
+//! `conversion?` over relations stated in a frame: `G ⇒ A = B` and
+//! `G ⇒ p ↔ q`, with one call at the goal's `G`.
+
+const helpers = @import("../../../tactic/tests/helpers.zig");
+const std = helpers.std;
+const types = helpers.types;
+const conversionSuggestions = helpers.conversionSuggestions;
+const expectConversionCompiles = helpers.expectConversionCompiles;
+
+/// Without a `weaken` rule: a context cannot be cut down.
+const theory_base =
+    \\delimiter $ ( ) $;
+    \\sort obj;
+    \\sort fml;
+    \\sort hyps;
+    \\provable sort seq;
+    \\term eq (a b: obj): fml;
+    \\term iff (p q: fml): fml;
+    \\term mem (a b: obj): fml;
+    \\term and (p q: fml): fml;
+    \\term emp: hyps;
+    \\term one (p: fml): hyps;
+    \\term heq (G H: hyps): seq;
+    \\term entails (G: hyps) (p: fml): seq;
+    \\--| @relation hyps heq heq_refl heq_trans heq_sym _
+    \\axiom heq_refl (G: hyps): $ heq G G $;
+    \\axiom heq_trans (G H K: hyps): $ heq G H $ > $ heq H K $ > $ heq G K $;
+    \\axiom heq_sym (G H: hyps): $ heq G H $ > $ heq H G $;
+    \\--| @acui cat_assoc cat_comm emp cat_idem
+    \\term cat (G H: hyps): hyps;
+    \\axiom cat_assoc (a b c: hyps): $ heq (cat (cat a b) c) (cat a (cat b c)) $;
+    \\axiom cat_comm (a b: hyps): $ heq (cat a b) (cat b a) $;
+    \\axiom cat_idem (a: hyps): $ heq (cat a a) a $;
+    \\--| @relation obj eq eq_refl eq_trans eq_sym _
+    \\axiom eq_refl (G: hyps) (a: obj): $ entails G (eq a a) $;
+    \\axiom eq_sym (G: hyps) (a b: obj): $ entails G (eq a b) $ > $ entails G (eq b a) $;
+    \\axiom eq_trans (G: hyps) (a b c: obj):
+    \\  $ entails G (eq a b) $ > $ entails G (eq b c) $ > $ entails G (eq a c) $;
+    \\--| @relation fml iff iff_refl iff_trans iff_sym iff_mp
+    \\axiom iff_refl (G: hyps) (p: fml): $ entails G (iff p p) $;
+    \\axiom iff_sym (G: hyps) (p q: fml): $ entails G (iff p q) $ > $ entails G (iff q p) $;
+    \\axiom iff_trans (G: hyps) (p q r: fml):
+    \\  $ entails G (iff p q) $ > $ entails G (iff q r) $ > $ entails G (iff p r) $;
+    \\axiom iff_mp (G: hyps) (p q: fml):
+    \\  $ entails G (iff p q) $ > $ entails G p $ > $ entails G q $;
+    \\--| @congr
+    \\axiom mem_congr (G: hyps) (a a2 b b2: obj):
+    \\  $ entails G (eq a a2) $ > $ entails G (eq b b2) $ >
+    \\  $ entails G (iff (mem a b) (mem a2 b2)) $;
+    \\--| @congr
+    \\axiom and_congr (G: hyps) (p p2 q q2: fml):
+    \\  $ entails G (iff p p2) $ > $ entails G (iff q q2) $ >
+    \\  $ entails G (iff (and p q) (and p2 q2)) $;
+    \\term all {x: obj} (p: fml x): fml;
+    \\--| @congr
+    \\axiom all_congr (G: hyps) {x: obj} (p q: fml x):
+    \\  $ entails G (iff p q) $ > $ entails G (iff (all x p) (all x q)) $;
+    \\--| @conversion ltr
+    \\axiom and_idem (G: hyps) (p: fml): $ entails G (iff (and p p) p) $;
+    \\--| @conversion hypothesis
+    \\axiom ax (G: hyps) (p: fml): $ entails (cat G (one p)) p $;
+    \\
+;
+
+const theory = theory_base ++
+    \\--| @conversion weaken
+    \\axiom weaken (G H: hyps) (p: fml): $ entails G p $ > $ entails (cat G H) p $;
+    \\
+;
+
+fn contains(haystack: []const u8, needle: []const u8) bool {
+    return std.mem.indexOf(u8, haystack, needle) != null;
+}
+
+test "conversion in a frame: a hypothesis of the context rewrites a fact" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mm0_src = theory ++
+        \\theorem main (G: hyps) (A B a: obj) (p: fml)
+        \\  (h: $ entails (cat G (one (eq A B))) (and (mem a A) p) $):
+        \\  $ entails (cat G (one (eq A B))) (and (mem a B) p) $;
+    ;
+    const proof_src =
+        \\main
+        \\----
+        \\goal: $ entails (cat G (one (eq A B))) (and (mem a B) p) $ by conversion?
+        \\
+    ;
+    var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
+    defer found.deinit();
+    try std.testing.expectEqual(types.SearchStatus.found, found.status);
+    const replacement = found.items[0].replacement;
+    try std.testing.expect(contains(replacement, "by ax"));
+    try std.testing.expect(contains(replacement, "by mem_congr"));
+    try std.testing.expect(contains(replacement, "by iff_mp"));
+    try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
+}
+
+test "conversion in a frame: an equation goal from a line in a smaller context" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mm0_src = theory ++
+        \\theorem main (G: hyps) (A B a: obj) (p: fml)
+        \\  (h: $ entails G (eq A B) $):
+        \\  $ entails (cat G (one p)) (iff (mem a A) (mem a B)) $;
+    ;
+    const proof_src =
+        \\main
+        \\----
+        \\goal: $ entails (cat G (one p)) (iff (mem a A) (mem a B)) $ by conversion?
+        \\
+    ;
+    var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
+    defer found.deinit();
+    try std.testing.expectEqual(types.SearchStatus.found, found.status);
+    try std.testing.expect(contains(found.items[0].replacement, "by weaken [#1]"));
+    try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
+}
+
+test "conversion in a frame: a line at another context is not a fact" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // `h` assumes more than the goal does, so it proves nothing at `G`.
+    const mm0_src = theory ++
+        \\theorem main (G: hyps) (A B a: obj) (p: fml)
+        \\  (h: $ entails (cat G (one p)) (eq A B) $):
+        \\  $ entails G (iff (mem a A) (mem a B)) $;
+    ;
+    const proof_src =
+        \\main
+        \\----
+        \\goal: $ entails G (iff (mem a A) (mem a B)) $ by conversion?
+        \\
+    ;
+    var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
+    defer found.deinit();
+    try std.testing.expect(found.status != types.SearchStatus.found);
+}
+
+// Under `all x` the congruence's context may not mention `x`: lines there
+// are written at the goal's context less its members about `x`, and the
+// result is weakened back.
+
+test "conversion in a frame: a rule rewrites under a binder the context mentions" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mm0_src = theory ++
+        \\theorem main (G: hyps) {x: obj}:
+        \\  $ entails (cat G (one (mem x x)))
+        \\      (iff (all x (and (mem x x) (mem x x))) (all x (mem x x))) $;
+    ;
+    const proof_src =
+        \\main
+        \\----
+        \\goal: $ entails (cat G (one (mem x x))) (iff (all x (and (mem x x) (mem x x))) (all x (mem x x))) $ by conversion?
+        \\
+    ;
+    var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
+    defer found.deinit();
+    try std.testing.expectEqual(types.SearchStatus.found, found.status);
+    const replacement = found.items[0].replacement;
+    try std.testing.expect(contains(replacement, "by all_congr"));
+    try std.testing.expect(contains(replacement, "by weaken"));
+    try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
+}
+
+test "conversion in a frame: a hypothesis not about the bound variable is used under the binder" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mm0_src = theory ++
+        \\theorem main (G: hyps) {x: obj} (A B: obj):
+        \\  $ entails (cat (cat G (one (eq A B))) (one (mem x x)))
+        \\      (iff (all x (mem x A)) (all x (mem x B))) $;
+    ;
+    const proof_src =
+        \\main
+        \\----
+        \\goal: $ entails (cat (cat G (one (eq A B))) (one (mem x x))) (iff (all x (mem x A)) (all x (mem x B))) $ by conversion?
+        \\
+    ;
+    var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
+    defer found.deinit();
+    try std.testing.expectEqual(types.SearchStatus.found, found.status);
+    const replacement = found.items[0].replacement;
+    try std.testing.expect(contains(replacement, "by ax"));
+    try std.testing.expect(contains(replacement, "by all_congr"));
+    try std.testing.expect(contains(replacement, "by weaken"));
+    try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
+}
+
+test "conversion in a frame: a hypothesis about the bound variable is not used under the binder" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // `x = B` is about the outer `x`, and says nothing of the bound one.
+    const mm0_src = theory ++
+        \\theorem main (G: hyps) {x: obj} (B: obj):
+        \\  $ entails (cat G (one (eq x B)))
+        \\      (iff (all x (mem x x)) (all x (mem B B))) $;
+    ;
+    const proof_src =
+        \\main
+        \\----
+        \\goal: $ entails (cat G (one (eq x B))) (iff (all x (mem x x)) (all x (mem B B))) $ by conversion?
+        \\
+    ;
+    var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
+    defer found.deinit();
+    try std.testing.expect(found.status != types.SearchStatus.found);
+}
+
+test "conversion in a frame: without a weaken rule the binder stays closed" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mm0_src = theory_base ++
+        \\theorem main (G: hyps) {x: obj}:
+        \\  $ entails (cat G (one (mem x x)))
+        \\      (iff (all x (and (mem x x) (mem x x))) (all x (mem x x))) $;
+    ;
+    const proof_src =
+        \\main
+        \\----
+        \\goal: $ entails (cat G (one (mem x x))) (iff (all x (and (mem x x) (mem x x))) (all x (mem x x))) $ by conversion?
+        \\
+    ;
+    var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
+    defer found.deinit();
+    try std.testing.expect(found.status != types.SearchStatus.found);
+}
+
+/// Rules that bind a variable their context may not mention.
+const binder_rules =
+    \\--| @conversion ltr
+    \\axiom all_and (G: hyps) {x: obj} (p q: fml x):
+    \\  $ entails G (iff (all x (and p q)) (and (all x p) (all x q))) $;
+    \\term some {x: obj} (p: fml x): fml;
+    \\--| @conversion ltr
+    \\axiom all_some (G: hyps) {x: obj} (p q: fml x):
+    \\  $ entails G (iff p q) $ > $ entails G (iff (all x (and p q)) (some x p)) $;
+    \\
+;
+
+test "conversion in a frame: a rule binding a variable the context mentions" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mm0_src = theory ++ binder_rules ++
+        \\theorem main (G: hyps) {x: obj} (A: obj):
+        \\  $ entails (cat G (one (mem x x)))
+        \\      (iff (all x (and (mem x x) (mem x A))) (and (all x (mem x x)) (all x (mem x A)))) $;
+    ;
+    const proof_src =
+        \\main
+        \\----
+        \\goal: $ entails (cat G (one (mem x x))) (iff (all x (and (mem x x) (mem x A))) (and (all x (mem x x)) (all x (mem x A)))) $ by conversion?
+        \\
+    ;
+    var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
+    defer found.deinit();
+    try std.testing.expectEqual(types.SearchStatus.found, found.status);
+    const replacement = found.items[0].replacement;
+    try std.testing.expect(contains(replacement, "by all_and"));
+    try std.testing.expect(contains(replacement, "by weaken"));
+    try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
+}
+
+test "conversion in a frame: a premise of a binding rule from a hypothesis not about its variable" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mm0_src = theory ++ binder_rules ++
+        \\theorem main (G: hyps) {x: obj} (A B: obj):
+        \\  $ entails (cat (cat G (one (eq A B))) (one (mem x x)))
+        \\      (iff (all x (and (mem x A) (mem x B))) (some x (mem x A))) $;
+    ;
+    const proof_src =
+        \\main
+        \\----
+        \\goal: $ entails (cat (cat G (one (eq A B))) (one (mem x x))) (iff (all x (and (mem x A) (mem x B))) (some x (mem x A))) $ by conversion?
+        \\
+    ;
+    var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
+    defer found.deinit();
+    try std.testing.expectEqual(types.SearchStatus.found, found.status);
+    const replacement = found.items[0].replacement;
+    try std.testing.expect(contains(replacement, "by all_some"));
+    try std.testing.expect(contains(replacement, "by weaken"));
+    try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
+}
+
+test "conversion in a frame: a premise of a binding rule is not proved from a hypothesis about its variable" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mm0_src = theory ++ binder_rules ++
+        \\theorem main (G: hyps) {x: obj} (B: obj):
+        \\  $ entails (cat G (one (eq x B)))
+        \\      (iff (all x (and (mem x x) (mem x B))) (some x (mem x x))) $;
+    ;
+    const proof_src =
+        \\main
+        \\----
+        \\goal: $ entails (cat G (one (eq x B))) (iff (all x (and (mem x x) (mem x B))) (some x (mem x x))) $ by conversion?
+        \\
+    ;
+    var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
+    defer found.deinit();
+    try std.testing.expect(found.status != types.SearchStatus.found);
+}
+
+test "conversion in a frame: without a weaken rule a binding rule is not used" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mm0_src = theory_base ++ binder_rules ++
+        \\theorem main (G: hyps) {x: obj} (A: obj):
+        \\  $ entails (cat G (one (mem x x)))
+        \\      (iff (all x (and (mem x x) (mem x A))) (and (all x (mem x x)) (all x (mem x A)))) $;
+    ;
+    const proof_src =
+        \\main
+        \\----
+        \\goal: $ entails (cat G (one (mem x x))) (iff (all x (and (mem x x) (mem x A))) (and (all x (mem x x)) (all x (mem x A)))) $ by conversion?
+        \\
+    ;
+    var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
+    defer found.deinit();
+    try std.testing.expect(found.status != types.SearchStatus.found);
+}

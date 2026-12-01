@@ -235,6 +235,11 @@ pub const ExplainCtx = struct {
     /// Parallel to `lift_avoid`: the node restriction that pushed each
     /// atom, for the miss report (`EGraph.explain_blocked`).
     lift_avoid_origin: std.ArrayListUnmanaged(BlockedLift) = .empty,
+    /// The variables bound above the current position that a part of
+    /// the statement's surroundings must avoid there (see
+    /// `EGraph.scoped_slots`): a fact resting on that part where it
+    /// mentions one cannot be cited (see `factInScope`).
+    scope: std.ArrayListUnmanaged(ScopeEntry) = .empty,
     /// Interned avoid-masks: sorted atom lists a representative's subtree
     /// must not mention. Index 0 is always the empty mask.
     mask_atoms: std.ArrayListUnmanaged([]const LeafId) = .empty,
@@ -1084,6 +1089,9 @@ pub const ExplainCtx = struct {
             }
             return true;
         }
+        const scope_mark = self.scope.items.len;
+        defer self.scope.shrinkRetainingCapacity(scope_mark);
+        try self.pushScope(from.node);
         for (from.children, to.children, 0..) |fc, tc, idx| {
             const from_child = fc orelse continue;
             const to_child = tc.?;
@@ -1142,6 +1150,57 @@ pub const ExplainCtx = struct {
         };
     }
 
+    const ScopeEntry = struct {
+        atom: LeafId,
+        part: u32,
+        origin: eg_mod.OutOfScope.Origin,
+    };
+
+    /// Push the variables the node binds that a part of the surroundings
+    /// must avoid beneath it.
+    fn pushScope(self: *ExplainCtx, node_id: ENodeId) error{OutOfMemory}!void {
+        const app = switch (self.eg.nodes.items[node_id].node) {
+            .app => |app| app,
+            .leaf, .bag => return,
+        };
+        const slots = self.eg.scoped_slots.get(app.term_id) orelse return;
+        for (slots) |slot| {
+            const atom = switch (app.children[slot.bound_slot]) {
+                .bound => |leaf| leaf,
+                .class => continue,
+            };
+            try self.scope.append(self.allocator(), .{
+                .atom = atom,
+                .part = slot.part,
+                .origin = .{ .head = app.term_id },
+            });
+        }
+    }
+
+    /// Whether pool fact `pool_index` may be cited at the current
+    /// position: nothing it rests on mentions a variable in `scope` in
+    /// the part that variable cuts down. A refusal is noted for the miss
+    /// report.
+    fn factInScope(self: *ExplainCtx, pool_index: u32) bool {
+        if (self.scope.items.len == 0) return true;
+        if (pool_index >= self.eg.fact_scopes.len) return true;
+        const parts = self.eg.fact_scopes[pool_index];
+        for (self.scope.items) |entry| {
+            if (entry.part >= parts.len) continue;
+            for (parts[entry.part]) |leaf| {
+                if (self.eg.leafAvoids(leaf, entry.atom)) continue;
+                if (self.eg.explain_out_of_scope == null) {
+                    self.eg.explain_out_of_scope = .{
+                        .origin = entry.origin,
+                        .pool_index = pool_index,
+                    };
+                }
+                return false;
+            }
+        }
+        return true;
+    }
+
     /// Record the first refused lift for the miss report.
     fn noteBlocked(self: *ExplainCtx, blocked: BlockedLift) void {
         if (self.eg.explain_blocked == null) self.eg.explain_blocked = blocked;
@@ -1184,6 +1243,12 @@ pub const ExplainCtx = struct {
     /// `@congr` rule could not lift it (see `lift_avoid`). False sends
     /// the route back for another.
     fn appendStep(self: *ExplainCtx, step: Step) error{OutOfMemory}!bool {
+        switch (step.source) {
+            .pool_equation => |pool_index| {
+                if (!self.factInScope(pool_index)) return false;
+            },
+            .rule, .ac_flatten => {},
+        }
         if (!self.termAvoidsAtoms(step.before, self.lift_avoid.items) or
             !self.termAvoidsAtoms(step.after, self.lift_avoid.items))
         {
@@ -1423,6 +1488,20 @@ pub const ExplainCtx = struct {
     ) error{OutOfMemory}!?[]const Step.PremiseProof {
         if (rule.premises.len == 0) return &.{};
         if (justs.len != rule.premises.len) return null;
+        // The premises are proved at the rule line's own surroundings.
+        const scope_mark = self.scope.items.len;
+        defer self.scope.shrinkRetainingCapacity(scope_mark);
+        for (rule.scoped) |slot| {
+            const atom = switch (subst[slot.bound_slot] orelse continue) {
+                .bound => |leaf| leaf,
+                .class => continue,
+            };
+            try self.scope.append(self.allocator(), .{
+                .atom = atom,
+                .part = slot.part,
+                .origin = .{ .rule = rule.rule_id },
+            });
+        }
         const out = try self.allocator().alloc(
             Step.PremiseProof,
             rule.premises.len,
@@ -1456,6 +1535,7 @@ pub const ExplainCtx = struct {
                         return null;
                     };
                     pool_index = fact.pool_index;
+                    if (!self.factInScope(pool_index)) return null;
                     // The seeded term verbatim (re-paired for bag
                     // re-sorts): the lowering cites the entry's written
                     // formula, exactly as a pool-equation step does.
@@ -1477,6 +1557,8 @@ pub const ExplainCtx = struct {
                 .opts = self.opts,
                 .age_bound = fired_at,
                 .destination_mode = self.destination_mode,
+                // The premise is proved where the step stands.
+                .scope = try self.scope.clone(self.allocator()),
             };
             if (!try child.explainTerms(from, to, &.{})) return null;
             out[idx] = .{

@@ -1173,13 +1173,21 @@ fn registerEveryFamily(
     key: u32,
     sort_name: []const u8,
 ) !void {
-    try registry.relations.put(sort_name, .{
+    try registry.relations.append(registry.allocator, .{
         .sort_name = sort_name,
         .rel_term_name = "iff",
         .refl_name = "refl",
         .trans_name = "trans",
         .symm_name = "symm",
         .transport_name = "mpbi",
+    });
+    try registry.frames.append(registry.allocator, .empty);
+    try registry.framed_congr.append(registry.allocator, .{
+        .rule_id = key,
+        .head_term_id = key,
+        .frame = 1,
+        .params = &.{},
+        .args = &.{},
     });
     const rewrites = try registry.rewrites_by_head.getOrPut(7);
     if (!rewrites.found_existing) rewrites.value_ptr.* = .empty;
@@ -1282,7 +1290,9 @@ fn expectEveryFamilyCount(
     expected: usize,
 ) !void {
     const expectEqual = std.testing.expectEqual;
-    try expectEqual(expected, registry.relations.count());
+    try expectEqual(expected, registry.relations.items.len);
+    try expectEqual(expected, registry.frames.items.len);
+    try expectEqual(expected, registry.framed_congr.items.len);
     try expectEqual(expected, registry.rewrites_by_head.get(7).?.items.len);
     try expectEqual(expected, registry.alpha_by_head.get(7).?.items.len);
     try expectEqual(expected, registry.congr_by_head.count());
