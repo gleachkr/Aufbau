@@ -601,3 +601,133 @@ test "conversion in a frame: no rewrite is replayed without a congruence through
     defer found.deinit();
     try std.testing.expect(found.status != types.SearchStatus.found);
 }
+
+// Arrows-only categories. A retraction `g ∘ f = dom f` gives `x = y` from
+// `f ∘ x = f ∘ y`: lines of that proof, once known, make `x` and `y` equal
+// in the graph, and a proof of one of them must not lean on that.
+const arrows =
+    \\delimiter $ ( ) $;
+    \\--| @vars x y
+    \\sort mor;
+    \\sort fml;
+    \\sort hyps;
+    \\provable sort seq;
+    \\term eq (a b: mor): fml;
+    \\term comp (f g: mor): mor;
+    \\term dom (f: mor): mor;
+    \\term cod (f: mor): mor;
+    \\term emp: hyps;
+    \\term one (p: fml): hyps;
+    \\term heq (G H: hyps): seq;
+    \\term entails (G: hyps) (p: fml): seq;
+    \\--| @relation hyps heq heq_refl heq_trans heq_sym _
+    \\axiom heq_refl (G: hyps): $ heq G G $;
+    \\axiom heq_trans (G H K: hyps): $ heq G H $ > $ heq H K $ > $ heq G K $;
+    \\axiom heq_sym (G H: hyps): $ heq G H $ > $ heq H G $;
+    \\--| @acui cat_assoc cat_comm emp cat_idem
+    \\term cat (G H: hyps): hyps;
+    \\axiom cat_assoc (a b c: hyps): $ heq (cat (cat a b) c) (cat a (cat b c)) $;
+    \\axiom cat_comm (a b: hyps): $ heq (cat a b) (cat b a) $;
+    \\axiom cat_idem (a: hyps): $ heq (cat a a) a $;
+    \\--| @relation mor eq eq_refl eq_trans eq_sym _
+    \\axiom eq_refl (G: hyps) (a: mor): $ entails G (eq a a) $;
+    \\axiom eq_sym (G: hyps) (a b: mor): $ entails G (eq a b) $ > $ entails G (eq b a) $;
+    \\axiom eq_trans (G: hyps) (a b c: mor):
+    \\  $ entails G (eq a b) $ > $ entails G (eq b c) $ > $ entails G (eq a c) $;
+    \\--| @congr
+    \\axiom comp_eq (G: hyps) (f g h k: mor):
+    \\  $ entails G (eq f g) $ > $ entails G (eq h k) $ >
+    \\  $ entails G (eq (comp f h) (comp g k)) $;
+    \\--| @congr
+    \\axiom dom_eq (G: hyps) (f g: mor):
+    \\  $ entails G (eq f g) $ > $ entails G (eq (dom f) (dom g)) $;
+    \\--| @congr
+    \\axiom cod_eq (G: hyps) (f g: mor):
+    \\  $ entails G (eq f g) $ > $ entails G (eq (cod f) (cod g)) $;
+    \\--| @conversion hypothesis
+    \\axiom ax (G: hyps) (p: fml): $ entails (cat G (one p)) p $;
+    \\--| @conversion weaken
+    \\axiom weaken (G H: hyps) (p: fml): $ entails G p $ > $ entails (cat G H) p $;
+    \\--| @conversion both
+    \\axiom assoc (G: hyps) (f g h: mor):
+    \\  $ entails G (eq (comp (comp f g) h) (comp f (comp g h))) $;
+    \\--| @conversion ltr
+    \\axiom unit_cod (G: hyps) (f: mor): $ entails G (eq (comp (cod f) f) f) $;
+    \\
+;
+
+const retract_hyps =
+    \\theorem main (G: hyps) (f g x y: mor)
+    \\  (h1: $ entails G (eq (cod x) (dom f)) $)
+    \\  (h2: $ entails G (eq (cod y) (dom f)) $)
+    \\  (h3: $ entails G (eq (comp f x) (comp f y)) $)
+    \\  (r: $ entails G (eq (comp g f) (dom f)) $)
+    \\  (c: $ entails G (eq (comp g (comp f x)) (comp g (comp f y))) $)
+    \\  (cx: $ entails G (eq (comp (comp g f) x) x) $)
+    \\
+;
+
+test "conversion in a frame: a step of a proof that two terms are equal, with the other step known" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mm0_src = arrows ++ retract_hyps ++
+        \\  : $ entails G (eq (comp (comp g f) y) y) $;
+    ;
+    const proof_src =
+        \\main
+        \\----
+        \\goal: $ entails G (eq (comp (comp g f) y) y) $ by conversion?
+        \\
+    ;
+    try expectFound(&arena, mm0_src, proof_src, &.{
+        "$ entails G (eq (comp (cod y) y) y) $ by unit_cod",
+    });
+}
+
+test "conversion in a frame: two terms are equal by facts that do not assume it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mm0_src = arrows ++ retract_hyps ++
+        \\  (cy: $ entails G (eq (comp (comp g f) y) y) $):
+        \\  $ entails G (eq x y) $;
+    ;
+    const proof_src =
+        \\main
+        \\----
+        \\goal: $ entails G (eq x y) $ by conversion?
+        \\
+    ;
+    // `comp f x` and `comp f y` are equal by `h3`, not part by part.
+    try expectFound(&arena, mm0_src, proof_src, &.{
+        ", #3]",
+        "$ entails G (eq x y) $ by eq_trans",
+    });
+}
+
+test "conversion in a frame: an equation between bound variables" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mm0_src = arrows ++
+        \\term all {x: mor} (p: fml x): fml;
+        \\term imp (p q: fml): fml;
+        \\axiom imp_intro (G: hyps) (p q: fml):
+        \\  $ entails (cat G (one p)) q $ > $ entails G (imp p q) $;
+        \\axiom all_intro (G: hyps) {x: mor} (p: fml x):
+        \\  $ entails G p $ > $ entails G (all x p) $;
+        \\def symm {.x .y: mor}: fml = $ all x (all y (imp (eq x y) (eq y x))) $;
+        \\theorem main (G: hyps): $ entails G symm $;
+    ;
+    const proof_src =
+        \\main
+        \\----
+        \\l1: $ entails (cat G (one (eq x y))) (eq y x) $ by conversion?
+        \\l2: $ entails G (imp (eq x y) (eq y x)) $ by imp_intro [l1]
+        \\l3: $ entails G (all y (imp (eq x y) (eq y x))) $ by all_intro [l2]
+        \\goal: $ entails G symm $ by all_intro [l3]
+        \\
+    ;
+    try expectFound(&arena, mm0_src, proof_src, &.{
+        "$ entails (cat G (one (eq x y))) (eq x y) $ by ax",
+        "by eq_sym [l1_1]",
+    });
+}

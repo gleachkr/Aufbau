@@ -267,7 +267,11 @@ pub const Lowerer = struct {
                         if (idx >= self.theorem.arg_infos.len) break :blk null;
                         break :blk self.theorem.arg_infos[idx].sort_name;
                     },
-                    .dummy_var => null,
+                    .dummy_var => |idx| blk: {
+                        const dummies = self.theorem.theorem_dummies.items;
+                        if (idx >= dummies.len) break :blk null;
+                        break :blk dummies[idx].sort_name;
+                    },
                 };
             },
         }

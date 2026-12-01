@@ -486,6 +486,11 @@ pub const max_splice_members: usize = 256;
 const StoredNode = struct {
     node: ENode,
     class: EClassId,
+    /// The shape as first inserted. `node` is re-canonicalized as unions
+    /// land, so its child ids name today's classes; these name the
+    /// classes the node was built over, which is what an explanation
+    /// needs to say how a rule instance stood when the rule fired.
+    born: ENode,
 };
 
 /// A span of `EGraph.subbag_nodes`.
@@ -979,6 +984,7 @@ pub const EGraph = struct {
         try self.nodes.append(self.allocator, .{
             .node = owned,
             .class = class,
+            .born = owned,
         });
         try self.expl_parent.append(self.allocator, null);
         try self.memo.put(self.allocator, owned, node_id);
@@ -1465,9 +1471,11 @@ pub const EGraph = struct {
         var just = mint.just;
         const node_id: ENodeId = @intCast(self.nodes.items.len);
         just.splice.to = node_id;
+        const flat = try self.ownNode(mint.flat);
         try self.nodes.append(self.allocator, .{
-            .node = try self.ownNode(mint.flat),
+            .node = flat,
             .class = self.find(self.nodes.items[mint.from].class),
+            .born = flat,
         });
         try self.expl_parent.append(self.allocator, .{
             .to = mint.from,
