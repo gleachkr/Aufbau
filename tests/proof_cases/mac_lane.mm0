@@ -1,257 +1,470 @@
-delimiter $ ( ) [ / ] $;
-provable sort wff;
-sort ctx;
-strict sort obj;
---| @vars x y z alpha beta
-sort mor;
+-- Categories with arrows only, after Mac Lane, and Lambek's lemma: the
+-- structure map of an initial algebra is an isomorphism, so it is monic.
+-- There is no sort of objects. An object is its identity arrow, so
+-- `dom f` and `cod f` are arrows, and `f ∘ g` means something only when
+-- `dom f = cod g`.
 
-term imp (a b: wff): wff;
-infixr imp: $->$ prec 25;
-infixr imp: $→$ prec 25;
-term and (a b: wff): wff;
-infixr and: $/\\$ prec 30;
-infixr and: $∧$ prec 30;
-term iff (a b: wff): wff;
-infixr iff: $<->$ prec 20;
-infixr iff: $↔$ prec 20;
+delimiter $ ( ) [ / ] , $;
+
+strict provable sort wff;
+--| @vars x y z u v
+sort mor;
+sort ctx;
+
+-- --------------------------------------------------------------------------
+-- Object-language syntax
+-- --------------------------------------------------------------------------
+
+term im (p q: wff): wff;
+infixr im: $->$ prec 25;
+infixr im: $→$ prec 25;
+
+term an (p q: wff): wff;
+infixr an: $/\\$ prec 30;
+infixr an: $∧$ prec 30;
+
+term bi (p q: wff): wff;
+infixr bi: $<->$ prec 20;
+infixr bi: $↔$ prec 20;
+
 term all {x: mor} (p: wff x): wff;
 prefix all: $A.$ prec 41;
 prefix all: $∀$ prec 41;
 
-term mor_eq (f g: mor): wff;
-infixl mor_eq: $~$ prec 15;
-term hom (f: mor) (A B: obj): wff;
-term obj_eq (A B: obj): wff;
-term id (A: obj): mor;
-term comp (f g: mor): mor;
-infixl comp: $o$ prec 35;
-infixl comp: $∘$ prec 35;
-term pb_med (f g h k a b: mor): mor;
-
-term sb_m {x: mor} (t: mor x) (a: mor x): mor;
-notation sb_m {x: mor} (t: mor x) (a: mor x): mor =
-  ($subst$:41) x ($/$:0) t a;
 term sb_f {x: mor} (t: mor x) (p: wff x): wff;
 notation sb_f {x: mor} (t: mor x) (p: wff x): wff =
   ($[$:41) x ($/$:0) t ($]$:0) p;
+term sb_m {x: mor} (t: mor x) (s: mor x): mor;
+notation sb_m {x: mor} (t: mor x) (s: mor x): mor =
+  ($⟦$:41) x ($/$:0) t ($⟧$:0) s;
 
-term ctx_eq (g h: ctx): wff;
+term eq (f g: mor): wff;
+infixl eq: $=$ prec 50;
+
+term comp (f g: mor): mor;
+infixr comp: $o$ prec 60;
+infixr comp: $∘$ prec 60;
+
+term dom (f: mor): mor;
+prefix dom: $dom$ prec 70;
+term cod (f: mor): mor;
+prefix cod: $cod$ prec 70;
+
+-- A fixed endofunctor.
+term fmap (f: mor): mor;
+prefix fmap: $F$ prec 70;
+
+-- `fold a b` is the arrow out of an initial algebra `a` into `b`.
+term fold (a b: mor): mor;
+
+-- --------------------------------------------------------------------------
+-- Context syntax for natural deduction
+-- --------------------------------------------------------------------------
+
+term ctx_eq (G H: ctx): wff;
 term emp: ctx;
 notation emp: ctx = ($_$:max);
+
 --| @acui ctx_assoc ctx_comm emp ctx_idem
-term join (g h: ctx): ctx;
+term join (G H: ctx): ctx;
 infixl join: $,$ prec 5;
-term hyp (a: wff): ctx;
+
+term hyp (p: wff): ctx;
 coercion hyp: wff > ctx;
-term nd (g: ctx) (a: wff): wff;
+
+term nd (G: ctx) (p: wff): wff;
 infixl nd: $⊢$ prec 0;
 
---| @relation wff iff iff_refl iff_trans iff_sym iff_mp
-axiom iff_refl (a: wff): $ a ↔ a $;
-axiom iff_trans (a b c: wff):
-  $ a ↔ b $ > $ b ↔ c $ > $ a ↔ c $;
-axiom iff_sym (a b: wff): $ a ↔ b $ > $ b ↔ a $;
-axiom iff_mp (a b: wff): $ a ↔ b $ > $ a $ > $ b $;
+-- --------------------------------------------------------------------------
+-- Relations and congruence
+-- --------------------------------------------------------------------------
 
---| @relation mor mor_eq mor_refl_raw mor_trans_raw mor_sym_raw _
-axiom mor_refl_raw (f: mor): $ f ~ f $;
-axiom mor_trans_raw (f g h: mor):
-  $ f ~ g $ > $ g ~ h $ > $ f ~ h $;
-axiom mor_sym_raw (f g: mor): $ f ~ g $ > $ g ~ f $;
+--| @relation wff bi biid bitr bisym mpbi
+axiom biid (p: wff): $ p ↔ p $;
+axiom bitr (p q r: wff): $ p ↔ q $ > $ q ↔ r $ > $ p ↔ r $;
+axiom bisym (p q: wff): $ p ↔ q $ > $ q ↔ p $;
+axiom mpbi (p q: wff): $ p ↔ q $ > $ p $ > $ q $;
 
---| @relation obj obj_eq obj_refl obj_trans obj_sym _
-axiom obj_refl (A: obj): $ obj_eq A A $;
-axiom obj_trans (A B C: obj):
-  $ obj_eq A B $ > $ obj_eq B C $ > $ obj_eq A C $;
-axiom obj_sym (A B: obj): $ obj_eq A B $ > $ obj_eq B A $;
+--| @relation mor eq eqid eqtr eqsym _
+axiom eqid (f: mor): $ f = f $;
+axiom eqtr (f g h: mor): $ f = g $ > $ g = h $ > $ f = h $;
+axiom eqsym (f g: mor): $ f = g $ > $ g = f $;
 
 --| @relation ctx ctx_eq ctx_refl ctx_trans ctx_sym _
-axiom ctx_refl (g: ctx): $ ctx_eq g g $;
-axiom ctx_trans (g h i: ctx):
-  $ ctx_eq g h $ > $ ctx_eq h i $ > $ ctx_eq g i $;
-axiom ctx_sym (g h: ctx): $ ctx_eq g h $ > $ ctx_eq h g $;
-axiom ctx_assoc (g h i: ctx):
-  $ ctx_eq ((g , h) , i) (g , (h , i)) $;
-axiom ctx_comm (g h: ctx): $ ctx_eq (g , h) (h , g) $;
-axiom ctx_idem (g: ctx): $ ctx_eq (g , g) g $;
-axiom ctx_unit (g: ctx): $ ctx_eq (emp , g) g $;
+axiom ctx_refl (G: ctx): $ ctx_eq G G $;
+axiom ctx_trans (G H K: ctx):
+  $ ctx_eq G H $ > $ ctx_eq H K $ > $ ctx_eq G K $;
+axiom ctx_sym (G H: ctx): $ ctx_eq G H $ > $ ctx_eq H G $;
+axiom ctx_assoc (G H K: ctx):
+  $ ctx_eq ((G , H) , K) (G , (H , K)) $;
+axiom ctx_comm (G H: ctx): $ ctx_eq (G , H) (H , G) $;
+axiom ctx_idem (G: ctx): $ ctx_eq (G , G) G $;
+axiom ctx_unit (G: ctx): $ ctx_eq (emp , G) G $;
 
 --| @congr
-axiom join_congr (g1 g2 h1 h2: ctx):
-  $ ctx_eq g1 g2 $ > $ ctx_eq h1 h2 $ >
-  $ ctx_eq (g1 , h1) (g2 , h2) $;
+axiom join_congr (G1 G2 H1 H2: ctx):
+  $ ctx_eq G1 G2 $ > $ ctx_eq H1 H2 $ >
+  $ ctx_eq (G1 , H1) (G2 , H2) $;
 
 --| @congr
-axiom hyp_congr (a b: wff): $ a ↔ b $ > $ ctx_eq (hyp a) (hyp b) $;
+axiom hyp_congr (p q: wff): $ p ↔ q $ > $ ctx_eq (hyp p) (hyp q) $;
 
 --| @congr
-axiom nd_congr (g h: ctx) (a b: wff):
-  $ ctx_eq g h $ > $ a ↔ b $ > $ (g ⊢ a) ↔ (h ⊢ b) $;
+axiom nd_congr (G H: ctx) (p q: wff):
+  $ ctx_eq G H $ > $ p ↔ q $ > $ (G ⊢ p) ↔ (H ⊢ q) $;
 
 --| @congr
-axiom imp_congr (a b c d: wff):
-  $ a ↔ b $ > $ c ↔ d $ > $ (a → c) ↔ (b → d) $;
+axiom im_congr (p q r s: wff):
+  $ p ↔ q $ > $ r ↔ s $ > $ (p → r) ↔ (q → s) $;
 
 --| @congr
-axiom and_congr (a b c d: wff):
-  $ a ↔ b $ > $ c ↔ d $ > $ (a ∧ c) ↔ (b ∧ d) $;
+axiom an_congr (p q r s: wff):
+  $ p ↔ q $ > $ r ↔ s $ > $ (p ∧ r) ↔ (q ∧ s) $;
+
+--| @congr
+axiom bi_congr (p q r s: wff):
+  $ p ↔ q $ > $ r ↔ s $ > $ (p ↔ r) ↔ (q ↔ s) $;
 
 --| @congr
 axiom all_congr {x: mor} (p q: wff x):
   $ p ↔ q $ > $ ∀ x p ↔ ∀ x q $;
 
 --| @congr
-axiom mor_eq_congr (f1 f2 g1 g2: mor):
-  $ f1 ~ f2 $ > $ g1 ~ g2 $ > $ (f1 ~ g1) ↔ (f2 ~ g2) $;
+axiom eq_congr (f g h k: mor):
+  $ f = g $ > $ h = k $ > $ (f = h) ↔ (g = k) $;
 
 --| @congr
-axiom hom_congr (f g: mor) (A1 A2 B1 B2: obj):
-  $ f ~ g $ > $ obj_eq A1 A2 $ > $ obj_eq B1 B2 $ >
-  $ hom f A1 B1 ↔ hom g A2 B2 $;
+axiom comp_congr (f g h k: mor):
+  $ f = g $ > $ h = k $ > $ f ∘ h = g ∘ k $;
 
 --| @congr
-axiom comp_congr (f1 f2 g1 g2: mor):
-  $ f1 ~ f2 $ > $ g1 ~ g2 $ > $ f1 ∘ g1 ~ f2 ∘ g2 $;
-
---| @rewrite
-axiom comp_assoc (f g h: mor): $ (f ∘ g) ∘ h ~ f ∘ (g ∘ h) $;
-
---| @rewrite
-axiom sb_m_var {x: mor} (t: mor x): $ subst x / t x ~ t $;
-
---| @rewrite
-axiom sb_m_other {x y: mor} (t: mor x): $ subst x / t y ~ y $;
-
---| @rewrite
-axiom sb_m_irrel {x: mor} (t: mor x) (a: mor): $ subst x / t a ~ a $;
-
---| @rewrite
-axiom sb_m_id {x: mor} (t: mor x) (A: obj): $ subst x / t (id A) ~ id A $;
-
---| @rewrite
-axiom sb_m_comp {x: mor} (t: mor x) (a b: mor x):
-  $ subst x / t (a ∘ b) ~ (subst x / t a ∘ subst x / t b) $;
-
---| @rewrite
-axiom sb_m_pb_med {x: mor} (t: mor x) (f g h k a b: mor x):
-  $ subst x / t (pb_med f g h k a b) ~
-    pb_med (subst x / t f) (subst x / t g) (subst x / t h)
-      (subst x / t k) (subst x / t a) (subst x / t b) $;
+axiom dom_congr (f g: mor): $ f = g $ > $ dom f = dom g $;
 
 --| @congr
-axiom sb_f_congr {x: mor} (t1 t2: mor x) (p1 p2: wff x):
-  $ t1 ~ t2 $ > $ p1 ↔ p2 $ > $ [x/t1] p1 ↔ [x/t2] p2 $;
+axiom cod_congr (f g: mor): $ f = g $ > $ cod f = cod g $;
+
+--| @congr
+axiom fmap_congr (f g: mor): $ f = g $ > $ F f = F g $;
+
+--| @congr
+axiom fold_congr (f g h k: mor):
+  $ f = g $ > $ h = k $ > $ fold f h = fold g k $;
+
+-- --------------------------------------------------------------------------
+-- Substitution rewrites
+-- --------------------------------------------------------------------------
 
 --| @rewrite
-axiom sb_f_mor_eq {x: mor} (t: mor x) (a b: mor x):
-  $ [x/t] (a ~ b) ↔ (subst x / t a ~ subst x / t b) $;
+axiom sb_m_var {x: mor} (t: mor x): $ (⟦ x / t ⟧ x) = t $;
 
 --| @rewrite
-axiom sb_f_hom {x: mor} (t: mor x) (a: mor x) (A B: obj):
-  $ [x/t] hom a A B ↔ hom (subst x / t a) A B $;
+axiom sb_m_other {x y: mor} (t: mor x): $ (⟦ x / t ⟧ y) = y $;
 
 --| @rewrite
-axiom sb_f_imp {x: mor} (t: mor x) (p q: wff x):
+axiom sb_m_irrel {x: mor} (t: mor x) (s: mor): $ (⟦ x / t ⟧ s) = s $;
+
+--| @rewrite
+axiom sb_m_comp {x: mor} (t f g: mor x):
+  $ (⟦ x / t ⟧ (f ∘ g)) = (⟦ x / t ⟧ f) ∘ (⟦ x / t ⟧ g) $;
+
+--| @rewrite
+axiom sb_m_dom {x: mor} (t f: mor x):
+  $ (⟦ x / t ⟧ dom f) = dom (⟦ x / t ⟧ f) $;
+
+--| @rewrite
+axiom sb_m_cod {x: mor} (t f: mor x):
+  $ (⟦ x / t ⟧ cod f) = cod (⟦ x / t ⟧ f) $;
+
+--| @rewrite
+axiom sb_m_fmap {x: mor} (t f: mor x):
+  $ (⟦ x / t ⟧ F f) = F (⟦ x / t ⟧ f) $;
+
+--| @rewrite
+axiom sb_m_fold {x: mor} (t f g: mor x):
+  $ (⟦ x / t ⟧ fold f g) = fold (⟦ x / t ⟧ f) (⟦ x / t ⟧ g) $;
+
+--| @rewrite
+axiom sb_f_eq {x: mor} (t f g: mor x):
+  $ [x/t] (f = g) ↔ (⟦ x / t ⟧ f) = (⟦ x / t ⟧ g) $;
+
+--| @rewrite
+axiom sb_f_im {x: mor} (t: mor x) (p q: wff x):
   $ [x/t] (p → q) ↔ ([x/t] p → [x/t] q) $;
 
 --| @rewrite
-axiom sb_f_and {x: mor} (t: mor x) (p q: wff x):
+axiom sb_f_an {x: mor} (t: mor x) (p q: wff x):
   $ [x/t] (p ∧ q) ↔ ([x/t] p ∧ [x/t] q) $;
 
 --| @rewrite
 axiom sb_f_all {x y: mor} (t: mor x) (p: wff x y):
-  $ [x/t] (∀ y p) ↔ ∀ y ([x/t] p) $;
+  $ [x/t] (∀ y p) ↔ ∀ y [x/t] p $;
 
-axiom ax (g: ctx) (a: wff): $ g , a ⊢ a $;
-
-axiom imp_intro (g: ctx) (a b: wff): $ g , a ⊢ b $ > $ g ⊢ a → b $;
-
-axiom imp_elim (g h: ctx) (a b: wff):
-  $ g ⊢ a → b $ > $ h ⊢ a $ > $ g , h ⊢ b $;
-
-axiom and_intro (g h: ctx) (a b: wff):
-  $ g ⊢ a $ > $ h ⊢ b $ > $ g , h ⊢ a ∧ b $;
-
-axiom and_elim_l (g: ctx) (a b: wff): $ g ⊢ a ∧ b $ > $ g ⊢ a $;
-
-axiom and_elim_r (g: ctx) (a b: wff): $ g ⊢ a ∧ b $ > $ g ⊢ b $;
-
-axiom all_intro (g: ctx) {x: mor} (p: wff x): $ g ⊢ p $ > $ g ⊢ ∀ x p $;
-
---| @view {x: mor} (g: ctx x) (t: mor x) (p: wff x) (q: wff): $ g ⊢ ∀ x p $ > $ g ⊢ q $
---| @recover t q p x
-axiom all_elim {x: mor} (g: ctx) (t: mor x) (p: wff x):
-  $ g ⊢ ∀ x p $ > $ g ⊢ [x/t] p $;
-
-axiom mor_refl (g: ctx) (f: mor): $ g ⊢ f ~ f $;
-
-axiom mor_sym (g: ctx) (f h: mor): $ g ⊢ f ~ h $ > $ g ⊢ h ~ f $;
-
-axiom mor_trans (g: ctx) (f h i: mor):
-  $ g ⊢ f ~ h $ > $ g ⊢ h ~ i $ > $ g ⊢ f ~ i $;
-
-axiom comp_right (g: ctx) (f h i: mor):
-  $ g ⊢ f ~ h $ > $ g ⊢ f ∘ i ~ h ∘ i $;
-
-axiom comp_left (g: ctx) (f h i: mor):
-  $ g ⊢ f ~ h $ > $ g ⊢ i ∘ f ~ i ∘ h $;
-
-axiom pb_med_unique (g0: ctx) (f g h k a b u: mor):
-  $ g0 ⊢ f ∘ a ~ g ∘ b $ >
-  $ g0 ⊢ h ∘ u ~ a $ >
-  $ g0 ⊢ k ∘ u ~ b $ >
-  $ g0 ⊢ u ~ pb_med f g h k a b $;
+--| @rewrite
+axiom sb_f_id {x: mor} (p: wff x): $ [x/x] p ↔ p $;
 
 --| @congr
-axiom pb_med_congr_full (f1 f2 g1 g2 h1 h2 k1 k2 a1 a2 b1 b2: mor):
-  $ f1 ~ f2 $ >
-  $ g1 ~ g2 $ >
-  $ h1 ~ h2 $ >
-  $ k1 ~ k2 $ >
-  $ a1 ~ a2 $ >
-  $ b1 ~ b2 $ >
-  $ pb_med f1 g1 h1 k1 a1 b1 ~ pb_med f2 g2 h2 k2 a2 b2 $;
+axiom sb_m_congr {x: mor} (t u f g: mor x):
+  $ t = u $ > $ f = g $ > $ (⟦ x / t ⟧ f) = (⟦ x / u ⟧ g) $;
 
-axiom pb_med_congr (g0: ctx) (f g h k a1 b1 a2 b2: mor):
-  $ g0 ⊢ a1 ~ b1 $ >
-  $ g0 ⊢ a2 ~ b2 $ >
-  $ g0 ⊢ pb_med f g h k a1 a2 ~ pb_med f g h k b1 b2 $;
+--| @congr
+axiom sb_f_congr {x: mor} (t u: mor x) (p q: wff x):
+  $ t = u $ > $ p ↔ q $ > $ [x/t] p ↔ [x/u] q $;
 
-def mono {.a .b: mor} (f: mor): wff =
-  $ ∀ a ∀ b ((f ∘ a ~ f ∘ b) → (a ~ b)) $;
+--| @alpha x y
+axiom all_alpha {x y: mor} (p: wff x):
+  $ ∀ x p ↔ ∀ y ([x/y] p) $;
 
-def epi {.a .b: mor} (f: mor): wff =
-  $ ∀ a ∀ b ((a ∘ f ~ b ∘ f) → (a ~ b)) $;
+-- --------------------------------------------------------------------------
+-- Natural deduction
+-- --------------------------------------------------------------------------
 
-def pullback {.a .b .u: mor} (f g h k: mor): wff =
-  $ (f ∘ h ~ g ∘ k) ∧
-    ∀ a ∀ b ∀ u
-      ((f ∘ a ~ g ∘ b) →
-        ((h ∘ u ~ a) →
-          ((k ∘ u ~ b) →
-            (u ~ pb_med f g h k a b)))) $;
+-- Equality of arrows, in a context.
+--| @relation mor eq eq_refl eq_trans eq_sym _
+axiom eq_refl (G: ctx) (f: mor): $ G ⊢ f = f $;
+axiom eq_trans (G: ctx) (f g h: mor):
+  $ G ⊢ f = g $ > $ G ⊢ g = h $ > $ G ⊢ f = h $;
+axiom eq_sym (G: ctx) (f g: mor): $ G ⊢ f = g $ > $ G ⊢ g = f $;
 
-axiom pullback_eq (g0: ctx) (f g h k: mor):
-  $ g0 ⊢ pullback f g h k $ > $ g0 ⊢ f ∘ h ~ g ∘ k $;
+--| @congr
+axiom comp_eq (G: ctx) (f g h k: mor):
+  $ G ⊢ f = g $ > $ G ⊢ h = k $ > $ G ⊢ f ∘ h = g ∘ k $;
 
-theorem pb_preserves_mono_step {alpha beta: mor} (f g h k: mor):
-  $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ alpha ~ beta $;
+--| @congr
+axiom dom_eq (G: ctx) (f g: mor): $ G ⊢ f = g $ > $ G ⊢ dom f = dom g $;
 
-theorem pb_preserves_mono (f g h k: mor):
-  $ mono f , pullback f g h k ⊢ mono k $;
+--| @congr
+axiom cod_eq (G: ctx) (f g: mor): $ G ⊢ f = g $ > $ G ⊢ cod f = cod g $;
 
-theorem comp_mono (f g: mor):
-  $ mono f , mono g  ⊢ mono (f ∘ g) $;
+--| @congr
+axiom fmap_eq (G: ctx) (f g: mor): $ G ⊢ f = g $ > $ G ⊢ F f = F g $;
 
-theorem mono_cancel_left (f g: mor):
-  $ mono (g ∘ f) ⊢ mono f $;
+--| @congr
+axiom fold_eq (G: ctx) (f g h k: mor):
+  $ G ⊢ f = g $ > $ G ⊢ h = k $ > $ G ⊢ fold f h = fold g k $;
 
-theorem comp_epi (f g: mor):
-  $ epi f , epi g ⊢ epi (f ∘ g) $;
+--| @conversion hypothesis
+axiom ax (G: ctx) (p: wff): $ G , p ⊢ p $;
 
-theorem epi_cancel_right (f g: mor):
-  $ epi (g ∘ f) ⊢ epi g $;
+--| @conversion weaken
+axiom weaken (G H: ctx) (p: wff): $ G ⊢ p $ > $ G , H ⊢ p $;
 
-theorem pullback_paste (f g h k m p q: mor):
-  $ pullback f g h k , pullback k m p q ⊢ pullback f (g ∘ m) (h ∘ p) q $;
+axiom imp_intro (G: ctx) (p q: wff):
+  $ G , p ⊢ q $ > $ G ⊢ p → q $;
 
+axiom imp_elim (G H: ctx) (p q: wff):
+  $ G ⊢ p → q $ > $ H ⊢ p $ > $ G , H ⊢ q $;
+
+axiom and_intro (G H: ctx) (p q: wff):
+  $ G ⊢ p $ > $ H ⊢ q $ > $ G , H ⊢ p ∧ q $;
+
+axiom and_left (G: ctx) (p q: wff): $ G ⊢ p ∧ q $ > $ G ⊢ p $;
+
+axiom and_right (G: ctx) (p q: wff): $ G ⊢ p ∧ q $ > $ G ⊢ q $;
+
+--| @freshen G x
+axiom all_intro (G: ctx) {x: mor} (p: wff x):
+  $ G ⊢ p $ > $ G ⊢ ∀ x p $;
+
+--| @view {x:mor}(G:ctx x)(t:mor x)(p:wff x)(q:wff): $ G ⊢ ∀ x p $ > $ G ⊢ q $
+--| @recover t q p x
+axiom all_elim {x: mor} (G: ctx x) (t: mor x) (p: wff x):
+  $ G ⊢ ∀ x p $ > $ G ⊢ [x/t] p $;
+
+-- --------------------------------------------------------------------------
+-- Categories
+-- --------------------------------------------------------------------------
+
+--| @rewrite
+--| @conversion both
+axiom assoc (f g h: mor): $ (f ∘ g) ∘ h = f ∘ (g ∘ h) $;
+
+-- Identities: `dom f` and `cod f` are units for composition ...
+--| @rewrite
+--| @conversion ltr
+axiom unit_dom (f: mor): $ f ∘ dom f = f $;
+
+--| @rewrite
+--| @conversion ltr
+axiom unit_cod (f: mor): $ cod f ∘ f = f $;
+
+-- ... and are their own source and target.
+--| @rewrite
+--| @conversion ltr
+axiom dom_dom (f: mor): $ dom dom f = dom f $;
+
+--| @rewrite
+--| @conversion ltr
+axiom cod_dom (f: mor): $ cod dom f = dom f $;
+
+--| @rewrite
+--| @conversion ltr
+axiom dom_cod (f: mor): $ dom cod f = cod f $;
+
+--| @rewrite
+--| @conversion ltr
+axiom cod_cod (f: mor): $ cod cod f = cod f $;
+
+-- The source and target of a composite, when it is one.
+--| @conversion ltr
+axiom dom_comp (G: ctx) (f g: mor):
+  $ G ⊢ dom f = cod g $ > $ G ⊢ dom (f ∘ g) = dom g $;
+
+--| @conversion ltr
+axiom cod_comp (G: ctx) (f g: mor):
+  $ G ⊢ dom f = cod g $ > $ G ⊢ cod (f ∘ g) = cod f $;
+
+-- F is a functor.
+--| @rewrite
+--| @conversion ltr
+axiom dom_fmap (f: mor): $ dom F f = F dom f $;
+
+--| @rewrite
+--| @conversion ltr
+axiom cod_fmap (f: mor): $ cod F f = F cod f $;
+
+--| @conversion ltr
+axiom fmap_comp (G: ctx) (f g: mor):
+  $ G ⊢ dom f = cod g $ > $ G ⊢ F (f ∘ g) = F f ∘ F g $;
+
+-- --------------------------------------------------------------------------
+-- Monos
+-- --------------------------------------------------------------------------
+
+-- f sends x and y to the same arrow, both composites being defined.
+def agree (f x y: mor): wff =
+  $ cod x = dom f ∧ cod y = dom f ∧ f ∘ x = f ∘ y $;
+
+--| @congr
+theorem agree_congr (f g x y u v: mor):
+  $ f = g $ > $ x = y $ > $ u = v $ > $ agree f x u ↔ agree g y v $;
+
+--| @rewrite
+theorem sb_f_agree {x: mor} (t f u v: mor x):
+  $ [x/t] agree f u v ↔ agree (⟦ x / t ⟧ f) (⟦ x / t ⟧ u) (⟦ x / t ⟧ v) $;
+
+-- f is monic: it can be cancelled on the left.
+def mono (f: mor) {.x .y: mor}: wff = $ ∀ x ∀ y (agree f x y → x = y) $;
+
+theorem agree_left (G: ctx) (f x y: mor):
+  $ G ⊢ agree f x y $ > $ G ⊢ cod x = dom f $;
+
+theorem agree_right (G: ctx) (f x y: mor):
+  $ G ⊢ agree f x y $ > $ G ⊢ cod y = dom f $;
+
+theorem agree_eq (G: ctx) (f x y: mor):
+  $ G ⊢ agree f x y $ > $ G ⊢ f ∘ x = f ∘ y $;
+
+theorem mono_elim (G: ctx) (f u v: mor):
+  $ G ⊢ mono f $ > $ G ⊢ agree f u v $ > $ G ⊢ u = v $;
+
+-- An arrow with a left inverse is monic.
+theorem retract_mono (G: ctx) (f g: mor):
+  $ G ⊢ g ∘ f = dom f $ > $ G ⊢ mono f $;
+
+-- A composite of monos is monic.
+theorem comp_mono (G: ctx) (f g: mor):
+  $ G ⊢ dom f = cod g $ > $ G ⊢ mono f $ > $ G ⊢ mono g $ >
+  $ G ⊢ mono (f ∘ g) $;
+
+-- --------------------------------------------------------------------------
+-- Algebras
+-- --------------------------------------------------------------------------
+
+-- An algebra is an arrow into its carrier `cod a` from F of the carrier.
+def alg (a: mor): wff = $ dom a = F cod a $;
+
+-- h is a homomorphism from the algebra a to the algebra b.
+def hom (h a b: mor): wff =
+  $ dom h = cod a ∧ cod h = cod b ∧ h ∘ a = b ∘ F h $;
+
+-- Both definitions respect equality and substitution.
+--| @congr
+theorem alg_congr (a b: mor): $ a = b $ > $ alg a ↔ alg b $;
+
+--| @congr
+theorem hom_congr (h k a b c d: mor):
+  $ h = k $ > $ a = b $ > $ c = d $ > $ hom h a c ↔ hom k b d $;
+
+--| @rewrite
+theorem sb_f_alg {x: mor} (t a: mor x):
+  $ [x/t] alg a ↔ alg (⟦ x / t ⟧ a) $;
+
+--| @rewrite
+theorem sb_f_hom {x: mor} (t h a b: mor x):
+  $ [x/t] hom h a b ↔ hom (⟦ x / t ⟧ h) (⟦ x / t ⟧ a) (⟦ x / t ⟧ b) $;
+
+-- a is initial: `fold a b` is the one homomorphism from a to b. This is
+-- definition by recursion. `fold` has no axioms of its own; everything
+-- known about it comes from assuming `initial a`.
+def initial (a: mor) {.x .y: mor}: wff =
+  $ alg a ∧
+    ∀ x (alg x → hom (fold a x) a x) ∧
+    ∀ x ∀ y (alg x → hom y a x → y = fold a x) $;
+
+-- The arrow back from an initial algebra: the fold of F a.
+def out (a: mor): mor = $ fold a (F a) $;
+
+-- f and g are inverse to each other.
+def inverse (f g: mor): wff =
+  $ dom f = cod g ∧ dom g = cod f ∧ f ∘ g = cod f ∧ g ∘ f = dom f $;
+
+-- F a is an algebra when a is.
+theorem alg_fmap (G: ctx) (a: mor): $ G ⊢ alg a $ > $ G ⊢ alg (F a) $;
+
+theorem hom_dom (G: ctx) (h a b: mor):
+  $ G ⊢ hom h a b $ > $ G ⊢ dom h = cod a $;
+
+theorem hom_cod (G: ctx) (h a b: mor):
+  $ G ⊢ hom h a b $ > $ G ⊢ cod h = cod b $;
+
+theorem hom_square (G: ctx) (h a b: mor):
+  $ G ⊢ hom h a b $ > $ G ⊢ h ∘ a = b ∘ F h $;
+
+theorem hom_intro (G: ctx) (h a b: mor):
+  $ G ⊢ dom h = cod a $ > $ G ⊢ cod h = cod b $ >
+  $ G ⊢ h ∘ a = b ∘ F h $ > $ G ⊢ hom h a b $;
+
+-- Algebras and their homomorphisms form a category: the identity is a
+-- homomorphism ...
+theorem hom_id (G: ctx) (a: mor): $ G ⊢ alg a $ > $ G ⊢ hom (cod a) a a $;
+
+-- ... and so is a composite.
+theorem hom_comp (G: ctx) (h k a b c: mor):
+  $ G ⊢ hom h a b $ > $ G ⊢ hom k b c $ > $ G ⊢ hom (k ∘ h) a c $;
+
+-- An algebra is itself a homomorphism, from F a to a.
+theorem hom_struct (G: ctx) (a: mor):
+  $ G ⊢ alg a $ > $ G ⊢ hom a (F a) a $;
+
+theorem fold_hom (G: ctx) (a b: mor):
+  $ G ⊢ initial a $ > $ G ⊢ alg b $ > $ G ⊢ hom (fold a b) a b $;
+
+theorem fold_unique (G: ctx) (a b h: mor):
+  $ G ⊢ initial a $ > $ G ⊢ alg b $ > $ G ⊢ hom h a b $ >
+  $ G ⊢ h = fold a b $;
+
+-- Reflection: folding with the initial algebra itself does nothing.
+theorem fold_refl (G: ctx) (a: mor):
+  $ G ⊢ initial a $ > $ G ⊢ fold a a = cod a $;
+
+-- Fusion: a homomorphism after a fold is a fold.
+theorem fold_fusion (G: ctx) (a b c h: mor):
+  $ G ⊢ initial a $ > $ G ⊢ alg b $ > $ G ⊢ alg c $ > $ G ⊢ hom h b c $ >
+  $ G ⊢ h ∘ fold a b = fold a c $;
+
+-- Lambek's lemma. `a ∘ out a` is a fold by fusion, and the identity by
+-- reflection ...
+theorem lambek_right (G: ctx) (a: mor):
+  $ G ⊢ initial a $ > $ G ⊢ a ∘ out a = cod a $;
+
+-- ... and then `out a ∘ a` is F of that identity,
+theorem lambek_left (G: ctx) (a: mor):
+  $ G ⊢ initial a $ > $ G ⊢ out a ∘ a = dom a $;
+
+-- so the structure map of an initial algebra is an isomorphism.
+theorem lambek (G: ctx) (a: mor):
+  $ G ⊢ initial a $ > $ G ⊢ inverse a (out a) $;
+
+-- In particular it is monic: constructors are injective.
+theorem lambek_mono (G: ctx) (a: mor):
+  $ G ⊢ initial a $ > $ G ⊢ mono a $;

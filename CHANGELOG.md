@@ -22,6 +22,10 @@ This file records notable user-facing changes to Aufbau. The project follows
   be a lemma in an imported file's proofs, which no `.mm0` shows. The
   manual now says that lemmas are in scope for every later proof of a
   development, not only their own file's.
+- The `mac lane` web demo is rewritten. It now presents categories with
+  arrows only, as Mac Lane does, and proves Lambek's lemma: the structure
+  map of an initial algebra is an isomorphism, and so monic. The earlier
+  pullback theory had an axiom that made every arrow monic.
 
 ### Fixed
 

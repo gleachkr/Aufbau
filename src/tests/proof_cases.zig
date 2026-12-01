@@ -622,6 +622,7 @@ const proof_cases = [_]ProofCase{
     .{ .stem = "leibniz", .outcome = .pass },
     .{ .stem = "smullyan", .outcome = .pass },
     .{ .stem = "mac_lane", .outcome = .pass },
+    .{ .stem = "mac_lane_pullback", .outcome = .pass },
     .{ .stem = "pass_mac_lane_holes", .outcome = .pass },
     .{ .stem = "pass_hole_view_recover_body", .outcome = .pass },
     .{ .stem = "mac_lane_unfold", .outcome = .pass },

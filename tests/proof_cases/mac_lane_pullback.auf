@@ -1,0 +1,129 @@
+pb_preserves_mono_step
+----------------------
+
+l1: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ mono f $ by ax
+l2: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ ∀ y ((f ∘ (h ∘ alpha) ~ f ∘ y) → (h ∘ alpha ~ y)) $ by all_elim [l1]
+l3: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ (f ∘ (h ∘ alpha) ~ f ∘ (h ∘ beta)) → (h ∘ alpha ~ h ∘ beta) $ by all_elim [l2]
+l4: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ pullback f g h k $ by ax
+l5: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ f ∘ h ~ g ∘ k $ by and_elim_l [l4]
+l6: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ f ∘ (h ∘ alpha) ~ g ∘ (k ∘ alpha) $ by comp_right [l5]
+l7: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ f ∘ (h ∘ beta) ~ g ∘ (k ∘ beta) $ by comp_right [l5]
+l8: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ k ∘ alpha ~ k ∘ beta $ by ax
+l9: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ g ∘ (k ∘ alpha) ~ g ∘ (k ∘ beta) $ by comp_left [l8]
+l10: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ f ∘ (h ∘ alpha) ~ g ∘ (k ∘ beta) $ by mor_trans [l6, l9]
+l11: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ g ∘ (k ∘ beta) ~ f ∘ (h ∘ beta) $ by mor_sym [l7]
+l12: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ f ∘ (h ∘ alpha) ~ f ∘ (h ∘ beta) $ by mor_trans [l10, l11]
+l13: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ h ∘ alpha ~ h ∘ beta $ by imp_elim [l3, l12]
+l14: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ ∀ x ∀ y ∀ z ((f ∘ x ~ g ∘ y) → ((h ∘ z ~ x) → ((k ∘ z ~ y) → (z ~ pb_med f g h k x y)))) $ by and_elim_r [l4]
+l14a: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ ∀ y ∀ z ((f ∘ (h ∘ alpha) ~ g ∘ y) → ((h ∘ z ~ h ∘ alpha) → ((k ∘ z ~ y) → (z ~ pb_med f g h k (h ∘ alpha) y)))) $ by all_elim [l14]
+l14b: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ ∀ z ((f ∘ (h ∘ alpha) ~ g ∘ (k ∘ alpha)) → ((h ∘ z ~ h ∘ alpha) → ((k ∘ z ~ k ∘ alpha) → (z ~ pb_med f g h k (h ∘ alpha) (k ∘ alpha))))) $ by all_elim [l14a]
+l14c: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ (f ∘ (h ∘ alpha) ~ g ∘ (k ∘ alpha)) → ((h ∘ alpha ~ h ∘ alpha) → ((k ∘ alpha ~ k ∘ alpha) → (alpha ~ pb_med f g h k (h ∘ alpha) (k ∘ alpha)))) $ by all_elim [l14b]
+l15: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ h ∘ alpha ~ h ∘ alpha $ by mor_refl 
+l16: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ k ∘ alpha ~ k ∘ alpha $ by mor_refl
+l17: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ (h ∘ alpha ~ h ∘ alpha) → ((k ∘ alpha ~ k ∘ alpha) → (alpha ~ pb_med f g h k (h ∘ alpha) (k ∘ alpha))) $ by imp_elim  [l14c, l6]
+l18: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ (k ∘ alpha ~ k ∘ alpha) → (alpha ~ pb_med f g h k (h ∘ alpha) (k ∘ alpha)) $ by imp_elim [l17, l15]
+l19: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ alpha ~ pb_med f g h k (h ∘ alpha) (k ∘ alpha) $ by imp_elim  [l18, l16]
+l20: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ ∀ y ∀ z ((f ∘ (h ∘ beta) ~ g ∘ y) → ((h ∘ z ~ h ∘ beta) → ((k ∘ z ~ y) → (z ~ pb_med f g h k (h ∘ beta) y)))) $ by all_elim [l14]
+l20a: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ ∀ z ((f ∘ (h ∘ beta) ~ g ∘ (k ∘ beta)) → ((h ∘ z ~ h ∘ beta) → ((k ∘ z ~ k ∘ beta) → (z ~ pb_med f g h k (h ∘ beta) (k ∘ beta))))) $ by all_elim [l20]
+l20b: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ (f ∘ (h ∘ beta) ~ g ∘ (k ∘ beta)) → ((h ∘ beta ~ h ∘ beta) → ((k ∘ beta ~ k ∘ beta) → (beta ~ pb_med f g h k (h ∘ beta) (k ∘ beta)))) $ by all_elim [l20a]
+l21: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ h ∘ beta ~ h ∘ beta $ by mor_refl
+l22: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ k ∘ beta ~ k ∘ beta $ by mor_refl
+l23: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ (h ∘ beta ~ h ∘ beta) → ((k ∘ beta ~ k ∘ beta) → (beta ~ pb_med f g h k (h ∘ beta) (k ∘ beta))) $ by imp_elim  [l20b, l7]
+l24: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ (k ∘ beta ~ k ∘ beta) → (beta ~ pb_med f g h k (h ∘ beta) (k ∘ beta)) $ by imp_elim [l23, l21]
+l25: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ beta ~ pb_med f g h k (h ∘ beta) (k ∘ beta) $ by imp_elim[l24, l22]
+l26: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ pb_med f g h k (h ∘ alpha) (k ∘ alpha) ~ pb_med f g h k (h ∘ beta) (k ∘ beta) $ by pb_med_congr [l13, l8]
+l27: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ alpha ~ pb_med f g h k (h ∘ beta) (k ∘ beta) $ by mor_trans [l19, l26]
+l28: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ pb_med f g h k (h ∘ beta) (k ∘ beta) ~ beta $ by mor_sym [l25]
+l29: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ alpha ~ beta $ by mor_trans [l27, l28]
+
+pb_preserves_mono
+-----------------
+
+l1: $ mono f , pullback f g h k , (k ∘ alpha ~ k ∘ beta) ⊢ alpha ~ beta $ by pb_preserves_mono_step
+l2: $ mono f , pullback f g h k ⊢ (k ∘ alpha ~ k ∘ beta) → (alpha ~ beta) $ by imp_intro [l1]
+l3: $ mono f , pullback f g h k ⊢ ∀ beta ((k ∘ alpha ~ k ∘ beta) → (alpha ~ beta)) $ by all_intro [l2]
+l4: $ mono f , pullback f g h k ⊢ ∀ alpha ∀ beta ((k ∘ alpha ~ k ∘ beta) → (alpha ~ beta)) $ by all_intro [l3]
+
+comp_mono
+--------------
+
+l1: $ mono f , mono g , (f ∘ (g ∘ alpha) ~ f ∘ (g ∘ beta)) ⊢ mono f $ by ax
+l2: $ mono f , mono g , (f ∘ (g ∘ alpha) ~ f ∘ (g ∘ beta)) ⊢ ∀ x ((f ∘ (g ∘ alpha) ~ f ∘ x) → (g ∘ alpha ~ x)) $ by all_elim [l1]
+l3: $ mono f , mono g , (f ∘ (g ∘ alpha) ~ f ∘ (g ∘ beta)) ⊢ (f ∘ (g ∘ alpha) ~ f ∘ (g ∘ beta)) → (g ∘ alpha ~ g ∘ beta) $ by all_elim [l2]
+l4: $ mono f , mono g , (f ∘ (g ∘ alpha) ~ f ∘ (g ∘ beta)) ⊢ f ∘ (g ∘ alpha) ~ f ∘ (g ∘ beta) $ by ax
+l5: $ mono f , mono g , (f ∘ (g ∘ alpha) ~ f ∘ (g ∘ beta)) ⊢ g ∘ alpha ~ g ∘ beta $ by imp_elim [l3, l4]
+l6: $ mono f , mono g , (f ∘ (g ∘ alpha) ~ f ∘ (g ∘ beta)) ⊢ mono g $ by ax
+l7: $ mono f , mono g , (f ∘ (g ∘ alpha) ~ f ∘ (g ∘ beta)) ⊢ ∀ y ((g ∘ alpha ~ g ∘ y) → (alpha ~ y)) $ by all_elim [l6]
+l8: $ mono f , mono g , (f ∘ (g ∘ alpha) ~ f ∘ (g ∘ beta)) ⊢ (g ∘ alpha ~ g ∘ beta) → (alpha ~ beta) $ by all_elim [l7]
+l9: $ mono f , mono g , (f ∘ (g ∘ alpha) ~ f ∘ (g ∘ beta)) ⊢ alpha ~ beta $ by imp_elim [l8, l5]
+l10: $ mono f , mono g ⊢ (f ∘ (g ∘ alpha) ~ f ∘ (g ∘ beta)) → (alpha ~ beta) $ by imp_intro [l9]
+l11: $ mono f , mono g ⊢ ∀ beta ((f ∘ (g ∘ alpha) ~ f ∘ (g ∘ beta)) → (alpha ~ beta)) $ by all_intro [l10]
+l12: $ mono f , mono g ⊢ ∀ alpha ∀ beta (((f ∘ g) ∘ alpha ~ (f ∘ g) ∘ beta) → (alpha ~ beta)) $ by all_intro [l11]
+
+mono_cancel_left
+----------------
+
+l1: $ mono (g ∘ f) , (f ∘ alpha ~ f ∘ beta) ⊢ mono (g ∘ f) $ by ax
+l2: $ mono (g ∘ f) , (f ∘ alpha ~ f ∘ beta) ⊢ ∀ x (((g ∘ f) ∘ alpha ~ (g ∘ f) ∘ x) → (alpha ~ x)) $ by all_elim [l1]
+l3: $ mono (g ∘ f) , (f ∘ alpha ~ f ∘ beta) ⊢ ((g ∘ f) ∘ alpha ~ (g ∘ f) ∘ beta) → (alpha ~ beta) $ by all_elim [l2]
+l4: $ mono (g ∘ f) , (f ∘ alpha ~ f ∘ beta) ⊢ f ∘ alpha ~ f ∘ beta $ by ax
+l5: $ mono (g ∘ f) , (f ∘ alpha ~ f ∘ beta) ⊢ g ∘ (f ∘ alpha) ~ g ∘ (f ∘ beta) $ by comp_left [l4]
+l6: $ mono (g ∘ f) , (f ∘ alpha ~ f ∘ beta) ⊢ alpha ~ beta $ by imp_elim [l3, l5]
+l7: $ mono (g ∘ f) ⊢ (f ∘ alpha ~ f ∘ beta) → (alpha ~ beta) $ by imp_intro [l6]
+l8: $ mono (g ∘ f) ⊢ ∀ beta ((f ∘ alpha ~ f ∘ beta) → (alpha ~ beta)) $ by all_intro [l7]
+l9: $ mono (g ∘ f) ⊢ ∀ alpha ∀ beta ((f ∘ alpha ~ f ∘ beta) → (alpha ~ beta)) $ by all_intro [l8]
+
+comp_epi
+--------
+
+l1: $ epi f , epi g , (alpha ∘ (f ∘ g) ~ beta ∘ (f ∘ g)) ⊢ epi g $ by ax
+l2: $ epi f , epi g , (alpha ∘ (f ∘ g) ~ beta ∘ (f ∘ g)) ⊢ ∀ x (((alpha ∘ f) ∘ g ~ x ∘ g) → (alpha ∘ f ~ x)) $ by all_elim [l1]
+l3: $ epi f , epi g , (alpha ∘ (f ∘ g) ~ beta ∘ (f ∘ g)) ⊢ ((alpha ∘ f) ∘ g ~ (beta ∘ f) ∘ g) → (alpha ∘ f ~ beta ∘ f) $ by all_elim [l2]
+l4: $ epi f , epi g , (alpha ∘ (f ∘ g) ~ beta ∘ (f ∘ g)) ⊢ alpha ∘ (f ∘ g) ~ beta ∘ (f ∘ g) $ by ax
+l5: $ epi f , epi g , (alpha ∘ (f ∘ g) ~ beta ∘ (f ∘ g)) ⊢ alpha ∘ f ~ beta ∘ f $ by imp_elim [l3, l4]
+l6: $ epi f , epi g , (alpha ∘ (f ∘ g) ~ beta ∘ (f ∘ g)) ⊢ epi f $ by ax
+l7: $ epi f , epi g , (alpha ∘ (f ∘ g) ~ beta ∘ (f ∘ g)) ⊢ ∀ x ((alpha ∘ f ~ x ∘ f) → (alpha ~ x)) $ by all_elim [l6]
+l8: $ epi f , epi g , (alpha ∘ (f ∘ g) ~ beta ∘ (f ∘ g)) ⊢ (alpha ∘ f ~ beta ∘ f) → (alpha ~ beta) $ by all_elim [l7]
+l9: $ epi f , epi g , (alpha ∘ (f ∘ g) ~ beta ∘ (f ∘ g)) ⊢ alpha ~ beta $ by imp_elim [l8, l5]
+l10: $ epi f , epi g ⊢ (alpha ∘ (f ∘ g) ~ beta ∘ (f ∘ g)) → (alpha ~ beta) $ by imp_intro [l9]
+l11: $ epi f , epi g ⊢ ∀ beta ((alpha ∘ (f ∘ g) ~ beta ∘ (f ∘ g)) → (alpha ~ beta)) $ by all_intro [l10]
+l12: $ epi f , epi g ⊢ ∀ alpha ∀ beta ((alpha ∘ (f ∘ g) ~ beta ∘ (f ∘ g)) → (alpha ~ beta)) $ by all_intro [l11]
+
+epi_cancel_right
+----------------
+l1: $ epi (g ∘ f), alpha ∘ g ~ beta ∘ g ⊢ epi (g ∘ f) $ by ax
+l2: $ epi (g ∘ f), alpha ∘ g ~ beta ∘ g ⊢ ∀ x ((alpha ∘ (g ∘ f) ~ x ∘ (g ∘ f)) → (alpha ~ x)) $ by all_elim [l1]
+l3: $ epi (g ∘ f), alpha ∘ g ~ beta ∘ g ⊢ (alpha ∘ (g ∘ f) ~ beta ∘ (g ∘ f)) → (alpha ~ beta) $ by all_elim [l2]
+l4: $ epi (g ∘ f), alpha ∘ g ~ beta ∘ g ⊢ alpha ∘ g ~ beta ∘ g $ by ax
+l5: $ epi (g ∘ f), alpha ∘ g ~ beta ∘ g ⊢ (alpha ∘ g) ∘ f ~ (beta ∘ g) ∘ f $ by comp_right [l4]
+l6: $ epi (g ∘ f), alpha ∘ g ~ beta ∘ g ⊢ alpha ~ beta $ by imp_elim [l3, l5]
+l7: $ epi (g ∘ f) ⊢ (alpha ∘ g ~ beta ∘ g) → (alpha ~ beta) $ by imp_intro [l6]
+l8: $ epi (g ∘ f) ⊢ ∀ beta ((alpha ∘ g ~ beta ∘ g) → (alpha ~ beta)) $ by all_intro [l7]
+l9: $ epi (g ∘ f) ⊢ ∀ alpha ∀ beta ((alpha ∘ g ~ beta ∘ g) → (alpha ~ beta)) $ by all_intro [l8]
+
+pullback_paste
+--------------
+
+l1: $ pullback f g h k , pullback k m p q ⊢ pullback f g h k $ by ax
+l2: $ pullback f g h k , pullback k m p q ⊢ pullback k m p q $ by ax
+l3: $ pullback f g h k , pullback k m p q ⊢ f ∘ h ~ g ∘ k $ by pullback_eq [l1]
+l4: $ pullback f g h k , pullback k m p q ⊢ k ∘ p ~ m ∘ q $ by pullback_eq [l2]
+
+l5: $ pullback f g h k , pullback k m p q ⊢ f ∘ (h ∘ p) ~ g ∘ (k ∘ p) $ by comp_right [l3]
+l6: $ pullback f g h k , pullback k m p q ⊢ g ∘ (k ∘ p) ~ (g ∘ m) ∘ q $ by comp_left [l4]
+l7: $ pullback f g h k , pullback k m p q ⊢ f ∘ (h ∘ p) ~ (g ∘ m) ∘ q $ by mor_trans [l5, l6]
+
+l8: $ pullback f g h k , pullback k m p q , (f ∘ x ~ (g ∘ m) ∘ y) , ((h ∘ p) ∘ z ~ x) , (q ∘ z ~ y) ⊢ f ∘ x ~ (g ∘ m) ∘ y $ by ax
+l9: $ pullback f g h k , pullback k m p q , (f ∘ x ~ (g ∘ m) ∘ y) , ((h ∘ p) ∘ z ~ x) , (q ∘ z ~ y) ⊢ (h ∘ p) ∘ z ~ x $ by ax
+l10: $ pullback f g h k , pullback k m p q , (f ∘ x ~ (g ∘ m) ∘ y) , ((h ∘ p) ∘ z ~ x) , (q ∘ z ~ y) ⊢ q ∘ z ~ y $ by ax
+l11: $ pullback f g h k , pullback k m p q , (f ∘ x ~ (g ∘ m) ∘ y) , ((h ∘ p) ∘ z ~ x) , (q ∘ z ~ y) ⊢ z ~ pb_med f (g ∘ m) (h ∘ p) q x y $ by pb_med_unique [l8, l9, l10]
+
+l12: $ pullback f g h k , pullback k m p q , (f ∘ x ~ (g ∘ m) ∘ y) , ((h ∘ p) ∘ z ~ x) ⊢ (q ∘ z ~ y) → (z ~ pb_med f (g ∘ m) (h ∘ p) q x y) $ by imp_intro [l11]
+l13: $ pullback f g h k , pullback k m p q , (f ∘ x ~ (g ∘ m) ∘ y) ⊢ ((h ∘ p) ∘ z ~ x) → ((q ∘ z ~ y) → (z ~ pb_med f (g ∘ m) (h ∘ p) q x y)) $ by imp_intro [l12]
+l14: $ pullback f g h k , pullback k m p q ⊢ (f ∘ x ~ (g ∘ m) ∘ y) → (((h ∘ p) ∘ z ~ x) → ((q ∘ z ~ y) → (z ~ pb_med f (g ∘ m) (h ∘ p) q x y))) $ by imp_intro [l13]
+
+l15: $ pullback f g h k , pullback k m p q ⊢ ∀ z ((f ∘ x ~ (g ∘ m) ∘ y) → (((h ∘ p) ∘ z ~ x) → ((q ∘ z ~ y) → (z ~ pb_med f (g ∘ m) (h ∘ p) q x y)))) $ by all_intro [l14]
+l16: $ pullback f g h k , pullback k m p q ⊢ ∀ y ∀ z ((f ∘ x ~ (g ∘ m) ∘ y) → (((h ∘ p) ∘ z ~ x) → ((q ∘ z ~ y) → (z ~ pb_med f (g ∘ m) (h ∘ p) q x y)))) $ by all_intro [l15]
+l17: $ pullback f g h k , pullback k m p q ⊢ ∀ x ∀ y ∀ z ((f ∘ x ~ (g ∘ m) ∘ y) → (((h ∘ p) ∘ z ~ x) → ((q ∘ z ~ y) → (z ~ pb_med f (g ∘ m) (h ∘ p) q x y)))) $ by all_intro [l16]
+
+l18: $ pullback f g h k , pullback k m p q ⊢ pullback f (g ∘ m) (h ∘ p) q $ by and_intro [l7, l17]
