@@ -439,7 +439,7 @@ test "conversion? survives a gate normalizer error (missing @congr)" {
     defer found.deinit();
     try std.testing.expectEqual(types.SearchStatus.found, found.status);
     const replacement = found.items[0].replacement;
-    try std.testing.expect(std.mem.indexOf(u8, replacement, "by kr") != null);
+    try std.testing.expect(std.mem.indexOf(u8, replacement, "kr") != null);
 
     try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
 }

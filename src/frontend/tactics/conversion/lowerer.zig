@@ -2683,9 +2683,11 @@ pub const Lowerer = struct {
     /// Equation goals: the target line itself asserts `rel(lhs, rhs)` for
     /// a registered relation and both sides landed in one e-class, so the
     /// lhs→rhs chain IS the goal — no pool reference, no transport. The
-    /// final line restates the target verbatim: `trans [refl(lhs), chain]`
-    /// forward, one `symm [chain]` when the chain was lowered reversed, or
-    /// a bare `refl` when the sides are structurally identical.
+    /// target line takes the place of the chain's last line when that
+    /// states the target verbatim; otherwise it restates it:
+    /// `trans [refl(lhs), chain]` forward, one `symm [chain]` when the
+    /// chain was lowered reversed, or a bare `refl` when the sides are
+    /// structurally identical.
     pub fn lowerEquation(
         self: *Lowerer,
         start_term: *const egraph.Term,
@@ -2712,6 +2714,10 @@ pub const Lowerer = struct {
             if (reversed) {
                 return try self.finish(root_relation.symm_id, &.{label});
             } else {
+                if (try self.endsWith(
+                    label,
+                    try self.relIds(root_relation, start_expr, end_expr),
+                )) |fragment| return fragment;
                 const refl_label = (try self.emitLine(
                     try self.relIds(root_relation, start_expr, start_expr),
                     root_relation.refl_id,
@@ -2725,6 +2731,21 @@ pub const Lowerer = struct {
         } else {
             return try self.finish(root_relation.refl_id, &.{});
         }
+    }
+
+    /// The fragment whose target line takes the place of the last line
+    /// written, when `label` names that line and it states `goal`; null
+    /// otherwise.
+    fn endsWith(self: *Lowerer, label: Ref, goal: ExprId) !?Fragment {
+        const lines = self.lines.items;
+        if (lines.len == 0 or label != .line) return null;
+        const last = lines[lines.len - 1];
+        if (last.assertion != goal) return null;
+        if (!std.mem.eql(u8, last.label, label.line.label)) return null;
+        return .{
+            .lines = lines[0 .. lines.len - 1],
+            .by = .{ .application = last.by },
+        };
     }
 
     fn lowerOriented(

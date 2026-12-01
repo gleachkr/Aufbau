@@ -548,12 +548,9 @@ test "conversion in a frame: a rule line states the result of the rewrites after
     defer found.deinit();
     try std.testing.expectEqual(types.SearchStatus.found, found.status);
     const replacement = found.items[0].replacement;
-    // One `beta` line states the normal form; no line cites a rewrite.
-    try std.testing.expect(contains(
-        replacement,
-        "$ entails G (conv (app (lam x (app x x)) c) (app c c)) $ by beta",
-    ));
-    try std.testing.expect(!contains(replacement, "sb_"));
+    // The goal line itself is cited by `beta`, stating the normal form;
+    // no line cites a rewrite.
+    try std.testing.expectEqualStrings("beta", replacement);
     try expectConversionCompiles(&arena, case[0], case[1], found.items[0]);
 }
 
@@ -565,11 +562,7 @@ test "conversion in a frame: rewrites alone are one reflexivity line" {
     defer found.deinit();
     try std.testing.expectEqual(types.SearchStatus.found, found.status);
     const replacement = found.items[0].replacement;
-    try std.testing.expect(contains(
-        replacement,
-        "$ entails G (conv (sb x c (app x d)) (app c d)) $ by conv_refl",
-    ));
-    try std.testing.expect(!contains(replacement, "sb_"));
+    try std.testing.expectEqualStrings("conv_refl", replacement);
     try expectConversionCompiles(&arena, case[0], case[1], found.items[0]);
 }
 

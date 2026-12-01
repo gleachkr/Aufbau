@@ -184,7 +184,7 @@ test "conditional @conversion: premise discharged from an earlier proof line" {
     defer found.deinit();
     try std.testing.expectEqual(types.SearchStatus.found, found.status);
     const replacement = found.items[0].replacement;
-    try std.testing.expect(contains(replacement, "by mul_div [fact]"));
+    try std.testing.expect(contains(replacement, "mul_div [fact]"));
     try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
 }
 
