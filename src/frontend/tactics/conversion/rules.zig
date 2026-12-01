@@ -264,8 +264,8 @@ fn handleConversion(_: ?*anyopaque, site: *const tactic.DirectiveSite) anyerror!
             if (arg.bound) return error.ConversionRoleBoundBinder;
         }
         const head = switch (role) {
-            .comm => try validateCommShape(rule, lhs, rhs),
-            .assoc => try validateAssocShape(rule, lhs, rhs),
+            .comm => try validateCommShape(rule, stated.params, lhs, rhs),
+            .assoc => try validateAssocShape(rule, stated.params, lhs, rhs),
             .none, .alpha => unreachable,
         };
         // A registered @relation head must stay a plain application:
@@ -320,6 +320,8 @@ const Stated = struct {
     rhs: TemplateExpr,
     premises: []const TemplateExpr,
     scoped: []const ConversionRule.Scoped = &.{},
+    /// How many of the rule's binders are the frame's parameters.
+    params: usize = 0,
 };
 
 /// Null when the conclusion is no statement of a registered relation. A
@@ -379,6 +381,7 @@ fn readStated(site: *const tactic.DirectiveSite, rule: *const RuleDecl) !?Stated
         .rhs = statement.rhs,
         .premises = premises,
         .scoped = try scoped.toOwnedSlice(allocator),
+        .params = statement.params.len,
     };
 }
 
@@ -627,13 +630,15 @@ fn enrollDef(
 }
 
 /// `@conversion comm` certificate: `rel(t(a, b), t(b, a))` with exactly
-/// the two distinct bare binders and nothing else. Returns the head `t`.
+/// the two distinct bare binders and, beside the `params` parameters of
+/// its frame, nothing else. Returns the head `t`.
 fn validateCommShape(
     rule: *const RuleDecl,
+    params: usize,
     lhs: TemplateExpr,
     rhs: TemplateExpr,
 ) !u32 {
-    if (rule.args.len != 2) return error.ConversionCommRuleShape;
+    if (rule.args.len != 2 + params) return error.ConversionCommRuleShape;
     const left = binaryAppArgs(lhs) orelse return error.ConversionCommRuleShape;
     const a = bareBinder(left.args[0]) orelse return error.ConversionCommRuleShape;
     const b = bareBinder(left.args[1]) orelse return error.ConversionCommRuleShape;
@@ -647,13 +652,15 @@ fn validateCommShape(
 }
 
 /// `@conversion assoc` certificate: `rel(t(t(a,b), c), t(a, t(b,c)))` in
-/// either orientation, three distinct bare binders. Returns the head `t`.
+/// either orientation, three distinct bare binders and, beside the
+/// `params` parameters of its frame, no others. Returns the head `t`.
 fn validateAssocShape(
     rule: *const RuleDecl,
+    params: usize,
     lhs: TemplateExpr,
     rhs: TemplateExpr,
 ) !u32 {
-    if (rule.args.len != 3) return error.ConversionAssocRuleShape;
+    if (rule.args.len != 3 + params) return error.ConversionAssocRuleShape;
     if (assocHead(lhs, rhs)) |head| return head;
     if (assocHead(rhs, lhs)) |head| return head;
     return error.ConversionAssocRuleShape;

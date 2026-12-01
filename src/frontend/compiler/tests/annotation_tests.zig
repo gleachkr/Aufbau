@@ -1414,3 +1414,86 @@ test "auto forward annotation is unavailable before its rule" {
     const late = env.getRuleId("late") orelse return error.MissingRule;
     try std.testing.expect(auto_rules.isForward(late));
 }
+
+const framed_conversion_prelude =
+    \\delimiter $ ( ) $;
+    \\sort obj;
+    \\sort fml;
+    \\sort hyps;
+    \\provable sort seq;
+    \\term eq (a b: obj): fml;
+    \\term mem (a b: obj): fml;
+    \\term pick (a b: obj): obj;
+    \\term one (p: fml): hyps;
+    \\term emp: hyps;
+    \\term heq (G H: hyps): seq;
+    \\term entails (G: hyps) (p: fml): seq;
+    \\--| @relation hyps heq heq_refl heq_trans heq_sym _
+    \\axiom heq_refl (G: hyps): $ heq G G $;
+    \\axiom heq_trans (G H K: hyps): $ heq G H $ > $ heq H K $ > $ heq G K $;
+    \\axiom heq_sym (G H: hyps): $ heq G H $ > $ heq H G $;
+    \\--| @acui cat_assoc cat_comm emp cat_idem
+    \\term cat (G H: hyps): hyps;
+    \\axiom cat_assoc (a b c: hyps): $ heq (cat (cat a b) c) (cat a (cat b c)) $;
+    \\axiom cat_comm (a b: hyps): $ heq (cat a b) (cat b a) $;
+    \\axiom cat_idem (a: hyps): $ heq (cat a a) a $;
+    \\--| @relation obj eq eq_refl eq_trans eq_sym _
+    \\axiom eq_refl (G: hyps) (a: obj): $ entails G (eq a a) $;
+    \\axiom eq_sym (G: hyps) (a b: obj): $ entails G (eq a b) $ > $ entails G (eq b a) $;
+    \\axiom eq_trans (G: hyps) (a b c: obj):
+    \\  $ entails G (eq a b) $ > $ entails G (eq b c) $ > $ entails G (eq a c) $;
+    \\
+;
+
+test "compiler rejects framed conversion rules stated off the frame's parameters" {
+    try mm0.CompilerSupport.Tactics.require("conversion");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    // The hypothesis stands at another context.
+    const other_context_src = framed_conversion_prelude ++
+        \\--| @conversion ltr
+        \\axiom pick_mem (G H: hyps) (a b: obj):
+        \\  $ entails H (mem a b) $ > $ entails G (eq (pick a b) a) $;
+    ;
+    try std.testing.expectError(
+        error.ConversionStatementFrame,
+        processAnnotatedMetadata(arena.allocator(), other_context_src),
+    );
+
+    // The conclusion's context is not a bare variable.
+    const compound_src = framed_conversion_prelude ++
+        \\--| @conversion ltr
+        \\axiom pick_same (G: hyps) (a: obj): $ entails (cat G G) (eq (pick a a) a) $;
+    ;
+    try std.testing.expectError(
+        error.ConversionStatementFrame,
+        processAnnotatedMetadata(arena.allocator(), compound_src),
+    );
+}
+
+test "compiler rejects fact rules of the wrong shape" {
+    try mm0.CompilerSupport.Tactics.require("conversion");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    // Nothing is added to the context.
+    const weaken_src = framed_conversion_prelude ++
+        \\--| @conversion weaken
+        \\axiom same (G: hyps) (p: fml): $ entails G p $ > $ entails G p $;
+    ;
+    try std.testing.expectError(
+        error.ConversionFactShape,
+        processAnnotatedMetadata(arena.allocator(), weaken_src),
+    );
+
+    // The fact is not a member of the context.
+    const hypothesis_src = framed_conversion_prelude ++
+        \\--| @conversion hypothesis
+        \\axiom any (G H: hyps) (p: fml): $ entails (cat G H) p $;
+    ;
+    try std.testing.expectError(
+        error.ConversionFactShape,
+        processAnnotatedMetadata(arena.allocator(), hypothesis_src),
+    );
+}

@@ -322,3 +322,126 @@ test "conversion in a frame: without a weaken rule a binding rule is not used" {
     defer found.deinit();
     try std.testing.expect(found.status != types.SearchStatus.found);
 }
+
+/// An AC operator, a `@compute` rule and a conditional rule, all stated
+/// in the frame.
+const more_rules =
+    \\term z: obj;
+    \\term f (a: obj): obj;
+    \\term un (a b: obj): obj;
+    \\term pick (a b: obj): obj;
+    \\--| @congr
+    \\axiom f_congr (G: hyps) (a a2: obj):
+    \\  $ entails G (eq a a2) $ > $ entails G (eq (f a) (f a2)) $;
+    \\--| @congr
+    \\axiom un_congr (G: hyps) (a a2 b b2: obj):
+    \\  $ entails G (eq a a2) $ > $ entails G (eq b b2) $ >
+    \\  $ entails G (eq (un a b) (un a2 b2)) $;
+    \\--| @conversion assoc
+    \\axiom un_assoc (G: hyps) (a b c: obj):
+    \\  $ entails G (eq (un (un a b) c) (un a (un b c))) $;
+    \\--| @conversion comm
+    \\axiom un_comm (G: hyps) (a b: obj): $ entails G (eq (un a b) (un b a)) $;
+    \\--| @compute ltr
+    \\axiom f_z (G: hyps): $ entails G (eq (f z) z) $;
+    \\--| @conversion ltr
+    \\axiom pick_mem (G: hyps) (a b: obj):
+    \\  $ entails G (mem a b) $ > $ entails G (eq (pick a b) a) $;
+    \\
+;
+
+fn expectFound(
+    arena: *std.heap.ArenaAllocator,
+    mm0_src: []const u8,
+    proof_src: []const u8,
+    cited: []const []const u8,
+) !void {
+    var found = try conversionSuggestions(arena, mm0_src, proof_src, .{});
+    defer found.deinit();
+    try std.testing.expectEqual(types.SearchStatus.found, found.status);
+    for (cited) |needle| {
+        try std.testing.expect(contains(found.items[0].replacement, needle));
+    }
+    try expectConversionCompiles(arena, mm0_src, proof_src, found.items[0]);
+}
+
+test "conversion in a frame: an AC rearrangement" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mm0_src = theory ++ more_rules ++
+        \\theorem main (G: hyps) (a b c: obj):
+        \\  $ entails G (eq (un (un a b) c) (un c (un b a))) $;
+    ;
+    const proof_src =
+        \\main
+        \\----
+        \\goal: $ entails G (eq (un (un a b) c) (un c (un b a))) $ by conversion?
+        \\
+    ;
+    try expectFound(&arena, mm0_src, proof_src, &.{"by un_comm"});
+}
+
+test "conversion in a frame: an AC rearrangement under a binder the context mentions" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mm0_src = theory ++ more_rules ++
+        \\theorem main (G: hyps) {x: obj} (a b: obj):
+        \\  $ entails (cat G (one (mem x x)))
+        \\      (iff (all x (mem x (un a b))) (all x (mem x (un b a)))) $;
+    ;
+    const proof_src =
+        \\main
+        \\----
+        \\goal: $ entails (cat G (one (mem x x))) (iff (all x (mem x (un a b))) (all x (mem x (un b a)))) $ by conversion?
+        \\
+    ;
+    try expectFound(&arena, mm0_src, proof_src, &.{ "by un_comm", "by weaken" });
+}
+
+test "conversion in a frame: a @compute rule folds" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mm0_src = theory ++ more_rules ++
+        \\theorem main (G: hyps): $ entails G (eq (f (f z)) z) $;
+    ;
+    const proof_src =
+        \\main
+        \\----
+        \\goal: $ entails G (eq (f (f z)) z) $ by conversion?
+        \\
+    ;
+    try expectFound(&arena, mm0_src, proof_src, &.{ "by f_z", "by f_congr" });
+}
+
+test "conversion in a frame: a conditional rule's premise from a hypothesis of the context" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mm0_src = theory ++ more_rules ++
+        \\theorem main (G: hyps) (a b: obj):
+        \\  $ entails (cat G (one (mem a b))) (eq (pick a b) a) $;
+    ;
+    const proof_src =
+        \\main
+        \\----
+        \\goal: $ entails (cat G (one (mem a b))) (eq (pick a b) a) $ by conversion?
+        \\
+    ;
+    try expectFound(&arena, mm0_src, proof_src, &.{ "by ax", "by pick_mem" });
+}
+
+test "conversion in a frame: a conditional rule's premise is not met without the hypothesis" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mm0_src = theory ++ more_rules ++
+        \\theorem main (G: hyps) (a b: obj): $ entails G (eq (pick a b) a) $;
+    ;
+    const proof_src =
+        \\main
+        \\----
+        \\goal: $ entails G (eq (pick a b) a) $ by conversion?
+        \\
+    ;
+    var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
+    defer found.deinit();
+    try std.testing.expect(found.status != types.SearchStatus.found);
+}
