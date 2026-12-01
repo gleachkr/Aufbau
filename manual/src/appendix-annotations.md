@@ -56,14 +56,21 @@ sits on the reflexivity axiom. Each member must have exactly the shape the
 compiler cites it at, binders in this order: `(a): rel a a`,
 `(a b c): rel a b > rel b c > rel a c`, `(a b): rel a b > rel b a`, and
 `(a b): rel a b > a > b`. Hypotheses are rule-form (`>`, not object-level
-implications) and no binder is bound. A sort has at most one `@relation`.
-Members may be declared after the annotation, but a name no statement
-declares is an error at the annotation.
+implications) and no binder is bound. Members may be declared after the
+annotation, but a name no statement declares is an error at the annotation.
 
 ```text
 --| @relation wff bi biid bitr bisym mpbi
 --| @relation nat nat_eq nat_eq_refl nat_eq_trans nat_eq_sym _
 ```
+
+The members may instead state the relation in a *frame*, such as a context:
+`(G) (a): G ⊢ rel a a`, with every statement of every member in the same
+frame at the same `G`. The transport member is then
+`G ⊢ rel a b > G ⊢ a > G ⊢ b`, and exists only when the frame holds a
+statement of the relation's sort. A relation in a frame is used by
+`conversion?` only; normalization uses bare relations. A sort has at most
+one bare `@relation` and one in each frame.
 
 ### `@rewrite`
 
@@ -88,7 +95,9 @@ No arguments. Registers an assertion as the congruence rule for the head
 term of its conclusion, letting normalization rewrite inside that
 constructor. Binders must pair up as `old new` for each regular argument
 (bound arguments appear once), and the conclusion must relate the two
-applications.
+applications. A rule stated in the frame of a `@relation`, with every premise
+in that frame at the same parameters, is a congruence for `conversion?` in
+that frame; a term may have one of these beside its bare rule.
 
 ### `@acui`
 
@@ -126,7 +135,8 @@ Registers an equation `rel lhs rhs` for saturation in `conversion?`. `ltr`,
 `rtl`, and `both` select the direction of matching. A rule may have
 hypotheses, which must already be established in the e-graph before it
 applies. The matched side must determine every binder used in the other side
-or in a hypothesis.
+or in a hypothesis. The equation may stand in the frame of a `@relation`,
+with every hypothesis in the same frame at the same parameters.
 
 `comm` and `assoc` identify commutativity and associativity laws. With both
 annotations and a `@congr` rule, search represents nested applications as
@@ -141,6 +151,24 @@ substitution rules that move under each relevant binder, such as `sb x a
 (all y p)` to `all y (sb x a p)`.
 
 A rule cannot carry both `@conversion` and `@compute`.
+
+### `@conversion hypothesis` and `@conversion weaken`
+
+```text
+--| @conversion hypothesis
+axiom ax (G: ctx) (p: wff): $ G , p ⊢ p $;
+--| @conversion weaken
+axiom weaken (G H: ctx) (p: wff): $ G ⊢ p $ > $ G , H ⊢ p $;
+```
+
+Mark the rules that give `conversion?` the facts of a context, for goals
+stated in the frame of a `@relation`. With `hypothesis`, each member of the
+goal's context is a fact, and a member that is an equation joins its two
+sides. With `weaken`, a line stated at fewer members than the goal's context
+can be cited. Both are optional and come after the `@relation` whose frame
+they use; the term joining the context must be an `@acui` combiner. Lines
+stated at the goal's own context are used without either, in whatever order
+the context is written.
 
 ### `@conversion` on a definition
 
@@ -161,7 +189,7 @@ transparent-def unfolding during line checking needs no annotation at all.)
 ```
 
 Registers a hypothesis-free equation for directed computation in
-`conversion?`. Rules apply in declaration order rather than by general
+`conversion?`, bare or in the frame of a `@relation`. Rules apply in declaration order rather than by general
 saturation. The annotation does not guarantee termination. This is the
 appropriate enrollment for recursion equations and arithmetic tables; see
 the evaluation examples in [Computation](computation.md) and [The lambda

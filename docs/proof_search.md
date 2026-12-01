@@ -235,6 +235,13 @@ one `symm` line when used right-to-left). With relation and congruence
 coverage but no `@conversion` rules at all, `conversion?` still runs as a
 pure congruence-closure prover over the local equations.
 
+**Goals under a context.** A goal `G ⊢ f = g` or `G ⊢ p` is searched at
+its context `G` when the theory declares a relation in that frame: the
+rules stated under `G`, the lines stated at that context, and (with
+`@conversion hypothesis` and `@conversion weaken`) the context's members
+and lines at a smaller context. See *Relations in a frame* in
+`docs/rewrite_system.md`.
+
 **Equation goals prove themselves.** When the goal line is itself
 `rel(lhs, rhs)` for a registered `@relation`, the two sides are also
 seeded as terms in their own right, and joining *them* proves the line

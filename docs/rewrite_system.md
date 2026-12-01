@@ -106,6 +106,7 @@ form. The two normalized forms agree, so the line is accepted.
 | `@compute`  | MM0 assertion / lemma | Enrolls a rewrite for `conversion?`'s directed fold |
 | `@congr`    | MM0 assertion / lemma | Registers a congruence rule |
 | `@acui`     | `term`            | Enables ACUI-style normalization |
+| `@conversion hypothesis` / `weaken` | MM0 assertion / lemma | Marks the rules giving a context's facts to `conversion?` |
 | `@fallback` | MM0 assertion / lemma | Retries through another rule |
 | `@alpha`    | MM0 assertion / lemma | Registers an alpha-renaming rule |
 
@@ -272,6 +273,9 @@ lifts them into the `wff` level, where `mpbi` can close the proof.
 A provable sort declared with `_` gets no conversions of its facts: a line
 whose statement differs from what its rule derives only by the sort's laws
 fails with `MissingTransport`, naming the sort.
+
+A relation may also be stated under a context, as `G ⊢ a = b`. See
+*Relations in a frame* below; such a relation serves `conversion?` only.
 
 ---
 
@@ -446,9 +450,11 @@ negative.
 
 Checked at annotation time:
 
-- The conclusion has the shape `rel(lhs, rhs)` where `rel` is the
+- The conclusion has the shape `rel(lhs, rhs)` where `rel` is a
   registered `@relation` term for its operand sort (extraction needs the
-  bundle's `refl`/`trans`/`symm`/transport vocabulary).
+  bundle's `refl`/`trans`/`symm`/transport vocabulary). It may stand in
+  that relation's frame; every hypothesis then stands in the same frame at
+  the same parameter variables (see *Relations in a frame*).
 - For each enrolled orientation, the matched side must be a term
   application and must bind every binder the instantiated side uses (an
   egraph rule cannot invent fresh variables) and every binder a
@@ -954,6 +960,150 @@ A term annotated with `@acui` must also have:
   relation to use for the proof steps).
 - A `@congr` rule (so the normalizer can justify rewriting inside a larger
   expression that contains the combiner).
+
+---
+
+## Relations in a frame
+
+### Purpose
+
+A theory with sequents states most of its equalities under a context:
+`G ⊢ A = B`, `G ⊢ p ↔ q`. Such a statement is a relation term (`A = B`)
+inside a **frame** (`G ⊢ □`), and the frame's other arguments (`G`) are
+its **parameters**. A relation stated bare, `A ≐ B`, has the empty frame.
+
+A relation in a frame serves `conversion?` only. The normalizer and the
+line check use bare relations, as described in the rest of this document,
+and a framed declaration changes nothing about them.
+
+### Declaring one
+
+`@relation` has the same six fields. The second names the relation term,
+and the frame is read from the laws:
+
+```
+--| @relation mor eq eq_refl eq_trans eq_sym _
+axiom eq_refl (G: ctx) (f: mor): $ G ⊢ f = f $;
+axiom eq_trans (G: ctx) (f g h: mor):
+  $ G ⊢ f = g $ > $ G ⊢ g = h $ > $ G ⊢ f = h $;
+axiom eq_sym (G: ctx) (f g: mor): $ G ⊢ f = g $ > $ G ⊢ g = f $;
+```
+
+- Every law states each of its hypotheses and its conclusion in the same
+  frame, at the same parameter variables. The relation term occurs once in
+  a statement, applied to the law's binders.
+- A sort may have one bare relation and one in each frame. `wff` can hold
+  `p ⟺ q` and `G ⊢ p ↔ q` together.
+- A transport law, `G ⊢ rel(a, b) > G ⊢ a > G ⊢ b`, exists only when the
+  frame holds a statement of the relation's sort. `G ⊢ □` holds a `wff`,
+  so `↔` has one; `=` on `mor` declares `_`.
+
+`@congr` rules, `@conversion` rules and `@compute` rules may be stated in
+a frame in the same way: the conclusion and every hypothesis in the frame
+of a declared relation, at the same parameter variables. A `@congr` rule
+may mix relations of one frame:
+
+```
+--| @congr
+axiom comp_eq (G: ctx) (f g h k: mor):
+  $ G ⊢ f = g $ > $ G ⊢ h = k $ > $ G ⊢ f ∘ h = g ∘ k $;
+--| @congr
+axiom all_bi (G: ctx) {x: mor} (p q: wff x):
+  $ G ⊢ p ↔ q $ > $ G ⊢ ∀ x p ↔ ∀ x q $;
+```
+
+Framed congruences are kept apart from bare ones. A term may have one of
+each.
+
+### Facts of the context
+
+Two modes of `@conversion` say where facts at a context come from. Both
+are optional, and both must come after the `@relation` whose frame they
+use:
+
+```
+--| @conversion hypothesis
+axiom ax (G: ctx) (p: wff): $ G , p ⊢ p $;
+--| @conversion weaken
+axiom weaken (G H: ctx) (p: wff): $ G ⊢ p $ > $ G , H ⊢ p $;
+```
+
+- `hypothesis`: no premises, and the conclusion is the frame around a bare
+  binder that is also a member of the parameter. Each member of the goal's
+  context then counts as a fact, and a member that is an equation joins
+  its two sides.
+- `weaken`: one premise, the frame around the same binder at a smaller
+  parameter. A line stated at fewer members than the goal's context can
+  then be cited.
+
+The combiner joining the context (`,` above) must be an `@acui` term.
+
+### What a call does
+
+One `conversion?` call runs at one frame and one value of its parameters,
+both read from the goal. A goal that states a relation of that frame
+(`G ⊢ f = g`) is proved as an equation; any other goal in the frame
+(`G ⊢ p`) is proved from a line or hypothesis stating something
+convertible to `p`.
+
+**Which lines count.** A line or hypothesis of the theorem is a fact when
+it is stated in the call's frame and its context is the goal's:
+
+- the same context, up to the laws of the context's `@acui` combiner:
+  order and grouping always, repeats when the combiner is idempotent, the
+  unit when its unit laws are declared;
+- a context with fewer members, when a `weaken` rule is declared.
+
+A line at a context with a member the goal's lacks is not a fact.
+
+A line at another spelling of the goal's context is cited as it stands,
+and the line check has to accept it there. That takes what any conversion
+of a fact takes: a relation with transport on the statement sort, and
+`@congr` rules through the frame and the combiner. Without them the found
+proof does not check and the search reports a miss.
+
+**Which rules apply.** The rules stated in the call's frame, and the bare
+rules that are both `@rewrite` and `@conversion` or `@compute`. A step by
+one of the latter is not written out: the line check normalizes with it,
+so it is absorbed into the framed line before it, or becomes one
+reflexivity line. This needs bare `@congr` rules through the relation
+term and the frame's own head, and a miss names the missing one.
+
+**Under a binder.** A framed `@congr` rule for a binding term keeps its
+context apart from the bound variable (`G` does not depend on `x` in
+`all_bi`). Beneath such a binder the context is the goal's less the
+members that mention the variable, and what is proved there is brought
+back by `weaken`. So a hypothesis about the bound variable is not used
+under its binder, and without a `weaken` rule a context that mentions the
+variable keeps the binder closed. The same holds for a framed rule that
+binds a variable its context may not depend on.
+
+A found proof states every line in the frame:
+
+```
+l1: $ G , A = B ⊢ a ∈ A ∧ p $ by …
+l2: $ G , A = B ⊢ a ∈ B ∧ p $ by conversion?
+```
+
+```
+l2_1: $ G , A = B ⊢ A = B $ by ax
+l2_2: $ G , A = B ⊢ a = a $ by eq_refl
+l2_3: $ G , A = B ⊢ a ∈ A ↔ a ∈ B $ by mem_bi [l2_2, l2_1]
+l2_4: $ G , A = B ⊢ p ↔ p $ by bi_refl
+l2_5: $ G , A = B ⊢ a ∈ A ∧ p ↔ a ∈ B ∧ p $ by an_bi [l2_3, l2_4]
+l2: $ G , A = B ⊢ a ∈ B ∧ p $ by bi_mp [l2_5, l1]
+```
+
+### Limits
+
+- One call has one context. A step that needs a larger context beneath a
+  binder, such as rewriting under `λ x : A` with the hypothesis `x : A`,
+  is out of reach.
+- A frame has one relation term. A typed equality `G ⊢ a ≡ b : T`, whose
+  type is a further argument, cannot be declared.
+- Nothing rewrites inside the context itself.
+- A bare rewrite on a sort with no relation in the call's frame takes no
+  part.
 
 ---
 

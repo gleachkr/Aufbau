@@ -272,6 +272,7 @@ Definition-aware matching and normalization support:
 - `acui_bag.zig`
 - `acui_support.zig`
 - `rewrite_registry.zig`
+- `relation_frame.zig`
 - `normalized_compare.zig`
 - `normalizer.zig`
 - `normalizer/`
@@ -1141,7 +1142,11 @@ solver dispatches on too.
 `src/frontend/rewrite_registry.zig` parses `--|` annotations and records
 metadata for:
 
-- relation bundles, keyed by sort
+- relation bundles, keyed by sort and frame. A frame
+  (`src/frontend/relation_frame.zig`) is what surrounds the relation term
+  in a law, `G ⊢ □` in `G ⊢ a = b`; the bare relations the normalizer uses
+  have the empty one. Framed relations and framed `@congr` rules are kept
+  apart from the bare ones and serve `conversion?` only
 - oriented rewrite rules, indexed by LHS head term
 - congruence rules, indexed by head term
 - structural ACUI combiner metadata, indexed by head term
@@ -1360,7 +1365,10 @@ There are distinct engines with different contracts:
   every other premise becomes a new `?`.
 - `tactics/conversion/driver.zig` drives a separate e-graph. `egraph.zig` records justified
   equality unions; `tactics/conversion/egraph/explain.zig` extracts explanations;
-  `tactics/conversion/lowerer.zig` renders proof-script steps.
+  `tactics/conversion/lowerer.zig` renders proof-script steps. A call runs
+  at one relation frame and one value of its parameters, read from the goal
+  (the goal's context); the graph holds no context, and the lowerer states
+  each line at the context of its position.
 - `src/frontend/inference_solver.zig` solves omitted binders within one
   application; it is not the recursive proof-search driver.
 

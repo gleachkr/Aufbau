@@ -300,6 +300,41 @@ under it are not memoized). The lowered chain then crosses a def opening
 into a bag (`q / 2` beside `q` and `inv 2`), which the checker's ACUI
 comparison closes by opening the uncovered def leaf
 (`normalizer/acui/target.zig`; see `docs/transparent_defs.md`).
+
+Extraction reads classes as they stand at the end of saturation, so while
+it explains why two nodes are equal it must not take anything that holds
+only through that equality as known. Each alignment between distinct nodes
+records the union that first joined them (`ExplainCtx.in_flight`), and
+`knownJoined` answers "are these one class" by a forest path that crosses
+no such union. It decides which in-hand subterm may stand for a binding,
+which member renders a binding or an inner pattern node, whether two
+look-alike applications align child by child, and which congruence edges a
+route may cross. Nodes keep the shape they were first inserted with
+(`StoredNode.born`) for this.
+
+**Relations in a frame.** A relation may be declared under a context,
+`G ⊢ a = b`; the wrapper `G ⊢ □` is its frame
+(`src/frontend/relation_frame.zig`) and `G` a parameter. One call runs at
+one frame and one value of its parameters, read from the goal
+(`driver.readCall`). The graph is the same graph: terms only, no context.
+The rules, `@compute` folds, AC certificates and congruences are those of
+the call's frame, plus the bare rules that are also `@rewrite`
+(`driver.joinsCall`), which the lowerer absorbs into the framed line
+before them or states as one reflexivity line (`Lowerer.replayed`). Facts
+are the lines stated in the frame at the goal's context, compared under
+the laws of the context's `@acui` combiner, lines at a smaller context
+through the `@conversion weaken` rule (`lowerer.paramFit`), and the
+context's members through `@conversion hypothesis`.
+
+The lowerer's `params` is the context of the position it is writing at.
+Beneath a binder whose framed `@congr` keeps the context apart from the
+bound variable it is the goal's context less the members that mention the
+variable (`paramsUnder`), and results are widened back by `weaken`
+(`widen`); the same for a framed rule that binds such a variable
+(`ConversionRule.scoped`). Extraction refuses a fact outside the scope of
+the position that would use it (`EGraph.scoped_slots`,
+`ExplainCtx.scope`), with its own miss report.
+
 See `docs/rewrite_system.md` for the user-facing surface.
 
 ## `@auto` rule annotations

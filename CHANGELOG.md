@@ -5,6 +5,24 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ## [Unreleased]
 
+### Added
+
+- `conversion?` proves equalities stated under a context, such as
+  `G ⊢ f = g`. A `@relation` may give its laws in that form
+  (`G ⊢ a = a`, and so on), and `@congr`, `@conversion` and `@compute`
+  rules may be stated the same way. A search runs at the goal's context
+  and uses the lines stated there, in whatever order the context is
+  written. `docs/rewrite_system.md` has a new section, *Relations in a
+  frame*.
+- `@conversion hypothesis` and `@conversion weaken` mark the rules
+  `G , p ⊢ p` and `G ⊢ p > G , H ⊢ p`. With them `conversion?` uses the
+  members of the goal's context as facts and cites lines stated at a
+  smaller context. Under a binder it leaves out the members that mention
+  the bound variable.
+- In a search under a context, rules that are both `@rewrite` and
+  `@conversion` or `@compute` take part without lines of their own: the
+  line check normalizes with them.
+
 ### Changed
 
 - References written on `?` are the rule's first premises, so a shorter list
@@ -29,6 +47,14 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Fixed
 
+- `conversion?` no longer misses a line because an earlier line makes two
+  of its terms equal. In a proof of `x = y` by way of `(g ∘ f) ∘ x = x`
+  and `(g ∘ f) ∘ y = y`, the second of those was reported as "a proof
+  chain could not be extracted" once the first was written, and so was
+  `x = y` itself.
+- `conversion?` writes proofs of equations between bound variables.
+- A found proof of an equation ends at the step that proves it. It used
+  to add a reflexivity line and a transitivity line that restated the goal.
 - The code action on `?` no longer offers a rule whose premise would need a
   hole where a bound variable goes. It used to write lines such as
   `∃ _obj ?p`, which do not parse.

@@ -163,6 +163,34 @@ reduces `0 + S0` to `S0`.
 A rule can be registered for saturation or computation, but not both. Both
 modes record justifications in the e-graph and emit ordinary proof steps.
 
+## Equalities under a context
+
+In a sequent calculus most equalities are stated under a context:
+`G ⊢ f = g`. `conversion?` proves these when the relation is declared in
+that form, with its laws stated under `G`:
+
+```text
+--| @relation mor eq eq_refl eq_trans eq_sym _
+axiom eq_refl (G: ctx) (f: mor): $ G ⊢ f = f $;
+axiom eq_trans (G: ctx) (f g h: mor):
+  $ G ⊢ f = g $ > $ G ⊢ g = h $ > $ G ⊢ f = h $;
+axiom eq_sym (G: ctx) (f g: mor): $ G ⊢ f = g $ > $ G ⊢ g = f $;
+```
+
+Congruence, conversion and computation rules are stated under `G` in the
+same way. A search runs at the goal's context. It uses the earlier lines
+stated at that context and, once two rules are marked, the context's own
+members and lines stated at a smaller context:
+
+```text
+--| @conversion hypothesis
+axiom ax (G: ctx) (p: wff): $ G , p ⊢ p $;
+--| @conversion weaken
+axiom weaken (G H: ctx) (p: wff): $ G ⊢ p $ > $ G , H ⊢ p $;
+```
+
+The [annotation appendix](appendix-annotations.md) gives the exact shapes.
+
 ## Reading a miss
 
 A failed `conversion?` says how it failed, which sometimes conveys useful
