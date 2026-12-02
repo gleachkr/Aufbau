@@ -40,6 +40,18 @@ This file records notable user-facing changes to Aufbau. The project follows
   be a lemma in an imported file's proofs, which no `.mm0` shows. The
   manual now says that lemmas are in scope for every later proof of a
   development, not only their own file's.
+- `conversion?` writes shorter proofs. A rule is applied to the terms the
+  proof has at that point; they used to be rewritten to a fixed form of
+  each of the rule's variables first. Adding one and one as Church numerals
+  took 266 lines and takes 30.
+- In a theory with `@rewrite` rules, every line of a proof `conversion?`
+  finds states its two sides with those rewrites carried out, and a step
+  the line check does by itself has no line. Only some lines were stated
+  that way before.
+- `conversion?` cites a line of the proof that already states a step,
+  where it used to derive the step again. With `c: g ∘ f ∘ x = g ∘ f ∘ y`
+  written, a proof passing from one side to the other cites `c`; it wrote
+  `g = g` and a congruence line from `f ∘ x = f ∘ y` before.
 - The `mac lane` web demo is rewritten. It now presents categories with
   arrows only, as Mac Lane does, and proves Lambek's lemma: the structure
   map of an initial algebra is an isomorphism, and so monic. The earlier
@@ -53,6 +65,11 @@ This file records notable user-facing changes to Aufbau. The project follows
   chain could not be extracted" once the first was written, and so was
   `x = y` itself.
 - `conversion?` writes proofs of equations between bound variables.
+- `conversion?` no longer misses a goal beneath a binder when a rule that
+  returns its own variable, such as `p ∧ p ↔ p`, applies to terms that
+  hypotheses about the bound variable already make equal. It reported that
+  the proof "rewrites under" the binder using an assumption about the
+  bound variable, although the rule alone proves the step.
 - A found proof of an equation ends at the step that proves it. It used
   to add a reflexivity line and a transitivity line that restated the goal.
 - The code action on `?` no longer offers a rule whose premise would need a

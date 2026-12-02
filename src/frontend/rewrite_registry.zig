@@ -1240,10 +1240,6 @@ pub const RewriteRegistry = struct {
         return resolved;
     }
 
-    pub fn hasRewriteRules(self: *const RewriteRegistry) bool {
-        return self.rewrites_by_head.count() != 0;
-    }
-
     pub fn getRewriteRules(
         self: *const RewriteRegistry,
         head_term_id: u32,

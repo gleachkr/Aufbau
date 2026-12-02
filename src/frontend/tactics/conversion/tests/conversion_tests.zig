@@ -284,19 +284,17 @@ test "conversion? equation goal folds a computation without a wff relation" {
 }
 
 // The nat theory of the previous test with the fold rules also enrolled
-// as `@rewrite`, in two variants (task #190). Big-step grouping states a
-// rule line with its result side rewrite-normalized, which the checker
-// accepts only through formula-level normalized comparison — that needs a
-// relation for the formula's sort, a transport, and a `@congr` lifting
-// the equation head into it.
-test "conversion? equation goal keeps elementary steps when big-steps cannot check" {
+// as `@rewrite`, in two variants (task #190). A line stated in reduced
+// form, like a step left to the checker, is accepted only through
+// formula-level normalized comparison: that needs a relation for the
+// formula's sort, a transport, and a `@congr` lifting the equation head
+// into it.
+test "conversion? equation goal keeps every step when the checker cannot reduce" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    // No wff relation here, so no big-step line can ever check; the
-    // grouping gate used to fire on hasRewriteRules() alone and the
-    // suggestion failed to compile. Now the commit gate replays the
-    // checker's test and the lowering keeps the elementary stanzas
-    // (the add_z line below is one of them — absorbed if a group forms).
+    // No wff relation here, so the checker reduces nothing beneath `=`:
+    // every step keeps its line, stated as the chain has it (the add_z
+    // line below is one of them).
     const mm0_src =
         \\delimiter $ ( ) S $;
         \\provable sort wff;
@@ -338,14 +336,12 @@ test "conversion? equation goal keeps elementary steps when big-steps cannot che
     try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
 }
 
-test "conversion? equation goal big-steps an @rewrite-enrolled driver" {
+test "conversion? equation goal the checker reduces by itself" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    // With the full replay machinery present, a driver that is itself
-    // `@rewrite`-enrolled is fine: the stated line's left side reduces
-    // too, but the checker normalizes both conclusions to the same form.
-    // The whole fold collapses into the one add_s line (no add_z line —
-    // it is absorbed), grounded by the equation goal's refl/trans coda.
+    // With the full replay machinery present, every step of the fold is
+    // one the checker redoes by itself: no rule is cited, and the goal
+    // follows by `refl`.
     const mm0_src =
         \\delimiter $ ( ) S $;
         \\provable sort wff;
@@ -390,8 +386,7 @@ test "conversion? equation goal big-steps an @rewrite-enrolled driver" {
     defer found.deinit();
     try std.testing.expectEqual(types.SearchStatus.found, found.status);
     const replacement = found.items[0].replacement;
-    try std.testing.expect(std.mem.indexOf(u8, replacement, "add_s") != null);
-    try std.testing.expect(std.mem.indexOf(u8, replacement, "add_z") == null);
+    try std.testing.expectEqualStrings("eq_refl", replacement);
 
     try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
 }
@@ -399,13 +394,13 @@ test "conversion? equation goal big-steps an @rewrite-enrolled driver" {
 test "conversion? survives a gate normalizer error (missing @congr)" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    // The chain's one step lands on `h (0 + 0)`. The big-step residue
-    // probe normalizes that expression, add_z fires inside `h`, and
-    // lifting the child rewrite needs a @congr for h that the theory
-    // does not declare — error.MissingCongruenceRule. The gate must
-    // decline the group and keep the elementary stanza (which states
-    // the kr instance exactly, so the checker never normalizes it);
-    // this used to propagate and kill the entire search.
+    // The chain's one step lands on `h (0 + 0)`. Normalizing that
+    // expression, to state the line in reduced form, fires add_z inside
+    // `h`, and lifting the child rewrite needs a @congr for h that the
+    // theory does not declare — error.MissingCongruenceRule. The lowering
+    // must keep the line as the chain has it (which states the kr
+    // instance exactly, so the checker never normalizes it); this used to
+    // propagate and kill the entire search.
     const mm0_src =
         \\delimiter $ ( ) $;
         \\provable sort wff;

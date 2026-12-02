@@ -327,13 +327,13 @@ test "@compute carry cascade extracts with the zero laws declared first" {
     try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
 }
 
-test "conversion? big-steps beta chains through @rewrite absorption" {
+test "conversion? states a beta step with its substitution carried out" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     // The lambda theory enrolls the substitution rules both `@compute`
     // (they drive the fold) and `@rewrite` (line checking replays them),
-    // so the lowering can group each beta with the sb cascade it spawns
-    // and state one conclusion in reduced form (the `beta_step` idiom).
+    // so a substitution step needs no line and each beta line states its
+    // result in reduced form (the `beta_step` idiom).
     const mm0_src = @embedFile("../fixtures/lambda_two_apply.mm0");
     const proof_src = @embedFile("../fixtures/lambda_two_apply.auf");
 
@@ -341,19 +341,20 @@ test "conversion? big-steps beta chains through @rewrite absorption" {
     defer found.deinit();
     try std.testing.expectEqual(types.SearchStatus.found, found.status);
     const replacement = found.items[0].replacement;
-    // The final beta big-steps clean through its whole cascade: cited
-    // with the fully reduced conclusion, no substitution left behind.
-    try std.testing.expect(std.mem.indexOf(
-        u8,
-        replacement,
-        "$ (λ w . S w) · S 0 = S S 0 $ by beta",
-    ) != null);
-    // Elementary lowering emits ~185 lines for this chain; grouping plus
-    // route/consolidation/dedup (#202) landed at ~34, the fold's
-    // size-decreasing anchor re-fire (#203) at ~20, and transport-frame
-    // compression (#204) at ~16 — a pure forward evaluation, no backward
-    // step anywhere.
-    try std.testing.expect(countLines(replacement) <= 20);
+    // Four beta steps, four beta lines, and no substitution left
+    // pending in any line but a congruence through one, which has to
+    // show it.
+    try std.testing.expectEqual(
+        @as(usize, 4),
+        std.mem.count(u8, replacement, " by beta"),
+    );
+    var lines = std.mem.splitScalar(u8, replacement, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.indexOf(u8, line, ":=") == null) continue;
+        try std.testing.expect(std.mem.indexOf(u8, line, " by sb_congr") != null);
+    }
+    // One stanza per elementary step would be ~185 lines.
+    try std.testing.expect(countLines(replacement) <= 16);
     try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
 }
 
@@ -366,7 +367,7 @@ fn countLines(text: []const u8) usize {
     return count;
 }
 
-test "conversion? big-steps church addition (one plus one)" {
+test "conversion? evaluates church addition (one plus one)" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     // The manual's Church-addition evaluation — the worst chain of the
@@ -533,7 +534,7 @@ test "conversion? never reorders a sum inside a stuck substitution" {
     try expectConversionCompiles(&arena, beside_mm0, beside_proof, beside.items[0]);
 }
 
-test "conversion? big-steps the Y-combinator fixpoint equation" {
+test "conversion? proves the Y-combinator fixpoint equation" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     // `Y · g` has no normal form; the chain needs two beta steps, not a
@@ -546,8 +547,8 @@ test "conversion? big-steps the Y-combinator fixpoint equation" {
     defer found.deinit();
     try std.testing.expectEqual(types.SearchStatus.found, found.status);
     const replacement = found.items[0].replacement;
-    // The first beta big-steps clean through its substitution cascade —
-    // the same line the manual's hand-written y_reduce proof opens with.
+    // The first beta line states the substituted term: the same line
+    // the manual's hand-written y_reduce proof opens with.
     try std.testing.expect(std.mem.indexOf(
         u8,
         replacement,

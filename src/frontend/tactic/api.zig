@@ -34,6 +34,7 @@ const RewriteRegistry = @import("../rewrite_registry.zig").RewriteRegistry;
 /// The call a tactic runs in: the marker, its goal, and the theory and
 /// proof around it (`source.zig`).
 pub const Site = @import("./source.zig").Site;
+pub const Trial = @import("./source/land.zig").Trial;
 
 /// One `name: INTEGER` parameter a tactic accepts on its marker.
 pub const ParamSpec = struct {

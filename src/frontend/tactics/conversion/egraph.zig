@@ -223,9 +223,13 @@ pub const Justification = union(enum) {
         rule_slot: u32,
         /// The node whose class matched the rule's match side.
         from_node: ENodeId,
-        /// A node of the instantiated target class (the instance node for
-        /// an application target; the class's creating node for a bare
-        /// binder target; the wrapped bag for an extension match).
+        /// A node of the instantiated target class: the instance node for
+        /// an application target, the wrapped bag for an extension
+        /// match. A bare binder target builds nothing; the node is the
+        /// one the matched node was built over at that binder
+        /// (`bornBinding`; over a bag, the bag of the members the binder
+        /// took), or the class's creating node when it was not built in
+        /// the pattern's shape.
         to_node: ENodeId,
         /// The substitution the match produced (indexed by rule binder).
         subst: []const ?Child,
@@ -661,6 +665,10 @@ pub const EGraph = struct {
     /// Sub-bag claims of the bag assignment in progress (pushed and
     /// popped by `assignSubBagMember`); reset per `matchRuleBag` call.
     subbag_stack: std.ArrayListUnmanaged(SubBagClaim) = .empty,
+    /// The members a bare-binder target took in the bag assignment in
+    /// progress, when it took several (set and restored by
+    /// `applyBinderSubset`); see `Match.landing`.
+    ac_landing: []const EClassId = &.{},
     /// The bag node a `matchRuleBag` call is matching, for the duration
     /// of the call.
     match_bag: ?ENodeId = null,
@@ -2011,12 +2019,37 @@ pub const EGraph = struct {
         // so it falls through to the no-op below and consumes the node.
         const target_built = m.extension.len != 0 or
             rules[m.rule_slot].target_side != .binder;
+        if (!target_built) {
+            // The instance says the matched term equals what it shows at
+            // the binder. Any node of the binding's class may stand
+            // there; the one the matched node was built over is the one
+            // the instance can be read at with nothing else assumed.
+            const born = self.bornBinding(
+                anchor,
+                rules[m.rule_slot].match_side,
+                rules[m.rule_slot].target_side.binder,
+            ) orelse if (m.landing.len != 0)
+                // Matched over a bag: the bag over the members the
+                // binder took.
+                try self.lookupNode(.{ .bag = .{
+                    .term_id = self.nodes.items[m.root_node].node.bag.term_id,
+                    .members = m.landing,
+                } })
+            else
+                null;
+            if (born) |shown| {
+                const shown_class = self.nodes.items[shown].class;
+                if (self.find(shown_class) == self.find(to_class)) {
+                    to_node = shown;
+                }
+            }
+        }
         if (to_node == anchor and target_built) {
             try dedup.applied.put(self.allocator, m.key, {});
             return .self_loop;
         }
         const from = self.find(self.nodes.items[m.root_node].class);
-        const merged = try self.merge(from, to_class, .{
+        const just: Justification = .{
             .rule = .{
                 .rule_slot = m.rule_slot,
                 .from_node = anchor,
@@ -2026,7 +2059,8 @@ pub const EGraph = struct {
                 .premises = premises,
                 .fired_at = @intCast(self.unions.items.len),
             },
-        });
+        };
+        const merged = try self.merge(from, to_class, just);
         if (merged) {
             stats.unions_applied += 1;
             if (rules[m.rule_slot].alpha) stats.alpha_applied += 1;
@@ -2034,6 +2068,40 @@ pub const EGraph = struct {
         }
         try dedup.applied.put(self.allocator, m.key, {});
         return if (merged) .merged else .noop;
+    }
+
+    /// The node standing where `pattern` first has `binder`, reading
+    /// `node_id` as it was first built: each class below it by its
+    /// creating node. Null when the node was not built in the pattern's
+    /// shape that far.
+    fn bornBinding(
+        self: *const EGraph,
+        node_id: ENodeId,
+        pattern: TemplateExpr,
+        binder: usize,
+    ) ?ENodeId {
+        const pattern_app = switch (pattern) {
+            .binder => |b| return if (b == binder) node_id else null,
+            .app => |app| app,
+        };
+        const born = switch (self.nodes.items[node_id].born) {
+            .app => |app| app,
+            .leaf, .bag => return null,
+        };
+        if (born.term_id != pattern_app.term_id) return null;
+        if (born.children.len != pattern_app.args.len) return null;
+        for (pattern_app.args, born.children) |arg, child| {
+            const class = switch (child) {
+                .class => |class| class,
+                .bound => continue,
+            };
+            if (self.bornBinding(
+                self.class_node.items[class],
+                arg,
+                binder,
+            )) |found| return found;
+        }
+        return null;
     }
 
     /// The nested twin a sub-bag match anchors on: `flat_id`'s members
@@ -2351,7 +2419,7 @@ pub const EGraph = struct {
     ///     union already holds still records its rule edge as an
     ///     alternate, giving extraction the forward route through
     ///     reduced forms instead of a backward expansion through the
-    ///     stale anchor (each backward step breaks a big-step group);
+    ///     stale anchor (each backward step costs a `symm` line);
     ///   - per round, each class fires at most once, and nodes scan in
     ///     ASCENDING id order over a round-start snapshot — the general
     ///     apply loop's orientation, which keeps recorded rule edges
@@ -2962,6 +3030,10 @@ pub const EGraph = struct {
         /// Sub-bag claims of an AC match (see `assignSubBagMember`); the
         /// apply loop anchors the union on the regrouped twin they name.
         subbags: []const SubBagClaim = &.{},
+        /// For an AC match of a rule whose target is a bare binder that
+        /// took several members: those members. The bag over them is the
+        /// node the instance lands on.
+        landing: []const EClassId = &.{},
         /// Effect key at collection time (see `matchEffectKey`).
         key: u64,
     };
@@ -3075,6 +3147,7 @@ pub const EGraph = struct {
         subst: []const ?Child,
         extension: []const EClassId,
         subbags: []const SubBagClaim = &.{},
+        landing: []const EClassId = &.{},
     };
 
     /// Flatten a rule side over an AC head into its member patterns:
@@ -3195,6 +3268,10 @@ pub const EGraph = struct {
                     SubBagClaim,
                     solution.subbags,
                 ),
+                .landing = try self.allocator.dupe(
+                    EClassId,
+                    solution.landing,
+                ),
                 .key = key,
             });
         }
@@ -3240,6 +3317,10 @@ pub const EGraph = struct {
                 // sub-assignment never makes any, see the `.app` arm).
                 .subbags = if (allow_extension)
                     try dest.dupe(SubBagClaim, self.subbag_stack.items)
+                else
+                    &.{},
+                .landing = if (allow_extension)
+                    try dest.dupe(EClassId, self.ac_landing)
                 else
                     &.{},
             });
@@ -3784,6 +3865,19 @@ pub const EGraph = struct {
         } else {
             subst[binder_idx] = self.normalizeBinding(binding);
             defer subst[binder_idx] = null;
+            const saved_landing = self.ac_landing;
+            defer self.ac_landing = saved_landing;
+            if (allow_extension and chosen.len > 1) {
+                if (self.ac_active_target) |target| {
+                    if (target == .binder and target.binder == binder_idx) {
+                        const members = try scratch.alloc(EClassId, chosen.len);
+                        for (chosen, 0..) |member_idx, i| {
+                            members[i] = bag.members[member_idx];
+                        }
+                        self.ac_landing = members;
+                    }
+                }
+            }
             try self.assignBagMembers(
                 bag,
                 pattern_members,

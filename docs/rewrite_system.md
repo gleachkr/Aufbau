@@ -502,8 +502,8 @@ Consequences worth knowing:
   the class.
 - A premise is explained with edges recorded *before* the rule fired, so
   a rule never discharges its premise through its own conclusion.
-- Conditional steps are never absorbed into big-step groups; each lowers
-  as its own line group (premise lines, then the rule line citing them).
+- A conditional step lowers as its own line group (premise lines, then
+  the rule line citing them).
 - A binder occurring only in a hypothesis (`a * b = e ⊢ inv a = b`) is
   rejected at enrollment: after the match the premise would not be
   ground, and discharging it would be a join. Such rules remain usable by
@@ -649,26 +649,27 @@ emitted proof chains cite the `@compute` theorems exactly like
 nothing new.
 
 When the theory also enrolls rules with `@rewrite`, the emitted chain
-takes **big steps**: a fold step whose result spawns a rewrite cascade
-(a `beta` whose conclusion is a substitution redex) is emitted as one
-line stating its conclusion in rewrite-normalized form, and line-check
-conclusion normalization re-derives the absorbed cascade — the same
-mechanism that lets a hand-written proof cite `beta` with the reduced
-conclusion. A chain grounded by a reduced-side reference (the usual
+is stated in **reduced form**. A step the `@rewrite` registry redoes by
+itself (a substitution pushed one level down) gets no line, and every
+other line states its two sides with the pending rewrites carried out:
+a `beta` line states the substituted term, the way a hand-written proof
+cites `beta` with the reduced conclusion. Each line is checked as it is
+written, and one the checker does not accept in reduced form keeps more
+of the chain's own terms: a congruence through a substitution, whose
+bound variable the checker reads off the stated head, shows the
+substitution. A chain grounded by a reduced-side reference (the usual
 `refl` line — unnecessary when the goal is itself the equation, whose own
 sides then anchor the chain; see `docs/proof_search.md`) is lowered in
-the reducing direction and flipped with one `symm` at the end. Steps the `@rewrite` registry cannot re-derive (the
-fold steps themselves, `@conversion` citations, pool equations) keep
-the elementary stanza form; mixed chains are fine.
+the reducing direction and flipped with one `symm` at the end. Steps
+the `@rewrite` registry cannot redo (the fold steps themselves,
+`@conversion` citations, pool equations) each keep a line.
 
-Six measures keep the emitted chain near the proof a person would
+Five measures keep the emitted chain near the proof a person would
 write. Extraction routes through the recorded equalities prefer
 traversing directed rules in their reducing direction — a backward
-step needs the relation's `symm` and ends any big-step group. The
-lowering reorders commuting steps (steps whose positions touch
-disjoint subtrees) so a driver's cascade is not split by a sibling
-subtree's own reduction. A line identical to one already emitted
-cites the earlier label instead of restating it. Once the
+step needs the relation's `symm`. A statement the proof already makes,
+in a line before the search marker or in a line of the chain, is cited
+by its label instead of being derived again. Once the
 `@compute` fold reaches its fixpoint, a consumed redex whose operand
 was meanwhile out-reduced re-fires on the reduced form (only when the
 redex is at most half its original size — Y-combinator-style cyclic
@@ -687,14 +688,12 @@ join or congruence spans the gap. The emitted chain then contains
 essentially just the computation — on the 16-digit carry cascade this
 cuts the emission from ~600 lines to ~120.
 
-Big-step collapsing needs the formula-level machinery the line check
-uses to accept the collapsed line: a `@relation` for the formula's
-sort with a non-`_` transport, and a `@congr` rule lifting the
-equation head into that relation (`eq_congr` producing `iff`, in the
-lambda fixtures). The lowering commits a group only after replaying
-that acceptance test itself, so in a theory without the wff bundle it
-falls back to elementary one-rule lines — longer, but they always
-check.
+Reduced statements need the formula-level machinery the line check
+uses to accept them: a `@relation` for the formula's sort with a
+non-`_` transport, and a `@congr` rule lifting the equation head into
+that relation (`eq_congr` producing `iff`, in the lambda fixtures). In
+a theory without the wff bundle every step keeps its own line, stated
+as the chain has it — longer, but they always check.
 
 ### Syntax
 

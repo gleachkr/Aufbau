@@ -117,6 +117,31 @@ test "conversion in a frame: an equation goal from a line in a smaller context" 
     try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
 }
 
+test "conversion in a frame: a line that states a step is cited, not written again" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mm0_src = theory ++
+        \\theorem main (G: hyps) (p: fml) (a b c: obj) (h: $ entails G (eq a b) $):
+        \\  $ entails (cat G (one p)) (iff (mem a c) (mem b c)) $;
+    ;
+    const proof_src =
+        \\main
+        \\----
+        \\r: $ entails (cat G (one p)) (eq a b) $ by weaken [#1]
+        \\goal: $ entails (cat G (one p)) (iff (mem a c) (mem b c)) $ by conversion?
+        \\
+    ;
+    var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
+    defer found.deinit();
+    try std.testing.expectEqual(types.SearchStatus.found, found.status);
+    const replacement = found.items[0].replacement;
+    // The hypothesis is at `G`; `r` already states it at the goal's
+    // context, so no `weaken` line is written.
+    try std.testing.expect(contains(replacement, "by mem_congr [r, "));
+    try std.testing.expect(!contains(replacement, "weaken"));
+    try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
+}
+
 test "conversion in a frame: a line at another context is not a fact" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -576,6 +601,31 @@ test "conversion in a frame: rewrites after a rule line beneath a congruence" {
     });
 }
 
+test "conversion in a frame: a line that states a step before its rewrites is cited" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mm0_src = calc ++
+        \\theorem main (G: hyps) {x y: tm}:
+        \\  $ entails G (conv (app d (app (lam x x) c)) (app d c)) $;
+    ;
+    const proof_src =
+        \\main
+        \\----
+        \\h: $ entails G (conv (app (lam x x) c) (sb x c x)) $ by beta
+        \\goal: $ entails G (conv (app d (app (lam x x) c)) (app d c)) $ by conversion?
+        \\
+    ;
+    var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
+    defer found.deinit();
+    try std.testing.expectEqual(types.SearchStatus.found, found.status);
+    const replacement = found.items[0].replacement;
+    // The step would be stated `conv (app (lam x x) c) c`: `h` says so
+    // once its substitution is carried out.
+    try std.testing.expect(contains(replacement, ", h]"));
+    try std.testing.expect(!contains(replacement, "by beta"));
+    try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
+}
+
 test "conversion in a frame: two redexes, each with its rewrites" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -697,9 +747,10 @@ test "conversion in a frame: two terms are equal by facts that do not assume it"
         \\goal: $ entails G (eq x y) $ by conversion?
         \\
     ;
-    // `comp f x` and `comp f y` are equal by `h3`, not part by part.
+    // `comp g (comp f x)` becomes `comp g (comp f y)` by the hypothesis
+    // that states it, not part by part from `x = y`.
     try expectFound(&arena, mm0_src, proof_src, &.{
-        ", #3]",
+        ", #5]",
         "$ entails G (eq x y) $ by eq_trans",
     });
 }
@@ -767,6 +818,33 @@ fn contextCase(
             "  (h: $ entails " ++ have ++ " (eq A B) $):\n  $ " ++ goal ++ " $;\n",
         "main\n----\ngoal: $ " ++ goal ++ " $ by conversion?\n",
     };
+}
+
+// `and R R` and `R` are already equal by the two hypotheses when
+// `and_idem` fires, and those hypotheses are about `x`: beneath the binder
+// only the rule's own step joins them.
+fn idempotentUnderBinder(comptime first: []const u8, comptime second: []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const goal = "entails (cat (cat G (one (iff " ++ first ++
+        " (mem x x)))) (one (iff " ++ second ++
+        " (mem x x)))) (iff (all x (and R R)) (all x R))";
+    const mm0_src = theory ++ moved ++
+        "theorem main (G: hyps) {x: obj} (R: fml):\n  $ " ++ goal ++ " $;\n";
+    const proof_src = "main\n----\ngoal: $ " ++ goal ++ " $ by conversion?\n";
+    var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
+    defer found.deinit();
+    try std.testing.expectEqual(types.SearchStatus.found, found.status);
+    const replacement = found.items[0].replacement;
+    try std.testing.expect(contains(replacement, "by and_idem"));
+    try std.testing.expect(contains(replacement, "by all_congr"));
+    try std.testing.expect(!contains(replacement, "by ax"));
+    try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
+}
+
+test "conversion in a frame: a rule that returns its variable, beneath a binder, after hypotheses joined its sides" {
+    try idempotentUnderBinder("(and R R)", "R");
+    try idempotentUnderBinder("R", "(and R R)");
 }
 
 test "conversion in a frame: a line at the same context in another order" {

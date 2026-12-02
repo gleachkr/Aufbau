@@ -216,6 +216,7 @@ pub fn run(
     goal: ExprId,
     block_lines: []const ProofScript.ProofLine,
     target_line: ProofScript.ProofLine,
+    trial: *tactic.Trial,
     opts: Options,
 ) !Result {
     var result = Result{};
@@ -543,6 +544,7 @@ pub fn run(
         .ac_certs = &ac_certs,
         .goal_expr = call.body,
         .target_line = target_line,
+        .trial = trial,
     };
 
     // Saturate one iteration at a time and stop as soon as the goal shares
@@ -769,10 +771,10 @@ const DualLowering = struct {
 
 /// Lower one explanation in both orientations and keep the shorter emission.
 ///
-/// When the theory carries `@rewrite` rules the chain is also lowered
-/// reversed: a computation grounded by a reduced-side reference (the `refl`
-/// pool line) traverses the fold backwards, where no big-step group can
-/// form; the reducing direction collapses each fold step's rewrite cascade.
+/// A step walked against its rule costs a `symm` line, so the way round
+/// that cites more rules as they are stated is the shorter: a computation
+/// grounded by a reduced-side reference (the `refl` pool line) traverses
+/// the fold backwards, and reversed it runs forwards.
 ///
 /// Each orientation gets its own `Lowerer` copied from `proto`, whose every
 /// mutable field is still at its empty default.
@@ -1175,11 +1177,11 @@ fn lowerBothOrientations(
         },
         .any_cap = lowerer.cap_tripped,
     };
+    lowerer.release();
     if (result.best == null) {
         result.missing_congr = lowerer.missing_congr;
         result.blocked_congr = lowerer.blocked_congr;
     }
-    if (!proto.context.registry.hasRewriteRules()) return result;
 
     var reversed_lowerer = proto;
     try reversed_lowerer.seedLabels(block_lines);
@@ -1199,6 +1201,7 @@ fn lowerBothOrientations(
             true,
         ),
     };
+    reversed_lowerer.release();
     if (reversed != null and
         (result.best == null or
             reversed_lowerer.lines_emitted < lowerer.lines_emitted))

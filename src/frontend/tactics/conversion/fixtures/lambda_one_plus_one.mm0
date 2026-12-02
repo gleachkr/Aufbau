@@ -1,4 +1,4 @@
--- Big-step lowering battery: the manual's lambda-calculus theory
+-- Reduced-form lowering battery: the manual's lambda-calculus theory
 -- (manual/src/lambda-calculus.md). `@compute` drives beta/substitution
 -- evaluation in the egraph; the same substitution rules are enrolled
 -- `@rewrite`, so the lowering can state each fold rule's conclusion in

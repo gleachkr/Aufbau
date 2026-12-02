@@ -36,6 +36,32 @@ pub const Term = struct {
     children: []const ?*const Term,
 };
 
+/// Stands in a pattern target where the rule has a variable: whatever
+/// member of the class the chain shows there will do. Never read as a
+/// term; `alignChildren` and `concretize` replace it.
+const free_slot_storage: Term = .{
+    .node = std.math.maxInt(ENodeId),
+    .children = &.{},
+};
+const free_slot: *const Term = &free_slot_storage;
+
+/// `step` read the other way round.
+fn flipStep(step: Step) Step {
+    return .{
+        .source = step.source,
+        .needs_symm = !step.needs_symm,
+        .position = step.position,
+        .before = step.after,
+        .after = step.before,
+        .bindings = step.bindings,
+        .bag = if (step.bag) |bag| .{
+            .matched_before = bag.matched_after,
+            .matched_after = bag.matched_before,
+        } else null,
+        .premises = step.premises,
+    };
+}
+
 /// Structural term equality. Anchor node ids are NOT compared: duplicate
 /// stored nodes with one canonical shape (the residue of congruence
 /// rebuilds) denote the same term.
@@ -228,6 +254,9 @@ pub const ExplainCtx = struct {
     /// unions merge a class into a same-head compound containing itself);
     /// cutting the re-entry keeps extraction well-founded.
     active: std.AutoHashMapUnmanaged(AlignKey, void) = .{},
+    /// Pattern targets that still hold a free slot somewhere at their own
+    /// level (see `patternTarget`).
+    partials: std.AutoHashMapUnmanaged(*const Term, void) = .{},
     /// Atoms no step at the current position may mention on either side:
     /// the bound variables of every enclosing node whose `@congr` rule
     /// keeps the descended child apart from them (see `alignChildren`).
@@ -765,6 +794,7 @@ pub const ExplainCtx = struct {
         // endpoints on the way to that destination.
         const route_root = self.eg.find(self.eg.nodes.items[to.node].class);
         const registers_target = self.destination_mode and
+            !self.partials.contains(to) and
             !self.route_targets.contains(route_root) and
             try self.classSelfContaining(route_root);
         if (registers_target) {
@@ -789,7 +819,7 @@ pub const ExplainCtx = struct {
         // union forest's tree route is union-recording order and can
         // wander through expand/re-contract cycles the lowering then pays
         // for line by line; the weighted route states the same conversion
-        // through the reductions the big-step grouping can absorb.
+        // through the reductions, each cited as its rule is stated.
         const path = (try self.weightedPath(from.node, to.node)) orelse {
             return false;
         };
@@ -827,12 +857,227 @@ pub const ExplainCtx = struct {
         self.routes += 1;
         if (self.routes > self.opts.max_routes) return false;
         var current = from;
-        for (path) |edge| {
-            current = (try self.processEdge(current, edge, pos)) orelse {
-                return false;
-            };
+        var i: usize = 0;
+        while (i < path.len) {
+            const edge = path[i];
+            if (!againstRule(edge)) {
+                current = (try self.processEdge(current, edge, pos)) orelse {
+                    return false;
+                };
+                i += 1;
+                if (self.landedElsewhere(edge, current)) {
+                    // The step wrote what the term showed, which is not
+                    // the node the route went on from: plan again.
+                    self.depth -= 1;
+                    defer self.depth += 1;
+                    return try self.explainTerms(current, to, pos);
+                }
+                continue;
+            }
+            // A stretch that runs against its rules: walk it from its far
+            // end, with the rules, and flip the steps.
+            var j = i + 1;
+            var k = i + 1;
+            while (k < path.len and !withRule(path[k])) : (k += 1) {
+                if (againstRule(path[k])) j = k + 1;
+            }
+            const far_node = path[j - 1].just.rule.from_node;
+            const given = j == path.len and to.node == far_node;
+            if (given) try self.concretize(to);
+            const far = if (given) to else try self.birthTerm(far_node);
+            const mark = self.steps.items.len;
+            var walked = far;
+            var n = j;
+            while (n > i) {
+                n -= 1;
+                const flipped = Traversed{
+                    .just = path[n].just,
+                    .forward = !path[n].forward,
+                };
+                walked = (try self.processEdge(walked, flipped, pos)) orelse {
+                    return false;
+                };
+                if (self.landedElsewhere(flipped, walked)) break;
+            }
+            const walk = try self.allocator().dupe(
+                Step,
+                self.steps.items[mark..],
+            );
+            self.steps.shrinkRetainingCapacity(mark);
+            if (!try self.explainTerms(current, walked, pos)) return false;
+            var w = walk.len;
+            while (w > 0) {
+                w -= 1;
+                try self.steps.append(self.allocator(), flipStep(walk[w]));
+            }
+            current = far;
+            i = j;
         }
         return try self.explainTerms(current, to, pos);
+    }
+
+    /// A rule edge the route takes from the side the rule wrote to the
+    /// side it matched.
+    fn againstRule(edge: Traversed) bool {
+        return edge.just == .rule and !edge.forward;
+    }
+
+    fn withRule(edge: Traversed) bool {
+        return edge.just == .rule and edge.forward;
+    }
+
+    /// Whether a rule step, walked with its rule, left the chain at a
+    /// term other than the node the edge was recorded to: the rule wrote
+    /// what the term showed at its variables.
+    fn landedElsewhere(
+        self: *const ExplainCtx,
+        edge: Traversed,
+        landed: *const Term,
+    ) bool {
+        const rule_just = switch (edge.just) {
+            .rule => |r| r,
+            else => return false,
+        };
+        return !nodeShapeEql(self.eg, landed.node, rule_just.to_node);
+    }
+
+    /// The fixed structure of `pattern` standing at `node_id`, with a
+    /// free slot wherever the rule has a variable bound to a class. Null
+    /// when the node does not have that structure. `hint` is the term in
+    /// hand at this position: a member it already shows is preferred.
+    fn patternTarget(
+        self: *ExplainCtx,
+        node_id: ENodeId,
+        pattern: TemplateExpr,
+        subst: []const ?Child,
+        hint: ?*const Term,
+    ) error{OutOfMemory}!?*const Term {
+        const pattern_app = switch (pattern) {
+            .app => |app| app,
+            .binder => return null,
+        };
+        const member = switch (self.eg.nodes.items[node_id].node) {
+            .app => |app| app,
+            .leaf, .bag => return null,
+        };
+        if (member.term_id != pattern_app.term_id) return null;
+        if (member.children.len != pattern_app.args.len) return null;
+        // `alignChildren` keeps the slots it filled in a 64-bit mask.
+        if (member.children.len > 64) return null;
+        const children = try self.allocator().alloc(
+            ?*const Term,
+            member.children.len,
+        );
+        for (pattern_app.args, member.children, 0..) |sub, child, idx| {
+            const shown = hintChild(hint, member.children.len, idx);
+            switch (child) {
+                .bound => |leaf| {
+                    const b = switch (sub) {
+                        .binder => |b| b,
+                        .app => return null,
+                    };
+                    const binding = subst[b] orelse return null;
+                    if (binding != .bound or binding.bound != leaf) return null;
+                    children[idx] = null;
+                },
+                .class => |child_class| switch (sub) {
+                    .binder => |b| {
+                        const binding = subst[b] orelse return null;
+                        if (!self.eg.bindingsCompatible(
+                            binding,
+                            .{ .class = child_class },
+                        )) return null;
+                        // What the chain shows here must be the variable's
+                        // without the union under explanation.
+                        if (binding == .class) {
+                            if (shown) |term| {
+                                if (!self.knownIn(term.node, binding.class)) {
+                                    return null;
+                                }
+                            }
+                        }
+                        children[idx] = switch (binding) {
+                            .class => free_slot,
+                            // A bound variable in a term position is
+                            // fixed structure: the variable itself.
+                            .bound => (try self.bindingTerm(binding, 0)) orelse
+                                return null,
+                        };
+                    },
+                    .app => {
+                        children[idx] = (try self.patternTargetIn(
+                            child_class,
+                            sub,
+                            subst,
+                            shown,
+                        )) orelse return null;
+                    },
+                },
+            }
+        }
+        const term = try self.allocator().create(Term);
+        term.* = .{ .node = node_id, .children = children };
+        try self.partials.put(self.allocator(), term, {});
+        return term;
+    }
+
+    /// What `hint` shows at child `idx` of a node with `arity` children.
+    fn hintChild(
+        hint: ?*const Term,
+        arity: usize,
+        idx: usize,
+    ) ?*const Term {
+        const term = hint orelse return null;
+        if (term.children.len != arity) return null;
+        return term.children[idx];
+    }
+
+    /// `patternTarget` at a member of `class` that was built in the
+    /// pattern's shape: the one `hint` shows, else the first.
+    fn patternTargetIn(
+        self: *ExplainCtx,
+        class: EClassId,
+        pattern: TemplateExpr,
+        subst: []const ?Child,
+        hint: ?*const Term,
+    ) error{OutOfMemory}!?*const Term {
+        const root = self.eg.find(class);
+        if (hint) |h| {
+            const hint_root = self.eg.find(self.eg.nodes.items[h.node].class);
+            if (hint_root == root and self.bornInstance(h.node, pattern, subst)) {
+                if (try self.patternTarget(h.node, pattern, subst, h)) |term| {
+                    return term;
+                }
+            }
+        }
+        const members = self.eg.class_index.get(root) orelse return null;
+        for (members.items) |member_id| {
+            if (!self.bornInstance(member_id, pattern, subst)) continue;
+            if (try self.patternTarget(member_id, pattern, subst, null)) |term| {
+                return term;
+            }
+        }
+        return null;
+    }
+
+    /// Fill what is still free in a pattern target with the terms its
+    /// nodes were built over.
+    fn concretize(self: *ExplainCtx, term: *const Term) error{OutOfMemory}!void {
+        if (!self.partials.remove(term)) return;
+        const born = switch (self.eg.nodes.items[term.node].born) {
+            .app => |app| app,
+            .leaf, .bag => return,
+        };
+        const slots = @constCast(term.children);
+        for (slots, 0..) |*slot, idx| {
+            const child = slot.* orelse continue;
+            if (child == free_slot) {
+                slot.* = switch (born.children[idx]) {
+                    .class => |c| try self.birthTerm(self.eg.class_node.items[c]),
+                    .bound => null,
+                };
+            } else try self.concretize(child);
+        }
     }
 
     const RouteEdge = struct {
@@ -894,10 +1139,9 @@ pub const ExplainCtx = struct {
 
     /// Emission-cost heuristic for traversing one recorded edge. A
     /// directed rule (a `@compute` fold or a theorem enrolled in a
-    /// single orientation) is cheap along its enrolled direction — a
-    /// reducing step the big-step lowering can group with the debris it
-    /// spawns — and expensive against it, where the lowering must
-    /// interpose the relation's `symm` and any big-step group breaks.
+    /// single orientation) is cheap along its enrolled direction, where
+    /// the lowering cites it as it is stated, and expensive against it,
+    /// where the lowering must interpose the relation's `symm`.
     /// Everything else is plain route length.
     fn edgeCost(self: *ExplainCtx, re: RouteEdge) error{OutOfMemory}!usize {
         return switch (re.just) {
@@ -1042,19 +1286,43 @@ pub const ExplainCtx = struct {
         pos: []const u32,
     ) error{OutOfMemory}!bool {
         if (from.children.len != to.children.len) return false;
+        // A pattern target takes whatever the chain shows where the rule
+        // has a variable.
+        const partial = self.partials.contains(to);
+        const slots = @constCast(to.children);
+        var filled: u64 = 0;
+        var done = false;
+        defer if (!done) {
+            for (slots, 0..) |*slot, idx| {
+                const bit = @as(u64, 1) << @intCast(idx);
+                if (filled & bit != 0) slot.* = free_slot;
+            }
+        };
         const restrictions = self.liftRestrictions(from.node);
-        if (self.unliftable(from, restrictions) orelse
-            self.unliftable(to, restrictions)) |blocked|
-        {
+        const blocked_from = self.unliftable(from, restrictions);
+        const blocked_to = if (partial)
+            null
+        else
+            self.unliftable(to, restrictions);
+        if (blocked_from orelse blocked_to) |blocked| {
             // No step lifts through this node: it aligns only when
             // nothing below it has to move.
-            for (from.children, to.children) |fc, tc| {
+            for (from.children, to.children, 0..) |fc, tc, idx| {
                 const from_child = fc orelse continue;
-                if (!termEql(self.eg, from_child, tc.?)) {
+                if (tc.? == free_slot) {
+                    slots[idx] = from_child;
+                    filled |= @as(u64, 1) << @intCast(idx);
+                    continue;
+                }
+                if (self.partials.contains(tc.?) or
+                    !termEql(self.eg, from_child, tc.?))
+                {
                     self.noteBlocked(self.blockedAt(from.node, blocked));
                     return false;
                 }
             }
+            if (partial) _ = self.partials.remove(to);
+            done = true;
             return true;
         }
         const scope_mark = self.scope.items.len;
@@ -1063,7 +1331,13 @@ pub const ExplainCtx = struct {
         for (from.children, to.children, 0..) |fc, tc, idx| {
             const from_child = fc orelse continue;
             const to_child = tc.?;
-            if (termEql(self.eg, from_child, to_child)) continue;
+            if (to_child == free_slot) {
+                slots[idx] = from_child;
+                filled |= @as(u64, 1) << @intCast(idx);
+                continue;
+            }
+            if (!self.partials.contains(to_child) and
+                termEql(self.eg, from_child, to_child)) continue;
             const child_pos = try self.pushPos(pos, @intCast(idx));
             const avoid_mark = self.lift_avoid.items.len;
             defer {
@@ -1075,6 +1349,8 @@ pub const ExplainCtx = struct {
                 return false;
             }
         }
+        if (partial) _ = self.partials.remove(to);
+        done = true;
         return true;
     }
 
@@ -1262,27 +1538,15 @@ pub const ExplainCtx = struct {
                 return reanchored;
             },
             .rule => |rule_just| {
+                // A rule is only ever walked from its matched side to
+                // the side it wrote (see `processPath`).
+                std.debug.assert(edge.forward);
                 const rule = self.rules[rule_just.rule_slot];
-                const pattern_in = if (edge.forward)
-                    rule.match_side
-                else
-                    rule.target_side;
-                const pattern_out = if (edge.forward)
-                    rule.target_side
-                else
-                    rule.match_side;
-                const needs_symm = if (edge.forward)
-                    rule.reversed
-                else
-                    !rule.reversed;
-                const before_node = if (edge.forward)
-                    rule_just.from_node
-                else
-                    rule_just.to_node;
-                const after_node = if (edge.forward)
-                    rule_just.to_node
-                else
-                    rule_just.from_node;
+                const pattern_in = rule.match_side;
+                const pattern_out = rule.target_side;
+                const needs_symm = rule.reversed;
+                const before_node = rule_just.from_node;
+                const after_node = rule_just.to_node;
 
                 const binder_masks = try self.binderMasks(
                     rule,
@@ -1300,6 +1564,24 @@ pub const ExplainCtx = struct {
                     ),
                     binder_masks,
                 };
+                // Bring the term into the pattern's fixed structure only;
+                // where the rule has a variable, what the chain shows
+                // stands.
+                var entered = current;
+                if (try self.patternTarget(
+                    before_node,
+                    pattern_in,
+                    rule_just.subst,
+                    current,
+                )) |target| {
+                    const entry_mark = self.steps.items.len;
+                    if (try self.explainTerms(current, target, pos)) {
+                        try self.concretize(target);
+                        entered = target;
+                    } else {
+                        self.steps.shrinkRetainingCapacity(entry_mark);
+                    }
+                }
                 const step_mark = self.steps.items.len;
                 var rendered: RenderedEndpoints = undefined;
                 var masks = binder_masks;
@@ -1314,10 +1596,13 @@ pub const ExplainCtx = struct {
                         after_node,
                         rule_just.subst,
                         masks,
-                        if (current.node == before_node) current else null,
+                        if (entered.node == before_node or
+                            pattern_in == .binder) entered else null,
                         rule_just.extension.len != 0,
                     )) orelse continue;
-                    if (try self.explainTerms(current, rendered.lhs, pos)) break;
+                    if (try self.explainTerms(entered, rendered.lhs, pos)) {
+                        break;
+                    }
                 } else return null;
                 const lhs = rendered.lhs;
                 const rhs = rendered.rhs;
@@ -2844,9 +3129,24 @@ pub const ExplainCtx = struct {
     ) bool {
         if (self.eg.nodes.items[from.node].node != .app) return true;
         if (from.children.len != to.children.len) return true;
-        for (from.children, to.children) |maybe_a, maybe_b| {
+        for (from.children, to.children, 0..) |maybe_a, maybe_b, idx| {
             const a = maybe_a orelse continue;
             const b = maybe_b orelse continue;
+            if (b == free_slot) {
+                // Free at `to`: what `from` shows must be a member of
+                // the class `to` was built over, without the union under
+                // explanation.
+                const born = switch (self.eg.nodes.items[to.node].born) {
+                    .app => |app| app,
+                    .leaf, .bag => return false,
+                };
+                const class = switch (born.children[idx]) {
+                    .class => |c| c,
+                    .bound => continue,
+                };
+                if (!self.knownIn(a.node, class)) return false;
+                continue;
+            }
             if (!self.knownJoined(a.node, b.node)) return false;
         }
         return true;

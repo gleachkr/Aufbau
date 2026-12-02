@@ -2,11 +2,11 @@
 //! into proof lines, as a `tactic.Fragment` (split out of conversion.zig;
 //! the one construction site is conversion.zig's run()).
 //!
-//! On theories with `@rewrite` rules the lowering emits BIG STEPS: a rule
-//! step whose result spawns a rewrite cascade (a beta step's substitution
-//! ladder) absorbs the in-redex `@rewrite` steps that follow it into one
-//! line stated in rewrite-normalized form, which line-check conclusion
-//! normalization re-derives (see "Big-step grouping" below).
+//! The chain is lowered step by step on its own terms, but a line states
+//! its sides as the checker's normalizer leaves them, and a step that
+//! normalizer would redo by itself writes no line: a beta step's line
+//! states the substituted term, and no substitution step has a line of its
+//! own. Every line is checked as it is written (see `emitLine`).
 
 const std = @import("std");
 const egraph = @import("./egraph.zig");
@@ -25,7 +25,6 @@ const conversion_rules = @import("./rules.zig");
 const ConversionRules = conversion_rules.ConversionRules;
 const ConversionRule = conversion_rules.ConversionRule;
 const TemplateExpr = @import("../../rules.zig").TemplateExpr;
-const templateBinderMask = @import("../../rules.zig").templateBinderMask;
 const Context = types.Context;
 const no_span: ProofScript.Span = .{ .start = 0, .end = 0 };
 
@@ -35,6 +34,7 @@ const AcCertMap = conversion.AcCertMap;
 const varIdForLeaf = conversion.varIdForLeaf;
 const flattenAcExpr = conversion.flattenAcExpr;
 const Normalizer = @import("../../normalizer.zig").Normalizer;
+const Canonicalizer = @import("../../normalizer.zig").Canonicalizer;
 const CheckedIr = @import("../../checked_ir.zig");
 const CheckedLine = CheckedIr.CheckedLine;
 const CompilerDiag = @import("../../diag.zig");
@@ -237,14 +237,33 @@ pub const Lowerer = struct {
     /// rule's dependency restrictions forbid (see `emitCongrLine`); the
     /// driver names the rule and binders in the failure report.
     blocked_congr: ?BlockedCongr = null,
-    /// Lazily built checker-equivalent rewrite normalizer for big-step
-    /// grouping (see `tryBigStep`).
+    /// Lazily built checker-equivalent normalizer (see `acuiAbsorbs`).
     norm_state: ?*NormState = null,
-    /// Labels of already-emitted lines keyed by content (formula, rule,
+    /// The normalizer the stated forms come from (see `reduced`).
+    reducer: ?*Canonicalizer = null,
+    /// The checker's walk at the marker, where every line is checked as
+    /// it is written (see `emitLine`).
+    trial: *tactic.Trial,
+    /// The walk as `seedLabels` found it, and the labels of the lines
+    /// put there since (see `release`).
+    trial_mark: tactic.Trial.Mark = undefined,
+    admitted: std.ArrayListUnmanaged([]const u8) = .empty,
+    block_lines: []const ProofScript.ProofLine = &.{},
+    /// The line already written for a request (formula, rule,
     /// references); see `emitLine`.
     line_memo: std.StringHashMapUnmanaged(Ref) = .{},
-    /// The lines emitted so far, in order.
+    /// The line that makes a statement: the lines cited to the call (see
+    /// `seedKnown`) and each line written here. A statement is written
+    /// once.
+    known: std.AutoHashMapUnmanaged(ExprId, Ref) = .{},
+    known_seeded: bool = false,
+    /// The lines written so far, in order, with the rule and references
+    /// of each and what it states by label.
     lines: std.ArrayListUnmanaged(tactic.NewLine) = .empty,
+    drafts: std.ArrayListUnmanaged(Draft) = .empty,
+    stated: std.StringHashMapUnmanaged(ExprId) = .{},
+
+    const Draft = struct { rule_id: u32, refs: []const Ref };
 
     const NormState = struct {
         /// Proof lines the normalizer emits as it reduces; discarded —
@@ -258,6 +277,15 @@ pub const Lowerer = struct {
         block_lines: []const ProofScript.ProofLine,
     ) !void {
         self.labels = try .init(self.work, self.target_line.label, block_lines);
+        self.block_lines = block_lines;
+        self.trial_mark = self.trial.mark();
+    }
+
+    /// Take this attempt's lines out of the checker's walk again. The
+    /// fragment it returned keeps them.
+    pub fn release(self: *Lowerer) void {
+        self.trial.rewind(self.trial_mark, self.admitted.items);
+        self.admitted.clearRetainingCapacity();
     }
 
     fn ruleName(self: *Lowerer, rule_id: u32) []const u8 {
@@ -719,11 +747,19 @@ pub const Lowerer = struct {
         }
     }
 
-    /// Emit the line `<formula> by <rule> [refs...]` under a fresh label
-    /// and return a reference to it. A line identical to one already
-    /// emitted (same formula, rule, and references — chains repeat `refl`
-    /// siblings and re-cite the same rule instance at several positions)
-    /// returns the earlier line instead of re-emitting: a proof line is a
+    /// Write a line proving `formula` by `<rule> [refs...]` and return a
+    /// reference to it. The line states `formula` as the checker's
+    /// normalizer leaves it when it checks so stated; failing that, with
+    /// each side reduced beneath its head only (what a congruence yields
+    /// from references stated in reduced form: one through a head the
+    /// normalizer removes must still show it, for the checker reads the
+    /// rule's bound variable off it); failing that, `formula` itself.
+    /// A reduced statement must also be one the checker's own conversion
+    /// reaches from `formula`: the lines join up through their reduced
+    /// statements, and the target line, stated as the user wrote it, has
+    /// to follow from them. Null when none checks. A request made before
+    /// (chains repeat `refl` siblings and re-cite one rule instance at
+    /// several positions) returns the earlier line: a proof line is a
     /// fact any later line may reference.
     fn emitLine(
         self: *Lowerer,
@@ -731,26 +767,228 @@ pub const Lowerer = struct {
         rule_id: u32,
         refs: []const Ref,
     ) !?Ref {
+        const key = try self.lineKey('q', formula, rule_id, refs);
+        if (self.line_memo.get(key)) |line| return line;
+        const forms = [_]ExprId{
+            try self.reduced(formula),
+            try self.reducedBeneath(formula),
+            formula,
+        };
+        const written = for (forms, 0..) |form, at| {
+            if (std.mem.indexOfScalar(ExprId, forms[0..at], form) != null) continue;
+            if (form != formula and !try self.checkerConverts(formula, form)) {
+                continue;
+            }
+            if (try self.writeLine(form, rule_id, refs)) |line| break line;
+        } else return null;
+        try self.line_memo.put(self.work, key, written);
+        return written;
+    }
+
+    fn lineKey(
+        self: *Lowerer,
+        kind: u8,
+        formula: ExprId,
+        rule_id: u32,
+        refs: []const Ref,
+    ) ![]const u8 {
         var key = std.ArrayListUnmanaged(u8).empty;
-        try key.print(self.work, "{d}:{d}", .{ formula, rule_id });
+        try key.print(self.work, "{c}{d}:{d}", .{ kind, formula, rule_id });
         for (refs) |ref| {
             try key.print(self.work, ":{s}", .{try renderRefText(self.work, ref)});
         }
-        if (self.line_memo.get(key.items)) |line| return line;
+        return key.items;
+    }
+
+    /// What the proof states where the call stands: each line cited to
+    /// it, by its statement and by its statement in reduced form when
+    /// the checker's conversion reaches that from it. The earliest line
+    /// stands for a statement several make.
+    fn seedKnown(self: *Lowerer) !void {
+        if (self.known_seeded) return;
+        self.known_seeded = true;
+        for (self.facts) |fact| {
+            const body = fact.expr orelse continue;
+            const stated = switch (fact.source) {
+                .ref => |stated| stated,
+                .hypothesis => continue,
+            };
+            const says = if (self.frame == 0)
+                body
+            else
+                try self.context.registry.frame(self.frame).build(
+                    self.work,
+                    self.theorem,
+                    stated.params,
+                    body,
+                );
+            const as_written = try self.known.getOrPut(self.work, says);
+            if (!as_written.found_existing) as_written.value_ptr.* = stated.ref;
+            const short = try self.reduced(says);
+            if (short == says or self.known.contains(short)) continue;
+            if (!try self.checkerConverts(says, short)) continue;
+            try self.known.put(self.work, short, stated.ref);
+        }
+    }
+
+    /// The line stating `form` by `<rule> [refs...]`, once the checker
+    /// takes it as the next line of the proof. A statement the proof
+    /// already makes needs no line: the line that makes it is returned.
+    /// One whose two sides are the same term is stated by `refl`.
+    fn writeLine(
+        self: *Lowerer,
+        form: ExprId,
+        rule_id: u32,
+        refs: []const Ref,
+    ) !?Ref {
+        for (refs) |ref| {
+            if (ref != .line) continue;
+            const said = self.stated.get(ref.line.label) orelse continue;
+            if (said == form) return ref;
+        }
+        try self.seedKnown();
+        if (self.known.get(form)) |line| return line;
+        var rule = rule_id;
+        var cited = refs;
+        if (try self.reflFor(form)) |refl_id| {
+            rule = refl_id;
+            cited = &.{};
+        }
         self.lines_emitted += 1;
         if (self.lines_emitted > 4096) {
             self.cap_tripped = true;
             return null;
         }
         const label = try self.labels.next(self.work);
-        try self.lines.append(self.work, .{
+        const new: tactic.NewLine = .{
             .label = label,
-            .assertion = formula,
-            .by = try self.application(rule_id, refs),
+            .assertion = form,
+            .by = try self.application(rule, cited),
+        };
+        if (!try self.trial.admit(new)) return null;
+        try self.admitted.append(self.work, label);
+        try self.lines.append(self.work, new);
+        try self.drafts.append(self.work, .{
+            .rule_id = rule,
+            .refs = try self.work.dupe(Ref, cited),
         });
+        try self.stated.put(self.work, label, form);
         const line: Ref = .{ .line = .{ .label = label, .span = no_span } };
-        try self.line_memo.put(self.work, key.items, line);
+        try self.known.put(self.work, form, line);
         return line;
+    }
+
+    /// `formula` with its two sides as the checker's normalizer leaves
+    /// them: pending rewrites done, sums and products in its order.
+    /// `formula` itself when it is not a relation's statement.
+    fn reduced(self: *Lowerer, formula: ExprId) !ExprId {
+        const read = (try self.readStatement(formula)) orelse return formula;
+        return try self.statement(
+            read,
+            try self.reduce(read.sides[0]),
+            try self.reduce(read.sides[1]),
+        );
+    }
+
+    /// `formula` with the arguments of each side as the normalizer
+    /// leaves them and the two heads as they stand.
+    fn reducedBeneath(self: *Lowerer, formula: ExprId) !ExprId {
+        const read = (try self.readStatement(formula)) orelse return formula;
+        return try self.statement(
+            read,
+            try self.reducedArgs(read.sides[0]),
+            try self.reducedArgs(read.sides[1]),
+        );
+    }
+
+    fn reducedArgs(self: *Lowerer, expr: ExprId) !ExprId {
+        const app = self.exprApp(expr) orelse return expr;
+        const args = try self.work.alloc(ExprId, app.args.len);
+        for (app.args, args) |arg, *slot| slot.* = try self.reduce(arg);
+        return try self.theorem.interner.internApp(app.term_id, args);
+    }
+
+    /// The checker's normal form of `expr`; `expr` itself when the
+    /// normalizer gives up.
+    fn reduce(self: *Lowerer, expr: ExprId) !ExprId {
+        const reducer = self.reducer orelse blk: {
+            const made = try self.work.create(Canonicalizer);
+            made.* = Canonicalizer.init(
+                self.work,
+                self.theorem,
+                self.context.registry,
+                self.context.env,
+                {},
+            );
+            self.reducer = made;
+            break :blk made;
+        };
+        return reducer.canonicalizeWithFreshBudget(expr) catch |err|
+            switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => expr,
+            };
+    }
+
+    /// `read` with other sides.
+    fn statement(
+        self: *Lowerer,
+        read: Statement,
+        lhs: ExprId,
+        rhs: ExprId,
+    ) !ExprId {
+        const body = try self.theorem.interner.internApp(
+            read.relation,
+            &.{ lhs, rhs },
+        );
+        if (self.frame == 0) return body;
+        return try self.context.registry.frame(self.frame).build(
+            self.work,
+            self.theorem,
+            read.params,
+            body,
+        );
+    }
+
+    const Statement = struct {
+        relation: u32,
+        sides: [2]ExprId,
+        /// The frame's parameters, as the statement has them.
+        params: []const ExprId,
+    };
+
+    /// `form` read as a relation's statement in the call's frame.
+    fn readStatement(self: *Lowerer, form: ExprId) !?Statement {
+        var body = form;
+        var params: []const ExprId = &.{};
+        if (self.frame != 0) {
+            const frame = self.context.registry.frame(self.frame);
+            const found = try self.work.alloc(?ExprId, frame.params);
+            body = frame.matchExpr(self.theorem, form, found) orelse
+                return null;
+            const given = try self.work.alloc(ExprId, found.len);
+            for (found, given) |param, *slot| slot.* = param orelse return null;
+            params = given;
+        }
+        const app = self.exprApp(body) orelse return null;
+        if (app.args.len != 2) return null;
+        const sort_name = self.sortOfExpr(app.args[0]) orelse return null;
+        const relation = self.relationForSort(sort_name) orelse return null;
+        if (relation.rel_term_id != app.term_id) return null;
+        return .{
+            .relation = app.term_id,
+            .sides = .{ app.args[0], app.args[1] },
+            .params = params,
+        };
+    }
+
+    /// The `refl` rule of the relation `form` states, when its two sides
+    /// are the same term.
+    fn reflFor(self: *Lowerer, form: ExprId) !?u32 {
+        const read = (try self.readStatement(form)) orelse return null;
+        if (read.sides[0] != read.sides[1]) return null;
+        const sort_name = self.sortOfExpr(read.sides[0]) orelse return null;
+        return (self.relationForSort(sort_name) orelse return null).refl_id;
     }
 
     /// `rule [refs...]`, with no binding.
@@ -801,9 +1039,7 @@ pub const Lowerer = struct {
     /// traversed backwards), lifted through one `@congr` application per
     /// enclosing level with `refl` siblings, up to depth `lift_to` (0 =
     /// the chain root). Returns the label proving the relation at that
-    /// level. A big-step group passes the driving step with `after`
-    /// replaced by the group's final redex, so the rule line may state a
-    /// rewrite-normalized result side.
+    /// level.
     fn emitStep(
         self: *Lowerer,
         step: egraph.Step,
@@ -2279,21 +2515,16 @@ pub const Lowerer = struct {
         return label;
     }
 
-    // --- Big-step grouping ---------------------------------------------
+    // --- What the checker redoes ---------------------------------------
     //
-    // One elementary rewrite costs a whole stanza (rule instance, symm
-    // orientation, a congruence ladder to the root, a trans splice), so a
-    // fold step that spawns a substitution cascade emits steps x depth
-    // lines. But a cited rule's conclusion may be *stated in reduced
-    // form*: line-check conclusion normalization replays the `@rewrite`
-    // registry against it (the manual's `beta_step` idiom). Grouping
-    // exploits that — a driving rule step absorbs the in-redex `@rewrite`
-    // steps that follow it and emits ONE line whose result side is the
-    // rewrite normal form; the checker re-derives the absorbed cascade.
+    // The checker compares what a line derives with what it states up to
+    // its normalizer (the `@rewrite` registry and the `@acui` laws). A
+    // step that normalizer redoes by itself therefore needs no line: the
+    // lines around it already agree across it.
 
     /// The lazily built checker-equivalent normalizer (the `@rewrite`
     /// registry applied to fixpoint). The proof lines it emits are
-    /// discarded — only the resulting expressions gate the grouping.
+    /// discarded: only the resulting expressions are compared.
     fn normState(self: *Lowerer) !*NormState {
         return self.norm_state orelse blk: {
             const state = try self.work.create(NormState);
@@ -2322,203 +2553,11 @@ pub const Lowerer = struct {
         return state;
     }
 
-    /// Normal form under the checker's own line normalizer, replayed
-    /// cold (see `lineNormState`) to mirror the checker's per-line run.
-    fn rewriteNormalForm(self: *Lowerer, expr: ExprId) !ExprId {
-        const state = try self.lineNormState();
-        const result = try state.normalizer.normalize(expr);
-        return result.result_expr;
-    }
-
-    /// Whether a rule step can drive a big-step group: a plain (non-def,
-    /// non-bag) theorem citation whose result still carries `@rewrite`
-    /// residue, and whose intact stated side binds every binder the
-    /// reduced side mentions (a binder occurring only in rewritten-away
-    /// structure would leave the emitted line uninferable). False keeps
-    /// the elementary stanza.
-    fn canDriveBigStep(self: *Lowerer, step: egraph.Step) !bool {
-        if (step.bag != null) return false;
-        const rule_id = switch (step.source) {
-            .rule => |rule_id| rule_id,
-            else => return false,
-        };
-        if (conversion.defRuleTermId(rule_id) != null) return false;
-        if (!self.context.registry.hasRewriteRules()) return false;
-        // A symm-cited driver would state the group's normalized result
-        // on the rule line's MATCH side. The checker's inference walks
-        // the conclusion positionally, so a normalized match side is a
-        // structural clash before any binder can bind from the intact
-        // side — uninferable no matter what the normal forms agree on.
-        // The reversed dual lowering sees the same group forward, so
-        // nothing is lost by keeping the elementary stanza here.
-        if (step.needs_symm) return false;
-        // A conditional step lowers as its own line group in v1: its
-        // premise lines precede the rule line, and grouping would have
-        // to carry them onto the group's driver (see #240).
-        if (step.premises.len != 0) return false;
-        const conv = self.conversionRuleById(rule_id) orelse return false;
-        const intact = conv.lhs;
-        const reduced = conv.rhs;
-        const intact_mask = templateBinderMask(intact);
-        const reduced_mask = templateBinderMask(reduced);
-        // A binder index past the mask's width would under-count the
-        // coverage requirement; abstain from grouping rather than guess.
-        if (intact_mask.overflow or reduced_mask.overflow) return false;
-        if (intact_mask.mask & reduced_mask.mask != reduced_mask.mask) {
-            return false;
-        }
-        const after_expr = (try self.termToExpr(step.after)) orelse {
-            return false;
-        };
-        // A normalizer failure here (say, a missing @congr on a term the
-        // residue probe descends through) would be an error at check
-        // time too — decline the group and keep the elementary stanza.
-        const normal_form = self.rewriteNormalForm(after_expr) catch |err|
-            switch (err) {
-                error.OutOfMemory => return error.OutOfMemory,
-                else => return false,
-            };
-        return normal_form != after_expr;
-    }
-
-    /// True when a step can fold into the enclosing big-step group: an
-    /// in-redex application of an `@rewrite`-enrolled rule, in either
-    /// direction — line-check normalization replays the forward ones, and
-    /// a backward detour is fine as long as the group's final form shares
-    /// the normal form (the commit gate checks exactly that). Anything
-    /// else (a def boundary, a pool citation, an AC re-tree, a step
-    /// outside the driving redex) ends the group.
-    fn isAbsorbableDebris(
-        self: *Lowerer,
-        step: egraph.Step,
-        driver_position: []const u32,
-    ) bool {
-        if (step.bag != null) return false;
-        const rule_id = switch (step.source) {
-            .rule => |rule_id| rule_id,
-            else => return false,
-        };
-        if (conversion.defRuleTermId(rule_id) != null) return false;
-        if (!std.mem.startsWith(u32, step.position, driver_position)) {
-            return false;
-        }
-        // The rewrite's match side sits on the `before` endpoint of a
-        // forward step and the `after` endpoint of a backward one.
-        return self.rewriteRuleAtHead(rule_id, step.before) or
-            self.rewriteRuleAtHead(rule_id, step.after);
-    }
-
-    fn rewriteRuleAtHead(
-        self: *Lowerer,
-        rule_id: u32,
-        term: *const egraph.Term,
-    ) bool {
-        const head = switch (self.eg.nodes.items[term.node].node) {
-            .app => |app| app.term_id,
-            else => return false,
-        };
-        for (self.context.registry.getRewriteRules(head)) |rule| {
-            if (rule.rule_id == rule_id) return true;
-        }
-        return false;
-    }
-
-    /// A committed big-step group: the root after every absorbed step,
-    /// the driving redex's result in rewrite-normalized form, and how
-    /// many steps the group consumed.
-    const BigStep = struct {
-        root: *const egraph.Term,
-        redex_after: *const egraph.Term,
-        consumed: usize,
-    };
-
-    /// Try to extend the driving step at `idx` into a big-step group:
-    /// absorb the following in-redex `@rewrite` steps and state one
-    /// conclusion whose result side is the rewrite normal form.
-    /// Committed only when the checker's own conversion ladder accepts
-    /// the stated line (see `checkerAcceptsBigStep`), so an
-    /// emitted big-step line always checks; anything short falls back to
-    /// the elementary stanzas.
-    fn tryBigStep(
-        self: *Lowerer,
-        steps: []const egraph.Step,
-        idx: usize,
-        first_next: *const egraph.Term,
-    ) !?BigStep {
-        const step = steps[idx];
-        if (!try self.canDriveBigStep(step)) return null;
-        var root = first_next;
-        var end = idx + 1;
-        while (end < steps.len and
-            self.isAbsorbableDebris(steps[end], step.position))
-        {
-            root = (try self.replaceAt(
-                root,
-                steps[end].position,
-                steps[end].before,
-                steps[end].after,
-            )) orelse break;
-            end += 1;
-        }
-        if (end == idx + 1) return null;
-        const redex_after = termAt(root, step.position) orelse return null;
-        if (!try self.checkerAcceptsBigStep(step, redex_after)) {
-            return null;
-        }
-        return .{
-            .root = root,
-            .redex_after = redex_after,
-            .consumed = end - idx,
-        };
-    }
-
-    /// The commit gate for a big-step group: replay the checker's own
-    /// acceptance test on the rule line the group will emit. That line
-    /// states the driving rule's conclusion with its result side replaced
-    /// by the group's final redex, and the checker relates the rule's
-    /// derived conclusion to it through `Matching.convertTo`. The gate
-    /// runs that ladder on the same pair, into a scratch line list, so
-    /// groups cannot form when the theory cannot replay them. It names no
-    /// hidden definition dummies (a probe must not allocate them), so it
-    /// may decline a group the checker would accept; the group's steps are
-    /// then emitted one by one.
-    fn checkerAcceptsBigStep(
-        self: *Lowerer,
-        step: egraph.Step,
-        redex_after: *const egraph.Term,
-    ) !bool {
-        const relation = self.relationForTerm(step.before) orelse
-            self.relationForTerm(step.after) orelse return false;
-        const before_expr = (try self.termToExpr(step.before)) orelse {
-            return false;
-        };
-        const after_expr = (try self.termToExpr(step.after)) orelse {
-            return false;
-        };
-        const redex_expr = (try self.termToExpr(redex_after)) orelse {
-            return false;
-        };
-        // Oriented the way emitStep states the rule line (the symm flip
-        // it appends for backward steps is an exact instance and always
-        // checks).
-        const stated = if (step.needs_symm)
-            try self.relIds(relation, redex_expr, before_expr)
-        else
-            try self.relIds(relation, before_expr, redex_expr);
-        // A replayed rewrite's line is cited by `refl` (see `replayed`).
-        const derived = if (self.replayed(step.source.rule))
-            try self.relIds(relation, before_expr, before_expr)
-        else if (step.needs_symm)
-            try self.relIds(relation, after_expr, before_expr)
-        else
-            try self.relIds(relation, before_expr, after_expr);
-        return try self.checkerConverts(derived, stated);
-    }
-
     /// True when a rule of a bare relation is used in a frame: the
     /// checker replays the rewrite itself (`driver.joinsCall` admits only
     /// `@rewrite` rules), so the step is stated by a `refl` line of the
-    /// frame's relation, or by no line at all inside a big-step group.
+    /// frame's relation, or by no line at all when its two sides share
+    /// the checker's normal form.
     fn replayed(self: *Lowerer, rule_id: u32) bool {
         if (self.frame == 0) return false;
         const conv = self.conversionRuleById(rule_id) orelse return false;
@@ -2602,7 +2641,6 @@ pub const Lowerer = struct {
         to: ExprId,
     ) !bool {
         if (from == to) return true;
-        if (!self.context.registry.hasStructuralCombiners()) return false;
         const relation = self.relationForSort(
             self.sortOfExpr(from) orelse sort_hint orelse return false,
         ) orelse return false;
@@ -2647,11 +2685,10 @@ pub const Lowerer = struct {
     }
 
     /// A step whose redex endpoints share a normal form emits nothing:
-    /// AC re-tree splices and unit-law folds die here when the theory
-    /// declares the combiner `@acui`, and the checker re-derives the
-    /// rearrangement at whichever later line spans the gap.
+    /// an `@rewrite` step, and an AC re-tree splice or unit-law fold when
+    /// the theory declares the combiner `@acui`. The checker redoes it at
+    /// whichever later line spans the gap.
     fn stepAbsorbed(self: *Lowerer, step: egraph.Step) !bool {
-        if (!self.context.registry.hasStructuralCombiners()) return false;
         const before_expr = (try self.termToExpr(step.before)) orelse {
             return false;
         };
@@ -2691,12 +2728,10 @@ pub const Lowerer = struct {
     /// Reversed-orientation variant: walk the chain from the goal term to
     /// the reference and flip the finished chain with one `symm` line.
     /// When the reference is the reduced side (a `refl` line grounding a
-    /// computation), the given explanation traverses the fold backwards —
-    /// every rule through `symm`, each rule's rewrite cascade *preceding*
-    /// it — and no big-step group can form. The same steps reversed run in
-    /// the reducing direction, where each fold step is followed by its
-    /// cascade and big-step grouping collapses it. The driver lowers both
-    /// orientations and keeps the shorter emission.
+    /// computation), the given explanation traverses the fold backwards,
+    /// every rule through `symm`. The same steps reversed cite each rule
+    /// as it is stated. The driver lowers both orientations and keeps the
+    /// shorter emission.
     pub fn lowerReversed(
         self: *Lowerer,
         ref: u32,
@@ -2767,19 +2802,29 @@ pub const Lowerer = struct {
         }
     }
 
-    /// The fragment whose target line takes the place of the last line
-    /// written, when `label` names that line and it states `goal`; null
-    /// otherwise.
+    /// The fragment whose target line takes the place of the line `label`
+    /// names: a line written here, whose rule and references prove
+    /// `goal` as it is stated. Null otherwise.
     fn endsWith(self: *Lowerer, label: Ref, goal: ExprId) !?Fragment {
-        const lines = self.lines.items;
-        if (lines.len == 0 or label != .line) return null;
-        const last = lines[lines.len - 1];
-        if (last.assertion != goal) return null;
-        if (!std.mem.eql(u8, last.label, label.line.label)) return null;
-        return .{
-            .lines = lines[0 .. lines.len - 1],
-            .by = .{ .application = last.by },
-        };
+        if (label != .line) return null;
+        const said = self.stated.get(label.line.label) orelse return null;
+        const draft = for (self.lines.items, self.drafts.items) |line, draft| {
+            if (std.mem.eql(u8, line.label, label.line.label)) break draft;
+        } else return null;
+        if (said != goal) {
+            // The line states the goal's sides in reduced form: its
+            // justification must give them as written too.
+            const at = self.trial.mark();
+            const scratch = try self.labels.next(self.work);
+            const admitted = try self.trial.admit(.{
+                .label = scratch,
+                .assertion = goal,
+                .by = try self.application(draft.rule_id, draft.refs),
+            });
+            if (!admitted) return null;
+            self.trial.rewind(at, &.{scratch});
+        }
+        return try self.finish(draft.rule_id, draft.refs);
     }
 
     fn lowerOriented(
@@ -2924,105 +2969,23 @@ pub const Lowerer = struct {
         return try self.termToExpr(sub);
     }
 
-    /// Emit the trans-composed conversion chain from `start_term` to
-    /// `end_expr`: re-treeing seams at both ends, one stanza per step (with
-    /// big-step absorption), trans joins at the deepest shared position
-    /// (see `Frame`).
-    /// Reorder the extracted steps so each driver's in-redex `@rewrite`
-    /// debris sits directly behind it. Extraction interleaves child
-    /// alignments, so a driver's cascade is often split by steps in
-    /// sibling subtrees — which ends the big-step group early and
-    /// re-inflicts one full stanza per straggler. Steps at disjoint
-    /// positions commute (neither rewrites inside the other's redex), so
-    /// a debris step may move left across exactly those; a step at or
-    /// above a driver's redex replaces the subtree the group is
-    /// rewriting and ends its collection outright. Returns `steps`
-    /// itself when nothing moved.
-    fn consolidateGroups(
-        self: *Lowerer,
-        steps: []const egraph.Step,
-    ) ![]const egraph.Step {
-        if (steps.len < 3) return steps;
-        var out = try std.ArrayListUnmanaged(egraph.Step).initCapacity(
-            self.work,
-            steps.len,
-        );
-        const taken = try self.work.alloc(bool, steps.len);
-        @memset(taken, false);
-        var moved = false;
-        for (steps, 0..) |driver, i| {
-            if (taken[i]) continue;
-            out.appendAssumeCapacity(driver);
-            if (!(try self.canDriveBigStep(driver))) continue;
-            // Positions of scanned steps left in place; a later debris
-            // step may only cross steps it is disjoint with.
-            var blockers: std.ArrayListUnmanaged([]const u32) = .empty;
-            scan: for (steps[i + 1 ..], i + 1..) |cand, j| {
-                if (taken[j]) continue;
-                if (self.isAbsorbableDebris(cand, driver.position)) {
-                    for (blockers.items) |pos| {
-                        if (!positionsDisjoint(cand.position, pos)) {
-                            try blockers.append(self.work, cand.position);
-                            continue :scan;
-                        }
-                    }
-                    out.appendAssumeCapacity(cand);
-                    taken[j] = true;
-                    moved = moved or blockers.items.len != 0;
-                    continue;
-                }
-                if (!positionsDisjoint(cand.position, driver.position) and
-                    cand.position.len <= driver.position.len)
-                {
-                    break;
-                }
-                try blockers.append(self.work, cand.position);
-            }
-        }
-        return if (moved) out.items else steps;
-    }
-
-    /// Dry-run a step order over the running term: every step's `before`
-    /// endpoint must match at its position. Guards `consolidateGroups`
-    /// against any reordering subtlety — an order that does not replay
-    /// is discarded, never emitted.
-    fn chainApplies(
-        self: *Lowerer,
-        start_term: *const egraph.Term,
-        steps: []const egraph.Step,
-    ) !bool {
-        var current = start_term;
-        for (steps) |step| {
-            current = (try self.replaceAt(
-                current,
-                step.position,
-                step.before,
-                step.after,
-            )) orelse return false;
-        }
-        return true;
-    }
-
     /// Explicit error type for the chain emitter: a conditional step's
     /// premise sub-chains recurse `emitChain -> emitStep -> emitPremises
     /// -> emitChain`, which an inferred set cannot resolve.
     const EmitError = anyerror;
 
+    /// Emit the trans-composed conversion chain from `start_term` to
+    /// `end_expr`: re-treeing seams at both ends, one stanza per step the
+    /// checker does not redo, trans joins at the deepest shared position
+    /// (see `Frame`).
     fn emitChain(
         self: *Lowerer,
         root_relation: ResolvedRelation,
         start_term: *const egraph.Term,
         start_expr: ExprId,
         end_expr: ExprId,
-        raw_steps: []const egraph.Step,
+        steps: []const egraph.Step,
     ) EmitError!Chain {
-        var steps = raw_steps;
-        const consolidated = try self.consolidateGroups(raw_steps);
-        if (consolidated.ptr != raw_steps.ptr and
-            try self.chainApplies(start_term, consolidated))
-        {
-            steps = consolidated;
-        }
         var current = start_term;
         var current_expr = (try self.termToExpr(start_term)) orelse {
             return .failed;
@@ -3055,7 +3018,7 @@ pub const Lowerer = struct {
         var step_idx: usize = 0;
         while (step_idx < steps.len) {
             const step = steps[step_idx];
-            var next = (try self.replaceAt(
+            const next = (try self.replaceAt(
                 current,
                 step.position,
                 step.before,
@@ -3066,19 +3029,6 @@ pub const Lowerer = struct {
             // silent replacement happens inside the top frame's subtree
             // and later lifts pair spines whose gaps all normalize away.
             const absorbed = try self.stepAbsorbed(step);
-            // A driving rule step may absorb its rewrite cascade: the
-            // emitted line then cites the rule with its result stated in
-            // normalized form, and line-check conclusion normalization
-            // re-derives the absorbed steps.
-            var emit_step = step;
-            var consumed: usize = 1;
-            if (!absorbed) {
-                if (try self.tryBigStep(steps, step_idx, next)) |group| {
-                    emit_step.after = group.redex_after;
-                    next = group.root;
-                    consumed = group.consumed;
-                }
-            }
             // Fold frames the step's position has left behind: each is
             // lifted to the deepest prefix it still shares with the step
             // (and reopened there), or joined into the frame below.
@@ -3140,7 +3090,7 @@ pub const Lowerer = struct {
                 if (open_expr != null) break;
             }
             const step_label = (try self.emitStep(
-                emit_step,
+                step,
                 current,
                 next,
                 open_len,
@@ -3161,7 +3111,7 @@ pub const Lowerer = struct {
             }
             current = next;
             current_expr = (try self.termToExpr(next)) orelse return .failed;
-            step_idx += consumed;
+            step_idx += 1;
         }
         // Fold everything still open down into the root frame.
         while (frames.items.len > 1) {
@@ -3208,19 +3158,92 @@ pub const Lowerer = struct {
             .empty;
     }
 
-    /// Re-emit the target line verbatim — the user's label and assertion
-    /// text — with a fresh justification.
-    /// The fragment: the lines emitted, and `rule [refs...]` in the
-    /// marker's place, proving the target line as it is stated.
+    /// The fragment: the lines `rule [refs...]` rests on, and that
+    /// application in the marker's place, proving the target line as it
+    /// is stated.
     fn finish(
         self: *Lowerer,
         rule_id: u32,
         refs: []const Ref,
     ) !Fragment {
+        const kept = try self.keep(refs);
         return .{
-            .lines = self.lines.items,
-            .by = .{ .application = try self.application(rule_id, refs) },
+            .lines = kept.lines,
+            .by = .{ .application = try self.application(
+                rule_id,
+                try self.renamed(&kept.names, refs),
+            ) },
         };
+    }
+
+    const Kept = struct {
+        lines: []const tactic.NewLine,
+        /// The label each kept line was written under, to its own.
+        names: std.StringHashMapUnmanaged([]const u8),
+    };
+
+    /// The written lines `roots` rest on, in order and labelled afresh:
+    /// a line nothing cites (a `refl` asked for and then not needed, a
+    /// lift of a step that came to nothing) is left out.
+    fn keep(self: *Lowerer, roots: []const Ref) !Kept {
+        const lines = self.lines.items;
+        var index: std.StringHashMapUnmanaged(usize) = .{};
+        for (lines, 0..) |line, idx| try index.put(self.work, line.label, idx);
+        const live = try self.work.alloc(bool, lines.len);
+        @memset(live, false);
+        for (roots) |root| {
+            if (root != .line) continue;
+            if (index.get(root.line.label)) |idx| live[idx] = true;
+        }
+        // A line cites only lines written before it.
+        var idx = lines.len;
+        while (idx > 0) {
+            idx -= 1;
+            if (!live[idx]) continue;
+            for (self.drafts.items[idx].refs) |ref| {
+                if (ref != .line) continue;
+                if (index.get(ref.line.label)) |cited| live[cited] = true;
+            }
+        }
+        var labels: ProofScript.FreshLabels = try .init(
+            self.work,
+            self.target_line.label,
+            self.block_lines,
+        );
+        var kept: Kept = .{ .lines = &.{}, .names = .{} };
+        var out: std.ArrayListUnmanaged(tactic.NewLine) = .empty;
+        for (lines, 0..) |line, at| {
+            if (!live[at]) continue;
+            const label = try labels.next(self.work);
+            try kept.names.put(self.work, line.label, label);
+            const draft = self.drafts.items[at];
+            try out.append(self.work, .{
+                .label = label,
+                .assertion = line.assertion,
+                .by = try self.application(
+                    draft.rule_id,
+                    try self.renamed(&kept.names, draft.refs),
+                ),
+            });
+        }
+        kept.lines = out.items;
+        // What the driver compares the two orientations by.
+        self.lines_emitted = out.items.len;
+        return kept;
+    }
+
+    fn renamed(
+        self: *Lowerer,
+        names: *const std.StringHashMapUnmanaged([]const u8),
+        refs: []const Ref,
+    ) ![]const Ref {
+        const out = try self.work.dupe(Ref, refs);
+        for (out) |*ref| {
+            if (ref.* != .line) continue;
+            const label = names.get(ref.line.label) orelse continue;
+            ref.* = .{ .line = .{ .label = label, .span = no_span } };
+        }
+        return out;
     }
 };
 
@@ -3229,16 +3252,6 @@ fn lcpLen(a: []const u32, b: []const u32) usize {
     var i: usize = 0;
     while (i < n and a[i] == b[i]) i += 1;
     return i;
-}
-
-/// Neither position is a prefix of the other: the two rewrites touch
-/// disjoint subtrees and commute.
-fn positionsDisjoint(a: []const u32, b: []const u32) bool {
-    const len = @min(a.len, b.len);
-    for (a[0..len], b[0..len]) |x, y| {
-        if (x != y) return true;
-    }
-    return false;
 }
 
 fn termAt(

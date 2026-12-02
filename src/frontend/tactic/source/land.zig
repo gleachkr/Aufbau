@@ -23,6 +23,7 @@ const Ref = ProofScript.Ref;
 const Span = ProofScript.Span;
 const CheckedIr = @import("../../checked_ir.zig");
 const ViewTrace = @import("../../view_trace.zig");
+const Check = @import("../../compiler/check.zig");
 const TheoremContext = @import("../../expr.zig").TheoremContext;
 const CompilerContext = @import("../../compiler/context.zig").CompilerContext;
 const BindingOracle = @import("../../compiler/context.zig").BindingOracle;
@@ -173,6 +174,49 @@ fn offer(site: *Site, landing: SuggestionSite, fragment: tactic.Fragment) !?Sour
         .replace_span = site.line.span,
     };
 }
+
+/// The checker's walk at a marker, for a tactic that wants each line it
+/// writes checked as it goes: a line that checks stands as the next line
+/// of the proof, so that later ones may cite it, until `rewind` forgets
+/// it. Nothing a trial admits is kept: a fragment's lines are checked
+/// again when it lands.
+pub const Trial = struct {
+    site: *Site,
+    names: ViewTrace.DiagNames,
+
+    pub const Mark = Check.LineWalk.Mark;
+
+    pub fn init(site: *Site) !Trial {
+        return .{ .site = site, .names = try ViewTrace.DiagNames.build(
+            site.work,
+            site.theorem,
+            site.context.parser,
+            site.theorem_vars,
+        ) };
+    }
+
+    pub fn mark(self: *const Trial) Mark {
+        return self.site.walk.mark();
+    }
+
+    /// Whether `new` checks as the next line of the proof.
+    pub fn admit(self: *Trial, new: tactic.NewLine) !bool {
+        const site = self.site;
+        const assertion = try ViewTrace.formatExprNamed(
+            site.work,
+            site.theorem,
+            site.context.env,
+            &self.names,
+            new.assertion,
+        );
+        return try checksAsLine(site, new, assertion);
+    }
+
+    /// Forget the lines admitted since `at`, whose labels are `labels`.
+    pub fn rewind(self: *Trial, at: Mark, labels: []const []const u8) void {
+        self.site.walk.rewind(at, labels);
+    }
+};
 
 /// Whether `new` checks as the next line of the proof, stated as
 /// `assertion`. A line that checks stays in the walk (`LineWalk.rewind`).

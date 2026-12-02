@@ -58,6 +58,7 @@ fn run(_: ?*anyopaque, site: *Site) anyerror!tactic.Outcome {
     };
     var conv_result = ConversionSearch.Result{};
     if (goal_expr) |expr| {
+        var trial: tactic.Trial = try .init(site);
         conv_result = try ConversionSearch.run(
             work,
             site.context,
@@ -65,6 +66,7 @@ fn run(_: ?*anyopaque, site: *Site) anyerror!tactic.Outcome {
             expr,
             site.block.lines,
             site.line,
+            &trial,
             conv_options,
         );
     }
