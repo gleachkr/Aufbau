@@ -18,13 +18,17 @@ This file records notable user-facing changes to Aufbau. The project follows
   `G , p ⊢ p` and `G ⊢ p > G , H ⊢ p`. With them `conversion?` uses the
   members of the goal's context as facts and cites lines stated at a
   smaller context. Under a binder it leaves out the members that mention
-  the bound variable.
+  the bound variable. The two rules may be declared before the `@relation`
+  they serve. One with the shape in no relation's frame gets a warning.
 - In a search under a context, rules that are both `@rewrite` and
   `@conversion` or `@compute` take part without lines of their own: the
   line check normalizes with them.
 
 ### Changed
 
+- `conversion?` on a line with a hole that no other line fixes says so, and
+  asks for the hole's value to be written. It said "needs a concrete goal
+  formula (no holes)".
 - References written on `?` are the rule's first premises, so a shorter list
   leaves the rest open: `? [l1]` offers `or_elim` with `l1` as its
   disjunction. A list had to name every premise before.

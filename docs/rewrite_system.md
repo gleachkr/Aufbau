@@ -1021,8 +1021,7 @@ each.
 ### Facts of the context
 
 Two modes of `@conversion` say where facts at a context come from. Both
-are optional, and both must come after the `@relation` whose frame they
-use:
+are optional:
 
 ```
 --| @conversion hypothesis
@@ -1040,6 +1039,13 @@ axiom weaken (G H: ctx) (p: wff): $ G ⊢ p $ > $ G , H ⊢ p $;
   then be cited.
 
 The combiner joining the context (`,` above) must be an `@acui` term.
+
+A rule serves every frame it has this shape in, and it may be declared
+before the `@relation` stated in that frame: a logic can annotate its
+`ax` and `weaken` where they stand, ahead of the equality defined later.
+A wrong number of premises is an error at the annotation. A rule with the
+shape in no frame of the theory gets a warning, and `conversion?` does not
+use it.
 
 ### What a call does
 

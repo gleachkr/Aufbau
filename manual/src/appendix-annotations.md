@@ -165,10 +165,11 @@ Mark the rules that give `conversion?` the facts of a context, for goals
 stated in the frame of a `@relation`. With `hypothesis`, each member of the
 goal's context is a fact, and a member that is an equation joins its two
 sides. With `weaken`, a line stated at fewer members than the goal's context
-can be cited. Both are optional and come after the `@relation` whose frame
-they use; the term joining the context must be an `@acui` combiner. Lines
-stated at the goal's own context are used without either, in whatever order
-the context is written.
+can be cited. Both are optional, and may be declared before the `@relation`
+whose frame they serve; the term joining the context must be an `@acui`
+combiner. A rule with this shape in no relation's frame gets a warning.
+Lines stated at the goal's own context are used without either, in whatever
+order the context is written.
 
 ### `@conversion` on a definition
 

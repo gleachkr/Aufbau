@@ -21,7 +21,8 @@
 //! A directive is read during every walk of a theory, compile included: it
 //! validates its declaration and records what its tactics need in the
 //! provider's `States` slot. An annotation no provider registered is
-//! unknown, and warns.
+//! unknown, and warns; so does one its directive reports as idle when the
+//! walk is through.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -139,6 +140,16 @@ pub const Directive = struct {
     /// Validate and record one annotation. An error rejects the
     /// declaration.
     handle: *const fn (ctx: ?*anyopaque, site: *const DirectiveSite) anyerror!void,
+    /// Asked once the walk of a theory is through: the annotations that
+    /// came to nothing, where `handle` could not tell because a later
+    /// declaration might still have completed them. The host warns at
+    /// each. Null when `handle` settles every annotation.
+    idle: ?*const fn (
+        ctx: ?*anyopaque,
+        site: *const TheorySite,
+        allocator: Allocator,
+        out: *std.ArrayListUnmanaged(Idle),
+    ) Allocator.Error!void = null,
 
     pub fn attaches(self: *const Directive, attach: Attach) bool {
         return switch (attach) {
@@ -146,6 +157,21 @@ pub const Directive = struct {
             .assertion => self.assertion,
         };
     }
+};
+
+/// A theory whose walk is through.
+pub const TheorySite = struct {
+    env: *const GlobalEnv,
+    registry: *const RewriteRegistry,
+    states: *const States,
+};
+
+/// An annotation that came to nothing in its theory.
+pub const Idle = struct {
+    /// The annotated assertion.
+    name: []const u8,
+    /// Why, as the warning's catalogued error.
+    err: anyerror,
 };
 
 /// A provider's data about one theory: what its directives recorded for

@@ -5,6 +5,8 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const tactic = @import("../../tactic/api.zig");
 const GlobalEnv = @import("../../env.zig").GlobalEnv;
+const RewriteRegistry = @import("../../rewrite_registry.zig").RewriteRegistry;
+const RelationFrame = @import("../../rewrite_registry.zig").RelationFrame;
 const RuleDecl = @import("../../env.zig").RuleDecl;
 const TemplateExpr = @import("../../rules.zig").TemplateExpr;
 const templateBinderMask = @import("../../rules.zig").templateBinderMask;
@@ -77,16 +79,23 @@ pub const ConversionRule = struct {
     };
 };
 
-/// A `@conversion hypothesis` or `@conversion weaken` rule: where the
-/// facts of a `conversion?` call in a frame come from. `hypothesis`
+/// A `@conversion hypothesis` or `@conversion weaken` annotation: where
+/// the facts of a `conversion?` call in a frame come from. `hypothesis`
 /// (`G, p ⇒ p`) makes every member of the goal's context a fact;
 /// `weaken` (`G ⇒ p > G, H ⇒ p`) lifts a line proved in a smaller
-/// context.
+/// context. The frame the rule serves is read when a call asks
+/// (`ConversionRules.factsIn`), so the annotation may come before the
+/// `@relation` stated in that frame.
+pub const FactAnnotation = struct {
+    rule_id: u32,
+    kind: FactRule.Kind,
+};
+
+/// A `FactAnnotation` read in one frame.
 pub const FactRule = struct {
     pub const Kind = enum { hypothesis, weaken };
 
     rule_id: u32,
-    frame: u32,
     kind: Kind,
     /// The frame parameter whose value the rule splits into parts.
     param: usize,
@@ -126,8 +135,8 @@ pub const ConversionRules = struct {
     /// ltr/rtl, role always .none) the egraph applies through its directed
     /// fold scheduler instead of general saturation.
     computes: std.ArrayListUnmanaged(ConversionRule) = .empty,
-    /// `@conversion hypothesis` and `@conversion weaken` rules.
-    facts: std.ArrayListUnmanaged(FactRule) = .empty,
+    /// `@conversion hypothesis` and `@conversion weaken` annotations.
+    facts: std.ArrayListUnmanaged(FactAnnotation) = .empty,
 
     pub const state_spec = tactic.stateSpec(ConversionRules);
 
@@ -154,6 +163,34 @@ pub const ConversionRules = struct {
         }
         return null;
     }
+
+    /// The fact rules of `frame`: the annotated rules that have their
+    /// kind's shape in it, in declaration order.
+    pub fn factsIn(
+        self: *const ConversionRules,
+        allocator: Allocator,
+        env: *const GlobalEnv,
+        registry: *const RewriteRegistry,
+        frame: u32,
+    ) Allocator.Error![]const FactRule {
+        if (frame == 0 or self.facts.items.len == 0) return &.{};
+        const stated = registry.frame(frame);
+        const found = try allocator.alloc(?TemplateExpr, 2 * stated.params);
+        defer allocator.free(found);
+        var out: std.ArrayListUnmanaged(FactRule) = .empty;
+        for (self.facts.items) |fact| {
+            const rule = &env.rules.items[fact.rule_id];
+            const shape = factShapeIn(registry, rule, fact.kind, stated, found) orelse continue;
+            try out.append(allocator, .{
+                .rule_id = fact.rule_id,
+                .kind = fact.kind,
+                .param = shape.param,
+                .combiner = shape.combiner,
+                .coercion = shape.coercion,
+            });
+        }
+        return out.toOwnedSlice(allocator);
+    }
 };
 
 pub const conversion_directive: tactic.Directive = .{
@@ -162,6 +199,7 @@ pub const conversion_directive: tactic.Directive = .{
     .term = true,
     .assertion = true,
     .handle = handleConversion,
+    .idle = reportIdleFacts,
 };
 
 pub const compute_directive: tactic.Directive = .{
@@ -385,36 +423,43 @@ fn readStated(site: *const tactic.DirectiveSite, rule: *const RuleDecl) !?Stated
     };
 }
 
-/// Enroll a `@conversion hypothesis` or `@conversion weaken` rule: the
-/// first registered frame the rule has the mode's shape in.
+/// Record a `@conversion hypothesis` or `@conversion weaken` rule. Only
+/// what no frame can mend is refused here: the frame the rule has its
+/// shape in may be registered later (`reportIdleFacts` has those that
+/// never find one).
 fn enrollFact(
     self: *ConversionRules,
     site: *const tactic.DirectiveSite,
     rule_id: u32,
     kind: FactRule.Kind,
 ) !void {
-    const allocator = site.states.allocator;
     const rule = &site.env.rules.items[rule_id];
     for (self.facts.items) |existing| {
         if (existing.rule_id == rule_id) return error.DuplicateConversionAnnotation;
     }
     if (rule.hyps.len != @intFromBool(kind == .weaken)) return error.ConversionFactShape;
-    for (site.registry.frames.items, 1..) |stated, id| {
-        const found = try allocator.alloc(?TemplateExpr, 2 * stated.params);
-        defer allocator.free(found);
-        if (factRuleIn(site, rule, kind, stated, found)) |shape| {
-            try self.facts.append(allocator, .{
-                .rule_id = rule_id,
-                .frame = @intCast(id),
-                .kind = kind,
-                .param = shape.param,
-                .combiner = shape.combiner,
-                .coercion = shape.coercion,
-            });
-            return;
+    // A frame is a term around the statement.
+    if (rule.concl == .binder) return error.ConversionFactShape;
+    try self.facts.append(site.states.allocator, .{ .rule_id = rule_id, .kind = kind });
+}
+
+/// The fact annotations with their shape in no frame of the theory.
+fn reportIdleFacts(
+    _: ?*anyopaque,
+    site: *const tactic.TheorySite,
+    allocator: Allocator,
+    out: *std.ArrayListUnmanaged(tactic.Idle),
+) Allocator.Error!void {
+    const self = ConversionRules.of(site.states);
+    facts: for (self.facts.items) |fact| {
+        const rule = &site.env.rules.items[fact.rule_id];
+        for (site.registry.frames.items) |stated| {
+            const found = try allocator.alloc(?TemplateExpr, 2 * stated.params);
+            defer allocator.free(found);
+            if (factShapeIn(site.registry, rule, fact.kind, stated, found) != null) continue :facts;
         }
+        try out.append(allocator, .{ .name = rule.name, .err = error.ConversionFactNoFrame });
     }
-    return error.ConversionFactShape;
 }
 
 const FactShape = struct { param: usize, combiner: u32, coercion: ?u32 };
@@ -426,11 +471,11 @@ const FactShape = struct { param: usize, combiner: u32, coercion: ?u32 };
 /// For `weaken` the one premise is the frame around `p` at bare
 /// binders, one part is the premise's binder at that parameter, and the
 /// other parameters are the premise's.
-fn factRuleIn(
-    site: *const tactic.DirectiveSite,
+fn factShapeIn(
+    registry: *const RewriteRegistry,
     rule: *const RuleDecl,
     kind: FactRule.Kind,
-    stated: @import("../../rewrite_registry.zig").RelationFrame,
+    stated: RelationFrame,
     found: []?TemplateExpr,
 ) ?FactShape {
     const concl_params = found[0..stated.params];
@@ -454,7 +499,7 @@ fn factRuleIn(
             .app => |app| app,
         };
         if (shape != null) return null;
-        if (app.args.len != 2 or !site.registry.acui_by_head.contains(app.term_id)) return null;
+        if (app.args.len != 2 or !registry.acui_by_head.contains(app.term_id)) return null;
         var coercion: ?u32 = null;
         const ok = switch (kind) {
             .hypothesis => blk: {

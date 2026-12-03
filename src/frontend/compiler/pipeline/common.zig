@@ -275,6 +275,38 @@ pub fn undeclaredLawDiagnostic(theory: *const TheoryState) ?Diagnostic {
     };
 }
 
+/// Warn at each assertion whose annotation a provider reports as having
+/// come to nothing (`tactic.Directive.idle`). Like an undeclared law, this
+/// is only known once the walk is through.
+pub fn warnIdleAnnotations(
+    ctx: *CompilerContext,
+    allocator: std.mem.Allocator,
+    theory: *const TheoryState,
+) !void {
+    const site: tactic.TheorySite = .{
+        .env = &theory.env,
+        .registry = &theory.registry,
+        .states = &theory.provider_states,
+    };
+    var idle: std.ArrayListUnmanaged(tactic.Idle) = .empty;
+    defer idle.deinit(allocator);
+    for (theory.provider_states.registry.directives.items) |directive| {
+        const report = directive.idle orelse continue;
+        try report(directive.ctx, &site, allocator, &idle);
+    }
+    for (idle.items) |entry| {
+        const rule_id = theory.env.getRuleId(entry.name) orelse continue;
+        const rule = &theory.env.rules.items[rule_id];
+        ctx.addWarning(.{
+            .kind = .generic,
+            .err = CompilerDiag.narrowDiagnosticError(entry.err),
+            .source = if (rule.is_local) .proof else .mm0,
+            .name = rule.name,
+            .span = rule.name_span,
+        });
+    }
+}
+
 /// Register an axiom, theorem, or lemma whose proof (if any) is already
 /// checked: the env entry, the unused-parameter lint, then its annotations
 /// (`@auto`, `@view`/`@recover`, `@fresh`, ...). Registration is atomic:

@@ -14,7 +14,9 @@ search](proof-search.md) explains how to use them;
 
 A search command can be used on a proof line after `by`, or inside a reference
 slot (`by mp [auto?, #1]`). `conversion?` can only be accepted on top-level
-proof lines, and only with a concrete goal (no holes).
+proof lines, and only on a statement with no hole left open: a hole that the
+rest of the proof fixes is fine, and one that nothing fixes must be written
+out.
 
 Search commands run in the editor and language server, which report the found
 proof as a suggestion, and in `abc search` (see [Install and

@@ -1123,8 +1123,8 @@ fn collectFacts(
         });
     }
     if (call.frame == 0) return out.items;
-    for (enrolled.facts.items) |rule| {
-        if (rule.kind != .hypothesis or rule.frame != call.frame) continue;
+    for (try enrolled.factsIn(work, context.env, context.registry, call.frame)) |rule| {
+        if (rule.kind != .hypothesis) continue;
         const combiner = AcuiBag.Combiner.of(context.registry, context.env, rule.combiner) orelse continue;
         var members: std.ArrayListUnmanaged(ExprId) = .empty;
         try combiner.spine().collect(work, theorem, call.params[rule.param], &members);

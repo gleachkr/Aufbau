@@ -348,6 +348,7 @@ fn walk(
         try analyzeExtraProofBlocks(self, allocator, state, proof);
     }
 
+    try Common.warnIdleAnnotations(self, allocator, &state.theory);
     if (Common.undeclaredLawDiagnostic(&state.theory)) |diag| {
         self.addPrimaryDiagnostic(diag);
     }

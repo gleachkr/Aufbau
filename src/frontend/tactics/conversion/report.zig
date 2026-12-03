@@ -29,7 +29,9 @@ fn writeConversionDetail(
 ) !void {
     if (!goal_concrete) {
         try w.writeAll(
-            "conversion? needs a concrete goal formula (no holes).",
+            "this line has a hole that the rest of the proof does not " ++
+                "fix, and conversion? proves one statement. Write the " ++
+                "hole's value out (for a relation in a frame, its context).",
         );
     } else if (result.rule_count == 0 and
         result.pool_equations == 0 and

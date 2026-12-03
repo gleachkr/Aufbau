@@ -128,7 +128,7 @@ pub fn paramFit(
         next += 1;
     }
     if (had.len == wanted.len) return .same;
-    const rule = factRule(context, frame, .weaken, param) orelse return .no;
+    const rule = (try factRule(work, context, frame, .weaken, param)) orelse return .no;
     return .{ .smaller = rule.rule_id };
 }
 
@@ -167,15 +167,15 @@ fn contextMembers(
 
 /// The `@conversion hypothesis` or `weaken` rule of a frame parameter.
 pub fn factRule(
+    work: std.mem.Allocator,
     context: *const Context,
     frame: u32,
     kind: conversion_rules.FactRule.Kind,
     param: usize,
-) ?conversion_rules.FactRule {
-    for (ConversionRules.of(context.provider_states).facts.items) |rule| {
-        if (rule.kind == kind and rule.frame == frame and rule.param == param) {
-            return rule;
-        }
+) !?conversion_rules.FactRule {
+    const rules = ConversionRules.of(context.provider_states);
+    for (try rules.factsIn(work, context.env, context.registry, frame)) |rule| {
+        if (rule.kind == kind and rule.param == param) return rule;
     }
     return null;
 }
@@ -520,7 +520,7 @@ pub const Lowerer = struct {
         const mask = (self.depsOf(variable)) orelse return null;
         const deps = (self.depsOf(context)) orelse return null;
         if (deps & mask == 0) return context;
-        const rule = factRule(self.context, self.frame, .weaken, param) orelse
+        const rule = (try factRule(self.work, self.context, self.frame, .weaken, param)) orelse
             return null;
         const combiner = AcuiBag.Combiner.provable(
             self.context.registry,

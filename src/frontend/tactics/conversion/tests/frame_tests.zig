@@ -68,6 +68,54 @@ const theory = theory_base ++
     \\
 ;
 
+/// The fact rules come first, as in a theory whose logic is laid down
+/// before its equality.
+const theory_facts_first =
+    \\delimiter $ ( ) $;
+    \\sort obj;
+    \\sort fml;
+    \\--| @hole _hyps
+    \\sort hyps;
+    \\provable sort seq;
+    \\term eq (a b: obj): fml;
+    \\term iff (p q: fml): fml;
+    \\term mem (a b: obj): fml;
+    \\term emp: hyps;
+    \\term one (p: fml): hyps;
+    \\term heq (G H: hyps): seq;
+    \\term entails (G: hyps) (p: fml): seq;
+    \\--| @relation hyps heq heq_refl heq_trans heq_sym _
+    \\axiom heq_refl (G: hyps): $ heq G G $;
+    \\axiom heq_trans (G H K: hyps): $ heq G H $ > $ heq H K $ > $ heq G K $;
+    \\axiom heq_sym (G H: hyps): $ heq G H $ > $ heq H G $;
+    \\--| @acui cat_assoc cat_comm emp cat_idem
+    \\term cat (G H: hyps): hyps;
+    \\axiom cat_assoc (a b c: hyps): $ heq (cat (cat a b) c) (cat a (cat b c)) $;
+    \\axiom cat_comm (a b: hyps): $ heq (cat a b) (cat b a) $;
+    \\axiom cat_idem (a: hyps): $ heq (cat a a) a $;
+    \\--| @conversion hypothesis
+    \\axiom ax (G: hyps) (p: fml): $ entails (cat G (one p)) p $;
+    \\--| @conversion weaken
+    \\axiom weaken (G H: hyps) (p: fml): $ entails G p $ > $ entails (cat G H) p $;
+    \\--| @relation obj eq eq_refl eq_trans eq_sym _
+    \\axiom eq_refl (G: hyps) (a: obj): $ entails G (eq a a) $;
+    \\axiom eq_sym (G: hyps) (a b: obj): $ entails G (eq a b) $ > $ entails G (eq b a) $;
+    \\axiom eq_trans (G: hyps) (a b c: obj):
+    \\  $ entails G (eq a b) $ > $ entails G (eq b c) $ > $ entails G (eq a c) $;
+    \\--| @relation fml iff iff_refl iff_trans iff_sym iff_mp
+    \\axiom iff_refl (G: hyps) (p: fml): $ entails G (iff p p) $;
+    \\axiom iff_sym (G: hyps) (p q: fml): $ entails G (iff p q) $ > $ entails G (iff q p) $;
+    \\axiom iff_trans (G: hyps) (p q r: fml):
+    \\  $ entails G (iff p q) $ > $ entails G (iff q r) $ > $ entails G (iff p r) $;
+    \\axiom iff_mp (G: hyps) (p q: fml):
+    \\  $ entails G (iff p q) $ > $ entails G p $ > $ entails G q $;
+    \\--| @congr
+    \\axiom mem_congr (G: hyps) (a a2 b b2: obj):
+    \\  $ entails G (eq a a2) $ > $ entails G (eq b b2) $ >
+    \\  $ entails G (iff (mem a b) (mem a2 b2)) $;
+    \\
+;
+
 fn contains(haystack: []const u8, needle: []const u8) bool {
     return std.mem.indexOf(u8, haystack, needle) != null;
 }
@@ -926,4 +974,66 @@ test "conversion in a frame: without a weaken rule a smaller context is not used
     var found = try conversionSuggestions(&arena, case[0], case[1], .{});
     defer found.deinit();
     try std.testing.expect(found.status != types.SearchStatus.found);
+}
+
+test "conversion in a frame: fact rules declared before the relation serve its frame" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const member_mm0 = theory_facts_first ++
+        \\theorem main (G: hyps) (A B a: obj)
+        \\  (h: $ entails (cat G (one (eq A B))) (mem a A) $):
+        \\  $ entails (cat G (one (eq A B))) (mem a B) $;
+    ;
+    const member_proof =
+        \\main
+        \\----
+        \\goal: $ entails (cat G (one (eq A B))) (mem a B) $ by conversion?
+        \\
+    ;
+    var member = try conversionSuggestions(&arena, member_mm0, member_proof, .{});
+    defer member.deinit();
+    try std.testing.expectEqual(types.SearchStatus.found, member.status);
+    try std.testing.expect(contains(member.items[0].replacement, "by ax"));
+    try expectConversionCompiles(&arena, member_mm0, member_proof, member.items[0]);
+
+    const smaller_mm0 = theory_facts_first ++
+        \\theorem main (G: hyps) (A B a: obj) (p: fml)
+        \\  (h: $ entails G (eq A B) $):
+        \\  $ entails (cat G (one p)) (iff (mem a A) (mem a B)) $;
+    ;
+    const smaller_proof =
+        \\main
+        \\----
+        \\goal: $ entails (cat G (one p)) (iff (mem a A) (mem a B)) $ by conversion?
+        \\
+    ;
+    var smaller = try conversionSuggestions(&arena, smaller_mm0, smaller_proof, .{});
+    defer smaller.deinit();
+    try std.testing.expectEqual(types.SearchStatus.found, smaller.status);
+    try std.testing.expect(contains(smaller.items[0].replacement, "by weaken [#1]"));
+    try expectConversionCompiles(&arena, smaller_mm0, smaller_proof, smaller.items[0]);
+}
+
+test "conversion in a frame: a context hole nothing fixes is reported as one" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mm0_src = theory_facts_first ++
+        \\theorem main (G: hyps) (A B a: obj) (p: fml)
+        \\  (h: $ entails G (eq A B) $):
+        \\  $ entails (cat G (one p)) (iff (mem a A) (mem a B)) $;
+    ;
+    // `weaken` takes its premise at any part of the goal's context.
+    const proof_src =
+        \\main
+        \\----
+        \\l1: $ entails _hyps (iff (mem a A) (mem a B)) $ by conversion?
+        \\goal: $ entails (cat G (one p)) (iff (mem a A) (mem a B)) $ by weaken [l1]
+        \\
+    ;
+    var missed = try conversionSuggestions(&arena, mm0_src, proof_src, .{ .status_detail = true });
+    defer missed.deinit();
+    try std.testing.expect(missed.status != types.SearchStatus.found);
+    const detail = missed.status_detail orelse return error.MissingStatusDetail;
+    try std.testing.expect(contains(detail, "a hole that the rest of the proof does not fix"));
 }

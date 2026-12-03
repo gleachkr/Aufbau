@@ -215,6 +215,7 @@ pub fn run(
         );
     }
 
+    try Common.warnIdleAnnotations(self, allocator, &theory);
     if (Common.undeclaredLawDiagnostic(&theory)) |diag| {
         self.setIfMissing(diag);
         return error.UndeclaredAnnotationLaw;
