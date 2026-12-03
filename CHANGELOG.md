@@ -83,6 +83,10 @@ This file records notable user-facing changes to Aufbau. The project follows
   and `(g ∘ f) ∘ y = y`, the second of those was reported as "a proof
   chain could not be extracted" once the first was written, and so was
   `x = y` itself.
+- `conversion?` cites a line that states `f a = f b` when `f` has no
+  `@congr` rule and `a = b` is also known. It reported that the proof
+  "rewrites under 'f', which has no @congr rule", although the line alone
+  proves the step.
 - `conversion?` writes proofs of equations between bound variables.
 - `conversion?` no longer misses a goal beneath a binder when a rule that
   returns its own variable, such as `p ∧ p ↔ p`, applies to terms that

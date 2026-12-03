@@ -765,8 +765,12 @@ pub const ExplainCtx = struct {
             // children joined only after the nodes did (`f ∘ x` and
             // `f ∘ y` under a pool equation between them, once `x = y`)
             // are not equal by their children: that is the route search's
-            // business.
-            if (self.childrenKnownEqual(from, to)) {
+            // business. So are two nodes under a head no `@congr` rule
+            // lifts through: equal children never joined them, and no
+            // line could say they did.
+            if (self.eg.congruenceAllowed(self.eg.nodes.items[from.node].node) and
+                self.childrenKnownEqual(from, to))
+            {
                 const mark = self.steps.items.len;
                 if (try self.alignChildren(from, to, pos)) return true;
                 self.steps.shrinkRetainingCapacity(mark);

@@ -2999,7 +2999,7 @@ pub const EGraph = struct {
         }
     }
 
-    fn congruenceAllowed(self: *const EGraph, node: ENode) bool {
+    pub fn congruenceAllowed(self: *const EGraph, node: ENode) bool {
         return switch (node) {
             // Distinct leaves never share a canonical shape, and one leaf
             // is deduped at add time; defensive false.

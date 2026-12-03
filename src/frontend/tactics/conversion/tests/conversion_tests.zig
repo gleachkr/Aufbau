@@ -857,6 +857,34 @@ test "conversion? cites a local equation backwards through symm" {
     try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
 }
 
+test "conversion? cites an equation between terms no @congr rule lifts through" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // `nt` has no @congr rule, so `iff p q` does not make `nt p` and
+    // `nt q` equal: only h2 does. The proof must cite h2, and not pass
+    // under `nt` from p to q because the two terms look alike there.
+    const mm0_src = equation_only_prelude ++
+        \\term nt (p: wff): wff;
+        \\theorem conv_stated (p q: wff)
+        \\  (h1: $ iff p q $) (h2: $ iff (nt p) (nt q) $) (h3: $ nt p $): $ nt q $;
+    ;
+    const proof_src =
+        \\conv_stated
+        \\----
+        \\goal: $ nt q $ by conversion?
+        \\
+    ;
+
+    var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
+    defer found.deinit();
+    try std.testing.expectEqual(types.SearchStatus.found, found.status);
+    try std.testing.expectEqualStrings(
+        "mpbi [#2, #3]",
+        found.items[0].replacement,
+    );
+    try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
+}
+
 test "conversion? tolerates a self-referential local equation" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
