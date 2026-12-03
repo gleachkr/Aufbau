@@ -285,7 +285,7 @@ fn walk(
             &state.theory.parser,
             &state.theory.sort_vars,
         ) catch |err| {
-            recordPrimaryStatementFailure(self, &state.theory.parser, stmt, err);
+            recordPrimaryStatementFailure(self, stmt, err);
             CompilerVars.dropSortVarCollisions(
                 &state.theory.parser,
                 &state.theory.sort_vars,
@@ -293,7 +293,7 @@ fn walk(
         };
         rejectLocalTermReferences(self, &state.theory.env, stmt) catch |err| {
             warnings.restore(self);
-            recordPrimaryStatementFailure(self, &state.theory.parser, stmt, err);
+            recordPrimaryStatementFailure(self, stmt, err);
             if (stmt == .assertion) {
                 try markAssertionInvalid(state, stmt.assertion.name);
             }
@@ -333,7 +333,7 @@ fn walk(
         &state.theory.sort_vars,
     ) catch |err| {
         if (state.last_stmt) |stmt| {
-            recordPrimaryStatementFailure(self, &state.theory.parser, stmt, err);
+            recordPrimaryStatementFailure(self, stmt, err);
             return;
         }
         self.setDiagnostic(Common.mm0ParserDiagnosticWithLocalNotes(
@@ -672,7 +672,7 @@ fn analyzeSortStatement(
     ) catch |err| {
         warnings.restore(self);
         state.theory.sort_vars = sort_vars_snapshot;
-        recordPrimaryStatementFailure(self, &state.theory.parser, stmt, err);
+        recordPrimaryStatementFailure(self, stmt, err);
     };
 }
 
@@ -695,7 +695,7 @@ fn analyzeTermStatement(
             snapshot.restore(&state.theory);
             try snapshot.discardTerm(&state.theory.env, term_stmt.name);
             try state.invalid_terms.put(term_stmt.name, {});
-            recordPrimaryStatementFailure(self, &state.theory.parser, stmt, error.InvalidTerm);
+            recordPrimaryStatementFailure(self, stmt, error.InvalidTerm);
             return;
         }
         actual_stmt = filled.?.stmt;
@@ -723,7 +723,7 @@ fn analyzeTermStatement(
         snapshot.restore(&state.theory);
         try snapshot.discardTerm(&state.theory.env, actual_stmt.name);
         try state.invalid_terms.put(actual_stmt.name, {});
-        recordPrimaryStatementFailure(self, &state.theory.parser, stmt, err);
+        recordPrimaryStatementFailure(self, stmt, err);
         return;
     };
 
@@ -741,7 +741,7 @@ fn analyzeTermStatement(
         snapshot.restore(&state.theory);
         try snapshot.discardTerm(&state.theory.env, actual_stmt.name);
         try state.invalid_terms.put(actual_stmt.name, {});
-        recordPrimaryStatementFailure(self, &state.theory.parser, stmt, err);
+        recordPrimaryStatementFailure(self, stmt, err);
     };
 }
 
@@ -841,14 +841,16 @@ fn analyzeAssertionStatement(
                 theorem_warnings.restore(self);
                 snapshot.restore(&state.theory);
                 try markAssertionInvalid(state, assertion.name);
-                if (!shouldSuppressAssertionMetadataFailure(
+                if (shouldSuppressAssertionMetadataFailure(
                     err,
                     state.theory.parser.last_annotations,
                     &state.invalid_assertions,
                 )) {
+                    // Drop what the annotation pass reported with it.
+                    self.restoreDiagnostic(null);
+                } else {
                     recordPrimaryStatementFailure(
                         self,
-                        &state.theory.parser,
                         stmt,
                         err,
                     );
@@ -877,14 +879,16 @@ fn analyzeAssertionStatement(
         snapshot.restore(&state.theory);
         snapshot.rollbackRule(&state.theory.env, assertion.name);
         try markAssertionInvalid(state, assertion.name);
-        if (!shouldSuppressAssertionMetadataFailure(
+        if (shouldSuppressAssertionMetadataFailure(
             err,
             state.theory.parser.last_annotations,
             &state.invalid_assertions,
         )) {
+            // Drop what the annotation pass reported with it.
+            self.restoreDiagnostic(null);
+        } else {
             recordPrimaryStatementFailure(
                 self,
-                &state.theory.parser,
                 stmt,
                 err,
             );
@@ -1176,13 +1180,11 @@ fn recordPrimaryGapFailure(self: *CompilerContext) void {
 
 fn recordPrimaryStatementFailure(
     self: *CompilerContext,
-    parser: *MM0Parser,
     stmt: MM0Stmt,
     err: anyerror,
 ) void {
     const diag = self.getDiagnostic() orelse
         CompilerDiag.mm0StatementDiagnostic(
-            parser,
             stmt,
             CompilerDiag.narrowDiagnosticError(err),
         );

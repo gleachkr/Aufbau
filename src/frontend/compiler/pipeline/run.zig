@@ -52,7 +52,7 @@ pub fn run(
         last_stmt = stmt;
         CompilerVars.validateSortVarCollisions(parser, &theory.sort_vars) catch |err| {
             self.setIfMissing(
-                CompilerDiag.mm0StatementDiagnostic(parser, stmt, err),
+                CompilerDiag.mm0StatementDiagnostic(stmt, err),
             );
             return err;
         };
@@ -76,7 +76,6 @@ pub fn run(
                 ) catch |err| {
                     self.setIfMissing(
                         CompilerDiag.mm0StatementDiagnostic(
-                            parser,
                             stmt,
                             CompilerDiag.narrowDiagnosticError(err),
                         ),
@@ -124,7 +123,6 @@ pub fn run(
                     ) catch |err| {
                         self.setIfMissing(
                             CompilerDiag.mm0StatementDiagnostic(
-                                parser,
                                 MM0Stmt{ .term = term_stmt_copy },
                                 err,
                             ),
@@ -140,7 +138,6 @@ pub fn run(
                         ) catch |err| {
                             self.setIfMissing(
                                 CompilerDiag.mm0StatementDiagnostic(
-                                    parser,
                                     MM0Stmt{ .term = term_stmt_copy },
                                     err,
                                 ),
@@ -166,7 +163,6 @@ pub fn run(
                 ) catch |err| {
                     self.setIfMissing(
                         CompilerDiag.mm0StatementDiagnostic(
-                            parser,
                             MM0Stmt{ .term = term_stmt_copy },
                             CompilerDiag.narrowDiagnosticError(err),
                         ),
@@ -185,7 +181,6 @@ pub fn run(
                 ) catch |err| {
                     self.setIfMissing(
                         CompilerDiag.mm0StatementDiagnostic(
-                            parser,
                             MM0Stmt{ .assertion = assertion },
                             CompilerDiag.narrowDiagnosticError(err),
                         ),
@@ -199,7 +194,7 @@ pub fn run(
     CompilerVars.validateSortVarCollisions(parser, &theory.sort_vars) catch |err| {
         if (last_stmt) |stmt| {
             self.setIfMissing(
-                CompilerDiag.mm0StatementDiagnostic(parser, stmt, err),
+                CompilerDiag.mm0StatementDiagnostic(stmt, err),
             );
         }
         return err;

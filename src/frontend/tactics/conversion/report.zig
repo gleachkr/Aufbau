@@ -38,9 +38,13 @@ fn writeConversionDetail(
         result.ac_heads == 0)
     {
         try w.writeAll(
-            "no @conversion rules are enrolled — annotate theorems " ++
-                "concluding rel(lhs, rhs) with '@conversion ltr|rtl|both' " ++
-                "to give the egraph rewrites to saturate.",
+            "nothing to rewrite with: no @conversion or @compute rule " ++
+                "this goal can use is enrolled, and no hypothesis or " ++
+                "earlier line it can use states an equation. Annotate " ++
+                "theorems concluding rel(lhs, rhs) with '@conversion " ++
+                "ltr|rtl|both', or state the equation the step needs on " ++
+                "an earlier line (for a relation in a frame, at the " ++
+                "goal's context).",
         );
     } else if (result.convertible_unlowered) {
         if (result.lower_capped) {
@@ -114,8 +118,8 @@ fn writeConversionDetail(
             try w.print(
                 "the egraph saturated ({d} e-classes, {d} e-nodes, {d} " ++
                     "iterations, {d} rule orientations, {d} local equations): " ++
-                    "no chain of the enrolled @conversion rewrites connects " ++
-                    "this goal to any of the {d} pool references.",
+                    "no chain of the enrolled rules and local equations " ++
+                    "connects this goal to any of the {d} pool references.",
                 .{
                     result.classes,
                     result.nodes,

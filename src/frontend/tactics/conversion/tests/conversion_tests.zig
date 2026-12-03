@@ -704,7 +704,7 @@ test "conversion? reports missing enrollment and node-cap truncation" {
     const no_rules = unenrolled.status_detail orelse
         return error.MissingStatusDetail;
     try std.testing.expect(
-        std.mem.indexOf(u8, no_rules, "no @conversion rules are enrolled") != null,
+        std.mem.indexOf(u8, no_rules, "nothing to rewrite with") != null,
     );
 
     // A starved e-node cap surfaces as truncation with a concrete hint.

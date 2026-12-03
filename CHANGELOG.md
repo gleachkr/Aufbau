@@ -29,6 +29,9 @@ This file records notable user-facing changes to Aufbau. The project follows
 - `conversion?` on a line with a hole that no other line fixes says so, and
   asks for the hole's value to be written. It said "needs a concrete goal
   formula (no holes)".
+- A `conversion?` miss with no rule and no equation to use says that both
+  are missing, and that an equation stated on an earlier line would do. It
+  named only the missing `@conversion` rules.
 - References written on `?` are the rule's first premises, so a shorter list
   leaves the rest open: `? [l1]` offers `or_elim` with `l1` as its
   disjunction. A list had to name every premise before.
@@ -68,6 +71,10 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Fixed
 
+- An error in an annotation is reported at that annotation. It was
+  reported at the first `--|` line of the declaration, which could be a
+  documentation line or another annotation, and for some errors at the
+  declaration's name.
 - `conversion?` no longer misses a line because an earlier line makes two
   of its terms equal. In a proof of `x = y` by way of `(g ∘ f) ∘ x = x`
   and `(g ∘ f) ∘ y = y`, the second of those was reported as "a proof

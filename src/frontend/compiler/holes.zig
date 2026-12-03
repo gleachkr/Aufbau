@@ -35,17 +35,21 @@ const exprIdSortName = SurfaceExpr.exprIdSortName;
 const sortName = SurfaceExpr.parserSortName;
 pub const containsStructuralHole = SurfaceExpr.containsStructuralHole;
 
+/// Read the `@hole` and `@unknown` annotations of a sort. `at` follows the
+/// annotation being read, so an error can be reported there.
 pub fn processSortHoleAnnotations(
     parser: *MM0Parser,
     sort_name: []const u8,
     annotations: []const []const u8,
     sort_vars: *const SortVarRegistry,
+    at: *usize,
 ) !void {
     const hole_tag = "@hole";
 
     var hole_token: ?[]const u8 = null;
-    for (annotations) |ann| {
+    for (annotations, 0..) |ann, idx| {
         if (!annotationMatchesTag(ann, hole_tag)) continue;
+        at.* = idx;
 
         if (hole_token != null) return error.DuplicateHoleAnnotation;
         const tail = std.mem.trim(u8, ann[hole_tag.len..], " \t\r\n");
@@ -61,13 +65,15 @@ pub fn processSortHoleAnnotations(
     }
 
     if (hole_token) |token| {
+        // `at` is still on the one `@hole` line.
         try parser.registerHoleTokenForSort(sort_name, token);
     }
 
     const unknown_tag = "@unknown";
     var prefix: ?[]const u8 = null;
-    for (annotations) |ann| {
+    for (annotations, 0..) |ann, idx| {
         if (!annotationMatchesTag(ann, unknown_tag)) continue;
+        at.* = idx;
 
         if (prefix != null) return error.DuplicateUnknownAnnotation;
         const tail = std.mem.trim(u8, ann[unknown_tag.len..], " \t\r\n");
@@ -84,6 +90,7 @@ pub fn processSortHoleAnnotations(
     }
 
     if (prefix) |token| {
+        // `at` is still on the one `@unknown` line.
         try parser.registerUnknownPrefixForSort(sort_name, token);
     }
 }

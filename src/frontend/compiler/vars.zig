@@ -176,17 +176,21 @@ pub const PoolVars = struct {
     }
 };
 
+/// Read the `@vars` annotations of a sort. `at` follows the annotation
+/// being read, so an error can be reported there.
 pub fn processSortVarAnnotations(
     parser: *const MM0Parser,
     sort_name: []const u8,
     sort_modifiers: Sort,
     annotations: []const []const u8,
     sort_vars: *SortVarRegistry,
+    at: *usize,
 ) !void {
     const vars_tag = "@vars";
 
-    for (annotations) |ann| {
+    for (annotations, 0..) |ann, idx| {
         if (!annotationMatchesTag(ann, vars_tag)) continue;
+        at.* = idx;
 
         if (sort_modifiers.strict) return error.VarsStrictSort;
         if (sort_modifiers.free) return error.VarsFreeSort;

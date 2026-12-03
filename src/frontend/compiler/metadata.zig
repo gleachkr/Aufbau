@@ -89,6 +89,31 @@ comptime {
     }
 }
 
+/// A declaration's annotations as the source has them, for reporting an
+/// error in one of them where it is written.
+const AnnotationSite = struct {
+    ctx: ?*CompilerContext,
+    source: DiagnosticSource,
+    name: []const u8,
+    spans: []const MathSpan,
+
+    /// Report `err` at annotation `idx` and hand it back. A declaration in
+    /// a proof file has no span for each annotation: its caller reports
+    /// the error at the declaration's name.
+    fn fail(self: AnnotationSite, idx: usize, err: anytype) @TypeOf(err) {
+        const compiler = self.ctx orelse return err;
+        if (idx >= self.spans.len) return err;
+        compiler.setIfMissing(.{
+            .kind = .generic,
+            .err = CompilerDiag.narrowDiagnosticError(err),
+            .source = self.source,
+            .name = self.name,
+            .span = CompilerDiag.mathSpanToSpan(self.spans[idx]),
+        });
+        return err;
+    }
+};
+
 pub fn processSortMetadata(
     ctx: ?*CompilerContext,
     parser: *MM0Parser,
@@ -97,19 +122,28 @@ pub fn processSortMetadata(
     annotation_spans: []const MathSpan,
     sort_vars: *SortVarRegistry,
 ) !void {
-    try CompilerVars.processSortVarAnnotations(
+    const site: AnnotationSite = .{
+        .ctx = ctx,
+        .source = .mm0,
+        .name = sort_stmt.name,
+        .spans = annotation_spans,
+    };
+    var at: usize = 0;
+    CompilerVars.processSortVarAnnotations(
         parser,
         sort_stmt.name,
         sort_stmt.modifiers,
         annotations,
         sort_vars,
-    );
-    try CompilerHoles.processSortHoleAnnotations(
+        &at,
+    ) catch |err| return site.fail(at, err);
+    CompilerHoles.processSortHoleAnnotations(
         parser,
         sort_stmt.name,
         annotations,
         sort_vars,
-    );
+        &at,
+    ) catch |err| return site.fail(at, err);
     warnUnknownAnnotations(
         ctx,
         known_sort_directives,
@@ -158,17 +192,24 @@ pub fn processTermMetadataAt(
     source: DiagnosticSource,
     fallback_span: ?Span,
 ) !void {
+    const site: AnnotationSite = .{
+        .ctx = ctx,
+        .source = source,
+        .name = term_stmt.name,
+        .spans = annotation_spans,
+    };
     for (annotations, 0..) |ann, idx| {
         const directive = annotationDirective(ann) orelse continue;
         if (std.mem.eql(u8, directive, "@acui")) {
-            try registry.processAnnotations(
+            registry.processAnnotations(
                 env,
                 term_stmt.name,
                 annotations[idx .. idx + 1],
                 if (idx < annotation_spans.len) annotation_spans[idx .. idx + 1] else &.{},
-            );
+            ) catch |err| return site.fail(idx, err);
         }
-        try runProviderDirective(env, registry, states, .term, term_stmt.name, ann);
+        runProviderDirective(env, registry, states, .term, term_stmt.name, ann) catch |err|
+            return site.fail(idx, err);
     }
     warnUnknownAnnotations(
         ctx,
@@ -203,16 +244,24 @@ pub fn processAssertionMetadata(
     }
     // One annotation at a time, in source order: a provider's directive
     // may read what an earlier annotation of the declaration registered.
+    const site: AnnotationSite = .{
+        .ctx = ctx,
+        .source = source,
+        .name = assertion.name,
+        .spans = annotation_spans,
+    };
     for (annotations, 0..) |ann, idx| {
-        try registry.processAnnotations(
+        registry.processAnnotations(
             env,
             assertion.name,
             annotations[idx .. idx + 1],
             if (idx < annotation_spans.len) annotation_spans[idx .. idx + 1] else &.{},
-        );
-        try runProviderDirective(env, registry, states, .assertion, assertion.name, ann);
+        ) catch |err| return site.fail(idx, err);
+        runProviderDirective(env, registry, states, .assertion, assertion.name, ann) catch |err|
+            return site.fail(idx, err);
     }
-    try FreshSelect.processFreshAnnotations(
+    var at: usize = 0;
+    FreshSelect.processFreshAnnotations(
         allocator,
         parser,
         env,
@@ -220,15 +269,17 @@ pub fn processAssertionMetadata(
         fresh_bindings,
         freshen_bindings,
         annotations,
-    );
-    try CompilerViews.processViewAnnotations(
+        &at,
+    ) catch |err| return site.fail(at, err);
+    CompilerViews.processViewAnnotations(
         allocator,
         parser,
         env,
         assertion,
         annotations,
         views,
-    );
+        &at,
+    ) catch |err| return site.fail(at, err);
     warnUnknownAnnotations(
         ctx,
         known_assertion_directives,

@@ -209,7 +209,7 @@ test "compiler pinpoints duplicate fallback annotations" {
     try std.testing.expectEqual(mm0.CompilerDiagnosticSource.mm0, diag.source);
     try std.testing.expectEqualStrings("top_i", diag.name.?);
     const span = diag.span orelse return error.ExpectedDiagnosticSpan;
-    try std.testing.expectEqualStrings("@fallback top_j", mm0_src[span.start..span.end]);
+    try std.testing.expectEqualStrings("@fallback top_k", mm0_src[span.start..span.end]);
 }
 
 test "compiler pinpoints unknown fallback rules" {
@@ -593,7 +593,7 @@ test "compiler reports duplicate compute annotations with a span" {
     );
     const span = diag.span orelse return error.ExpectedDiagnosticSpan;
     try std.testing.expectEqualStrings(
-        "@compute ltr",
+        "@compute rtl",
         mm0_src[span.start..span.end],
     );
 }
@@ -1570,4 +1570,97 @@ test "compiler accepts fact rules declared before the relation of their frame" {
     try std.testing.expectEqual(@as(usize, 2), warnings.len);
     try std.testing.expectEqual(error.ConversionFactNoFrame, warnings[0].err);
     try std.testing.expectEqualStrings("ax", warnings[0].name.?);
+}
+
+/// Expects `err` at the last place `text` is written in `mm0_src`, from a
+/// compile and from the analysis the editor runs.
+fn expectAnnotationErrorAt(
+    mm0_src: []const u8,
+    err: anyerror,
+    text: []const u8,
+) !void {
+    const start = std.mem.lastIndexOf(u8, mm0_src, text) orelse
+        return error.ExpectedAnnotationText;
+
+    var compiler = Compiler.init(std.testing.allocator, mm0_src);
+    try std.testing.expectError(err, compiler.check());
+    const diag = compiler.diagnostics.last_diagnostic orelse return error.ExpectedDiagnostic;
+    try std.testing.expectEqual(err, @as(anyerror, diag.err));
+    const span = diag.span orelse return error.ExpectedDiagnosticSpan;
+    try std.testing.expectEqualStrings(text, mm0_src[span.start..span.end]);
+    try std.testing.expectEqual(start, span.start);
+
+    var analysis = Compiler.init(std.testing.allocator, mm0_src);
+    try analysis.analyzeMm0();
+    const diags = analysis.primaryDiagnostics();
+    try std.testing.expectEqual(@as(usize, 1), diags.len);
+    try std.testing.expectEqual(err, @as(anyerror, diags[0].err));
+    const analysis_span = diags[0].span orelse return error.ExpectedDiagnosticSpan;
+    try std.testing.expectEqual(start, analysis_span.start);
+    try std.testing.expectEqual(start + text.len, analysis_span.end);
+}
+
+test "compiler reports an annotation error at the annotation that failed" {
+    const relation =
+        \\delimiter $ ( ) $;
+        \\provable sort wff;
+        \\sort set;
+        \\term iff (a b: wff): wff;
+        \\term box (a: wff): wff;
+        \\term all {x: set} (p: wff x): wff;
+        \\term sb (t: set) {x: set} (p: wff x): wff;
+        \\--| @relation wff iff iff_refl iff_trans iff_sym iff_mp
+        \\axiom iff_refl (a: wff): $ iff a a $;
+        \\axiom iff_trans (a b c: wff): $ iff a b $ > $ iff b c $ > $ iff a c $;
+        \\axiom iff_sym (a b: wff): $ iff a b $ > $ iff b a $;
+        \\axiom iff_mp (a b: wff): $ iff a b $ > $ a $ > $ b $;
+        \\
+    ;
+
+    // A directive after one that is fine.
+    try expectAnnotationErrorAt(relation ++
+        \\--| Lifts an equivalence through `box`.
+        \\--| @congr
+        \\--| @rewrite
+        \\axiom box_congr (a b: wff): $ iff a b $ > $ iff (box a) (box b) $;
+    , error.RewriteRuleHasHypotheses, "@rewrite");
+
+    // A line that needs another: the one that cannot stand.
+    try expectAnnotationErrorAt(relation ++
+        \\--| @fresh x
+        \\--| @recover t p x
+        \\axiom ax_inst {x: set} (t: set) (p: wff x): $ iff (all x p) (sb t x p) $;
+    , error.RecoverWithoutView, "@recover t p x");
+    try expectAnnotationErrorAt(relation ++
+        \\--| @view {x: set} (t: set) (p: wff x) (q: wff): $ iff (all x p) q $
+        \\--| @recover t q p y
+        \\axiom ax_inst {x: set} (t: set) (p: wff x): $ iff (all x p) (sb t x p) $;
+    , error.UnknownRecoverBinder, "@recover t q p y");
+
+    // A repeat: the second copy.
+    try expectAnnotationErrorAt(relation ++
+        \\--| @fresh x
+        \\--| @fresh x
+        \\axiom ax_inst {x: set} (t: set) (p: wff x): $ iff (all x p) (sb t x p) $;
+    , error.DuplicateFreshBinder, "@fresh x");
+    try expectAnnotationErrorAt(
+        \\--| @vars p q
+        \\--| @hole _wff
+        \\--| @hole HOLE
+        \\provable sort wff;
+    , error.DuplicateHoleAnnotation, "@hole HOLE");
+
+    // On a sort and on a term.
+    try expectAnnotationErrorAt(
+        \\--| @hole _wff
+        \\--| @vars
+        \\provable sort wff;
+    , error.InvalidVarsAnnotation, "@vars");
+    try expectAnnotationErrorAt(
+        \\sort ctx;
+        \\term emp: ctx;
+        \\--| @syntax brackets
+        \\--| @acui cassoc ccomm emp
+        \\term join (g: ctx): ctx;
+    , error.AcuiCombinerShape, "@acui cassoc ccomm emp");
 }

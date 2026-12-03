@@ -44,6 +44,9 @@ pub const ViewDecl = struct {
     derived_bindings: []const DerivedBinding,
 };
 
+/// Read the `@view`, `@recover` and `@abstract` annotations of a rule.
+/// `at` follows the annotation being read, so an error can be reported
+/// there.
 pub fn processViewAnnotations(
     allocator: std.mem.Allocator,
     parser: *MM0Parser,
@@ -51,6 +54,7 @@ pub fn processViewAnnotations(
     assertion: AssertionStmt,
     annotations: []const []const u8,
     views: *std.AutoHashMap(u32, ViewDecl),
+    at: *usize,
 ) !void {
     const rule_id = env.getRuleId(assertion.name) orelse return;
     const rule = &env.rules.items[rule_id];
@@ -63,7 +67,8 @@ pub fn processViewAnnotations(
     var derived_bindings = std.ArrayListUnmanaged(DerivedBinding).empty;
     defer derived_bindings.deinit(allocator);
 
-    for (annotations) |ann| {
+    for (annotations, 0..) |ann, ann_idx| {
+        at.* = ann_idx;
         if (std.mem.startsWith(u8, ann, view_prefix)) {
             if (maybe_view != null) return error.DuplicateViewAnnotation;
 

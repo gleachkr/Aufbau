@@ -873,8 +873,10 @@ pub fn mm0ParserDiagnostic(
     return diag;
 }
 
+/// An error in a declaration, at its name. An error in one of its
+/// annotations is reported at the annotation by the pass that reads it
+/// (`compiler/metadata.zig`), before this is asked for.
 pub fn mm0StatementDiagnostic(
-    parser: *const MM0Parser,
     stmt: MM0Stmt,
     err: DiagnosticError,
 ) Diagnostic {
@@ -883,8 +885,7 @@ pub fn mm0StatementDiagnostic(
         .err = err,
         .source = .mm0,
         .name = mm0StmtName(stmt),
-        .span = annotationDiagnosticSpan(parser, err) orelse
-            mm0StmtNameSpan(stmt),
+        .span = mm0StmtNameSpan(stmt),
     };
 }
 
@@ -1280,113 +1281,6 @@ fn mm0StmtNameSpan(stmt: MM0Stmt) Span {
         .sort => |sort_stmt| mathSpanToSpan(sort_stmt.name_span),
         .term => |term_stmt| mathSpanToSpan(term_stmt.name_span),
         .assertion => |assertion| mathSpanToSpan(assertion.name_span),
-    };
-}
-
-fn firstAnnotationSpan(parser: *const MM0Parser) ?Span {
-    if (parser.last_annotation_spans.len == 0) return null;
-    return mathSpanToSpan(parser.last_annotation_spans[0]);
-}
-
-fn annotationDiagnosticSpan(
-    parser: *const MM0Parser,
-    err: anyerror,
-) ?Span {
-    return switch (err) {
-        error.DummyAnnotationRemoved,
-        error.InvalidFreshAnnotation,
-        error.InvalidFreshenAnnotation,
-        error.InvalidAlphaAnnotation,
-        error.InvalidCongruenceAnnotation,
-        error.CongruenceBinderOrderMismatch,
-        error.CongruenceBinderMissingDeps,
-        error.RewriteRuleHasHypotheses,
-        error.RewriteBareLhs,
-        error.RewriteConclusionNotRelation,
-        error.AcuiCombinerShape,
-        error.AcuiUnitShape,
-        error.InvalidConversionAnnotation,
-        error.InvalidDefConversionAnnotation,
-        error.ConversionTermNotDef,
-        error.ConversionDefUnfoldHiddenDummies,
-        error.DuplicateConversionAnnotation,
-        error.ConversionRuleHasHypotheses,
-        error.ConversionConclusionNotRelation,
-        error.ConversionMissingRelation,
-        error.ConversionStatementFrame,
-        error.ConversionFactShape,
-        error.ConversionFactNoFrame,
-        error.ConversionBareMatchSide,
-        error.ConversionBinderNotCovered,
-        error.ConversionPremiseBinderNotCovered,
-        error.ConversionCommRuleShape,
-        error.ConversionAssocRuleShape,
-        error.ConversionAlphaRuleShape,
-        error.ConversionRoleBoundBinder,
-        error.ConversionRoleRelationHead,
-        error.DuplicateConversionRoleForHead,
-        error.DuplicateRelationForSort,
-        error.InvalidComputeAnnotation,
-        error.DuplicateComputeAnnotation,
-        error.ComputeRuleHasHypotheses,
-        error.ComputeConclusionNotRelation,
-        error.ComputeMissingRelation,
-        error.ComputeBareMatchSide,
-        error.ComputeBinderNotCovered,
-        error.InvalidFallbackAnnotation,
-        error.DuplicateFallbackAnnotation,
-        error.UnknownFallbackRule,
-        error.InvalidAutoAnnotation,
-        error.EagerRuleDefersWitness,
-        error.BridgeRuleHasNoHypotheses,
-        error.UnknownFreshBinder,
-        error.UnknownFreshenBinder,
-        error.UnknownAlphaBinder,
-        error.DuplicateFreshBinder,
-        error.DuplicateFreshenPair,
-        error.FreshRequiresBoundBinder,
-        error.FreshenTargetMustBeRegularBinder,
-        error.FreshenBlockerMustBeBoundBinder,
-        error.AlphaRequiresBoundBinders,
-        error.AlphaSortMismatch,
-        error.AlphaConclusionMustBeBinaryRelation,
-        error.AlphaConclusionUnsupported,
-        error.AlphaRuleHasHypotheses,
-        error.FreshStrictSort,
-        error.FreshFreeSort,
-        error.FreshNoAvailableVar,
-        error.HiddenWitnessNoAvailableVar,
-        error.NoAlphaRewriteAvailable,
-        error.AlphaRewriteSearchFailed,
-        error.FreshenMissingRelation,
-        error.FreshenTransportFailed,
-        error.DuplicateViewAnnotation,
-        error.InvalidViewAnnotation,
-        error.ViewHypCountMismatch,
-        error.RecoverWithoutView,
-        error.InvalidRecoverAnnotation,
-        error.UnknownRecoverBinder,
-        error.RecoverTargetNotRuleBinder,
-        error.RecoverSortMismatch,
-        error.AbstractWithoutView,
-        error.InvalidAbstractAnnotation,
-        error.UnknownAbstractBinder,
-        error.AbstractTargetNotRuleBinder,
-        error.AbstractPlugSortMismatch,
-        error.InvalidVarsAnnotation,
-        error.VarsStrictSort,
-        error.VarsFreeSort,
-        error.DuplicateVarsToken,
-        error.VarsTokenCollision,
-        error.InvalidHoleAnnotation,
-        error.DuplicateHoleAnnotation,
-        error.DuplicateHoleToken,
-        error.InvalidUnknownAnnotation,
-        error.DuplicateUnknownAnnotation,
-        error.DuplicateUnknownPrefix,
-        error.UnknownPrefixCollision,
-        => firstAnnotationSpan(parser),
-        else => null,
     };
 }
 

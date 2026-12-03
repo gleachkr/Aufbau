@@ -116,13 +116,17 @@ fn buildFreshFixture(src: []const u8) !FreshFixture {
     var theorem_stmt: ?AssertionStmt = null;
     while (try fixture.parser.next()) |stmt| {
         switch (stmt) {
-            .sort => |sort_stmt| try CompilerVars.processSortVarAnnotations(
-                &fixture.parser,
-                sort_stmt.name,
-                sort_stmt.modifiers,
-                fixture.parser.last_annotations,
-                &fixture.sort_vars,
-            ),
+            .sort => |sort_stmt| {
+                var at: usize = 0;
+                try CompilerVars.processSortVarAnnotations(
+                    &fixture.parser,
+                    sort_stmt.name,
+                    sort_stmt.modifiers,
+                    fixture.parser.last_annotations,
+                    &fixture.sort_vars,
+                    &at,
+                );
+            },
             .assertion => |assertion| {
                 if (assertion.kind == .theorem and
                     std.mem.eql(u8, assertion.name, "fresh_target"))

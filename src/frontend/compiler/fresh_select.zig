@@ -46,6 +46,8 @@ pub const HiddenRootAssignment = struct {
     deps: u55,
 };
 
+/// Read the `@fresh` and `@freshen` annotations of a rule. `at` follows
+/// the annotation being read, so an error can be reported there.
 pub fn processFreshAnnotations(
     allocator: std.mem.Allocator,
     parser: *const MM0Parser,
@@ -54,6 +56,7 @@ pub fn processFreshAnnotations(
     fresh_bindings: *std.AutoHashMap(u32, []const FreshDecl),
     freshen_bindings: *std.AutoHashMap(u32, []const FreshenDecl),
     annotations: []const []const u8,
+    at: *usize,
 ) !void {
     const rule_id = env.getRuleId(assertion.name) orelse return;
     const rule = &env.rules.items[rule_id];
@@ -63,7 +66,8 @@ pub fn processFreshAnnotations(
     var freshen_decls = std.ArrayListUnmanaged(FreshenDecl).empty;
     defer freshen_decls.deinit(allocator);
 
-    for (annotations) |ann| {
+    for (annotations, 0..) |ann, idx| {
+        at.* = idx;
         if (annotationMatchesTag(ann, "@dummy")) {
             return error.DummyAnnotationRemoved;
         }

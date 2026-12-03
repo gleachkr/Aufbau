@@ -88,6 +88,7 @@ test "compiler rejects @congr with wrong outer relation" {
         \\  $ bi a b $ > $ bi b c $ > $ bi a c $;
         \\axiom bisym (a b: wff): $ bi a b $ > $ bi b a $;
         \\axiom mpbi (a b: wff): $ bi a b $ > $ a $ > $ b $;
+        \\--| Lifts an equivalence through `box`.
         \\--| @congr
         \\axiom box_congr (a b: wff):
         \\  $ bi a b $ > $ other (box a) (box b) $;
@@ -242,13 +243,13 @@ test "compiler checks @relation members against the shapes proofs cite" {
     try expectShapeError(relation_prelude ++
         \\--| @relation wff bi bitr bitr bisym mpbi
         \\axiom bitr (a b c: wff): $ bi a b $ > $ bi b c $ > $ bi a c $;
-    , error.RelationReflShape, "bitr", "bitr");
+    , error.RelationReflShape, "bitr", "@relation wff bi bitr bitr bisym mpbi");
     // A member declared before the annotation is checked by the annotation.
     try expectShapeError(relation_prelude ++
         \\axiom bisym (a b: wff): $ bi a b $ > $ imp b a $;
         \\--| @relation wff bi biid bitr bisym mpbi
         \\axiom biid (a: wff): $ bi a a $;
-    , error.RelationSymmShape, "biid", "biid");
+    , error.RelationSymmShape, "biid", "@relation wff bi biid bitr bisym mpbi");
     // Rules checked against the first relation would be cited under a
     // second one.
     try expectShapeError(relation_prelude ++ relation_members ++
@@ -341,7 +342,7 @@ test "compiler checks framed @relation laws and @congr rules" {
     try expectShapeError(framed_prelude ++
         \\--| @relation fml iff iff_refl iff_trans iff_sym _
         \\axiom iff_refl (G: hyps) (p: fml): $ entails G (iff (iff p p) (iff p p)) $;
-    , error.RelationReflShape, "iff_refl", "iff_refl");
+    , error.RelationReflShape, "iff_refl", "@relation fml iff iff_refl iff_trans iff_sym _");
     // One relation per sort and frame.
     try expectShapeError(framed_prelude ++ framed_members ++
         \\term iff2 (p q: fml): fml;
@@ -464,7 +465,7 @@ test "compiler checks @acui combiners, units, and laws" {
         \\axiom cassoc (g h i: ctx): $ ceq (join g h) (join h g) $;
         \\--| @relation ctx ceq crefl ctrans csym _
         \\axiom crefl (g: ctx): $ ceq g g $;
-    , error.AcuiAssocShape, "crefl", "crefl");
+    , error.AcuiAssocShape, "crefl", "@relation ctx ceq crefl ctrans csym _");
     // A law no statement declares is reported at the annotation naming it,
     // once every statement is in (a law may follow its annotation).
     try expectShapeError(acui_prelude ++
