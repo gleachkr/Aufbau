@@ -680,7 +680,11 @@ joining there, consecutive steps compose with their own sort's
 `trans` at the deepest position they share, and each composed run is
 lifted through the enclosing congruences once, when the chain leaves
 that subtree — two betas in the same redex cost one `eq_trans`, not
-two full congruence towers. Finally, when the AC operator is also
+two full congruence towers. A term's congruence line is likewise
+written once, when the chain leaves the term, and cites every argument
+that changed: `a + c = b + d` from `a = b` and `c = d` is one line. A
+term written with an `@acui` or AC operator is still lifted through one
+member at a time. Finally, when the AC operator is also
 declared `@acui`, rearrangement proofs are elided outright: re-treeing
 seams, assoc/comm splices, and unit-law clears emit nothing, because
 the line check's own normalized validation re-derives them wherever a

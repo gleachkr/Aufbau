@@ -675,10 +675,9 @@ pub const Lowerer = struct {
 
     /// Lift `child`, proving the rewrite at `position` between the roots
     /// `before` and `after`, up to depth `target`: one congruence per
-    /// level, innermost first. Each level's lines are written at that
-    /// level's parameters, and a result whose context is smaller than
-    /// the level above's is widened to it. `base` are the parameters at
-    /// the root; on return the current ones are those at `target`.
+    /// level, innermost first (see `liftThrough`). `base` are the
+    /// parameters at the root; on return the current ones are those at
+    /// `target`.
     fn liftTo(
         self: *Lowerer,
         base: []const ExprId,
@@ -690,42 +689,62 @@ pub const Lowerer = struct {
     ) !?Ref {
         var label = child;
         var depth = position.len;
-        var inner = (try self.paramsAt(base, before, position)) orelse
+        self.params = (try self.paramsAt(base, before, position)) orelse
             return null;
-        self.params = inner;
         while (depth > target) {
             depth -= 1;
-            const before_parent = termAt(before, position[0..depth]) orelse
-                return null;
-            const after_parent = termAt(after, position[0..depth]) orelse
-                return null;
-            label = (try self.emitParentCongruence(
-                before_parent,
-                after_parent,
-                position[depth],
-                label,
-            )) orelse return null;
-            const outer = (try self.paramsAt(
+            label = (try self.liftThrough(
                 base,
                 before,
+                after,
                 position[0..depth],
+                &.{.{ .idx = position[depth], .label = label }},
             )) orelse return null;
-            self.params = outer;
-            if (outer.ptr != inner.ptr) {
-                const relation = self.relationForTerm(before_parent) orelse
-                    return null;
-                label = (try self.widen(
-                    label,
-                    try self.theorem.interner.internApp(relation.rel_term_id, &.{
-                        (try self.termToExpr(before_parent)) orelse return null,
-                        (try self.termToExpr(after_parent)) orelse return null,
-                    }),
-                    inner,
-                )) orelse return null;
-            }
-            inner = outer;
         }
         return label;
+    }
+
+    /// An argument of a node and the reference proving how it moved.
+    const Moved = struct { idx: u32, label: Ref };
+
+    /// One congruence through the node at `prefix`, between the roots
+    /// `before` and `after`, citing every argument in `moved`. The line
+    /// is written at the parameters beneath the node, and a result whose
+    /// context is smaller than the node's own is widened to it. `base`
+    /// are the parameters at the root; on return the current ones are
+    /// the node's.
+    fn liftThrough(
+        self: *Lowerer,
+        base: []const ExprId,
+        before: *const egraph.Term,
+        after: *const egraph.Term,
+        prefix: []const u32,
+        moved: []const Moved,
+    ) !?Ref {
+        const before_parent = termAt(before, prefix) orelse return null;
+        const after_parent = termAt(after, prefix) orelse return null;
+        const outer = (try self.paramsAt(base, before, prefix)) orelse
+            return null;
+        self.params = outer;
+        const inner = try self.paramsUnderTerm(before_parent);
+        self.params = inner;
+        const label = (try self.emitParentCongruence(
+            before_parent,
+            after_parent,
+            moved,
+        )) orelse return null;
+        self.params = outer;
+        if (outer.ptr == inner.ptr) return label;
+        const relation = self.relationForTerm(before_parent) orelse
+            return null;
+        return try self.widen(
+            label,
+            try self.theorem.interner.internApp(relation.rel_term_id, &.{
+                (try self.termToExpr(before_parent)) orelse return null,
+                (try self.termToExpr(after_parent)) orelse return null,
+            }),
+            inner,
+        );
     }
 
     fn sortOfExpr(self: *Lowerer, expr: ExprId) ?[]const u8 {
@@ -1310,14 +1329,14 @@ pub const Lowerer = struct {
         return labels;
     }
 
-    /// One `@congr` application: `rel(f(..a..), f(..b..))` from the child
-    /// proof at `changed_idx` and `refl` lines for every other regular arg.
+    /// One `@congr` application: `rel(f(..a..), f(..b..))` from the proof
+    /// of each argument in `moved` and `refl` lines for every other
+    /// regular arg.
     fn emitCongruence(
         self: *Lowerer,
         before_parent: *const egraph.Term,
         after_parent: *const egraph.Term,
-        changed_idx: u32,
-        child_label: Ref,
+        moved: []const Moved,
     ) !?Ref {
         const app = switch (self.eg.nodes.items[before_parent.node].node) {
             .app => |app| app,
@@ -1328,11 +1347,12 @@ pub const Lowerer = struct {
         const decl = &self.context.env.terms.items[app.term_id];
 
         var ref_labels: std.ArrayListUnmanaged(Ref) = .empty;
-        for (decl.args, 0..) |arg_info, idx| {
+        args: for (decl.args, 0..) |arg_info, idx| {
             if (arg_info.bound) continue;
-            if (idx == changed_idx) {
-                try ref_labels.append(self.work, child_label);
-                continue;
+            for (moved) |entry| {
+                if (entry.idx != idx) continue;
+                try ref_labels.append(self.work, entry.label);
+                continue :args;
             }
             // Unchanged sibling: refl for the argument's sort.
             const sibling = before_parent.children[idx].?;
@@ -2395,25 +2415,25 @@ pub const Lowerer = struct {
         );
     }
 
+    /// The congruence through one node citing `moved`. A bag takes one
+    /// member at a time (see `parksArguments`).
     fn emitParentCongruence(
         self: *Lowerer,
         before_parent: *const egraph.Term,
         after_parent: *const egraph.Term,
-        changed_idx: u32,
-        child_label: Ref,
+        moved: []const Moved,
     ) !?Ref {
         return switch (self.eg.nodes.items[before_parent.node].node) {
-            .bag => try self.emitBagCongruence(
+            .bag => if (moved.len == 1) try self.emitBagCongruence(
                 before_parent,
                 after_parent,
-                changed_idx,
-                child_label,
-            ),
+                moved[0].idx,
+                moved[0].label,
+            ) else null,
             else => try self.emitCongruence(
                 before_parent,
                 after_parent,
-                changed_idx,
-                child_label,
+                moved,
             ),
         };
     }
@@ -2897,12 +2917,152 @@ pub const Lowerer = struct {
     /// the one below, and every step lands at or below the top frame's
     /// prefix — so while a frame is open nothing above its prefix moves,
     /// and lifting its label later needs only its own start snapshot.
+    ///
+    /// A node's congruence line is written once, citing every argument
+    /// that moved: a frame the chain leaves for another argument of the
+    /// same node is `parked` on that node's frame, and the line through
+    /// the node waits until the chain leaves the node (see `settle`).
     const Frame = struct {
         prefix: []const u32,
         start_root: *const egraph.Term,
         start_expr: ExprId,
         label: ?Ref,
+        /// Finished frames one argument below this one, in the order
+        /// they opened, whose labels the frame's label does not yet
+        /// cover.
+        parked: std.ArrayListUnmanaged(Frame) = .empty,
     };
+
+    /// Whether the node at `prefix` takes its arguments' proofs in one
+    /// congruence line. A bag is lifted through member by member, down
+    /// its comb (see `emitBagCongruence`).
+    fn parksArguments(
+        self: *Lowerer,
+        root: *const egraph.Term,
+        prefix: []const u32,
+    ) bool {
+        const term = termAt(root, prefix) orelse return false;
+        return self.eg.nodes.items[term.node].node == .app;
+    }
+
+    /// Leave `child`, a finished frame one argument below `host`, for the
+    /// host's congruence line. A later run in an argument already parked
+    /// joins onto the earlier one.
+    fn park(
+        self: *Lowerer,
+        host: *Frame,
+        child: Frame,
+        current: *const egraph.Term,
+    ) !bool {
+        const at = host.prefix.len;
+        for (host.parked.items) |*earlier| {
+            if (earlier.prefix[at] != child.prefix[at]) continue;
+            return try self.joinAtFrame(earlier, child.label.?, current);
+        }
+        try host.parked.append(self.work, child);
+        return true;
+    }
+
+    /// Write the congruence line `frame` owes its parked arguments, from
+    /// the node as it stood when the first of them opened to the running
+    /// root `current`, and join it onto the frame's label.
+    fn settle(
+        self: *Lowerer,
+        frame: *Frame,
+        current: *const egraph.Term,
+    ) !bool {
+        const parked = frame.parked.items;
+        if (parked.len == 0) return true;
+        const moved = try self.work.alloc(Moved, parked.len);
+        for (parked, moved) |child, *out| out.* = .{
+            .idx = child.prefix[frame.prefix.len],
+            .label = child.label.?,
+        };
+        const before = parked[0].start_root;
+        frame.parked.clearRetainingCapacity();
+        const base = self.params;
+        const label = try self.liftThrough(
+            base,
+            before,
+            current,
+            frame.prefix,
+            moved,
+        );
+        self.params = base;
+        return try self.joinAtFrame(frame, label orelse return false, current);
+    }
+
+    /// Fold the top frame, which the chain is leaving, into the node
+    /// that holds what comes next: the one at depth `shared` of its
+    /// prefix, or the frame below's when that lies deeper. Where that
+    /// node takes its arguments in one line the frame is parked on it;
+    /// otherwise it is lifted through and joined there.
+    fn foldTop(
+        self: *Lowerer,
+        frames: *std.ArrayListUnmanaged(Frame),
+        shared: usize,
+        current: *const egraph.Term,
+    ) !bool {
+        const top_at = frames.items.len - 1;
+        if (!try self.settle(&frames.items[top_at], current)) return false;
+        const top = frames.items[top_at];
+        const below_len = frames.items[top_at - 1].prefix.len;
+        // A frame opens only where later joins are expressible.
+        var host = @max(shared, below_len);
+        var host_expr: ?ExprId = null;
+        while (host > below_len) : (host -= 1) {
+            host_expr = try self.frameStartExpr(
+                top.start_root,
+                top.prefix[0..host],
+            );
+            if (host_expr != null) break;
+        }
+        if (self.parksArguments(top.start_root, top.prefix[0..host])) {
+            const lifted = (try self.liftFrameTo(
+                top,
+                host + 1,
+                current,
+            )) orelse return false;
+            const argument = termAt(top.start_root, top.prefix[0 .. host + 1]) orelse
+                return false;
+            const child: Frame = .{
+                .prefix = top.prefix[0 .. host + 1],
+                .start_root = top.start_root,
+                .start_expr = (try self.termToExpr(argument)) orelse
+                    return false,
+                .label = lifted,
+            };
+            frames.items.len -= 1;
+            if (host > below_len) try frames.append(self.work, .{
+                .prefix = top.prefix[0..host],
+                .start_root = top.start_root,
+                .start_expr = host_expr.?,
+                .label = null,
+            });
+            return try self.park(
+                &frames.items[frames.items.len - 1],
+                child,
+                current,
+            );
+        }
+        const lifted = (try self.liftFrameTo(top, host, current)) orelse
+            return false;
+        if (host > below_len) {
+            frames.items[top_at] = .{
+                .prefix = top.prefix[0..host],
+                .start_root = top.start_root,
+                .start_expr = host_expr.?,
+                .label = lifted,
+            };
+            return true;
+        }
+        frames.items.len -= 1;
+        return try self.joinAtFrame(
+            &frames.items[frames.items.len - 1],
+            lifted,
+            current,
+        );
+    }
 
     /// Lift a frame's label from its own prefix up to depth `target`,
     /// one congruence per level, between the frame's start snapshot and
@@ -3029,46 +3189,19 @@ pub const Lowerer = struct {
             // silent replacement happens inside the top frame's subtree
             // and later lifts pair spines whose gaps all normalize away.
             const absorbed = try self.stepAbsorbed(step);
-            // Fold frames the step's position has left behind: each is
-            // lifted to the deepest prefix it still shares with the step
-            // (and reopened there), or joined into the frame below.
+            // Fold the frames the step's position has left behind.
             while (true) {
                 const top = frames.items[frames.items.len - 1];
                 const lcp = lcpLen(top.prefix, step.position);
                 if (lcp == top.prefix.len) break;
-                const below_len =
-                    frames.items[frames.items.len - 2].prefix.len;
-                var target = @max(lcp, below_len);
-                var reopen_expr: ?ExprId = null;
-                while (target > below_len) : (target -= 1) {
-                    reopen_expr = try self.frameStartExpr(
-                        top.start_root,
-                        top.prefix[0..target],
-                    );
-                    if (reopen_expr != null) break;
-                }
-                const lifted = (try self.liftFrameTo(
-                    top,
-                    target,
-                    current,
-                )) orelse return .failed;
-                if (target > below_len) {
-                    frames.items[frames.items.len - 1] = .{
-                        .prefix = top.prefix[0..target],
-                        .start_root = top.start_root,
-                        .start_expr = reopen_expr.?,
-                        .label = lifted,
-                    };
-                    break;
-                }
-                frames.items.len -= 1;
-                if (!try self.joinAtFrame(
-                    &frames.items[frames.items.len - 1],
-                    lifted,
-                    current,
-                )) return .failed;
+                if (!try self.foldTop(&frames, lcp, current)) return .failed;
             }
             if (absorbed) {
+                // A step on the top frame's own node replaces the node:
+                // what its arguments are owed is written while it stands.
+                const top = &frames.items[frames.items.len - 1];
+                if (step.position.len == top.prefix.len and
+                    !try self.settle(top, current)) return .failed;
                 current = next;
                 current_expr = (try self.termToExpr(next)) orelse {
                     return .failed;
@@ -3103,11 +3236,11 @@ pub const Lowerer = struct {
                     .label = step_label,
                 });
             } else {
-                if (!try self.joinAtFrame(
-                    &frames.items[frames.items.len - 1],
-                    step_label,
-                    next,
-                )) return .failed;
+                const top = &frames.items[frames.items.len - 1];
+                if (!try self.settle(top, current)) return .failed;
+                if (!try self.joinAtFrame(top, step_label, next)) {
+                    return .failed;
+                }
             }
             current = next;
             current_expr = (try self.termToExpr(next)) orelse return .failed;
@@ -3115,20 +3248,9 @@ pub const Lowerer = struct {
         }
         // Fold everything still open down into the root frame.
         while (frames.items.len > 1) {
-            const top = frames.items[frames.items.len - 1];
-            const below_len = frames.items[frames.items.len - 2].prefix.len;
-            const lifted = (try self.liftFrameTo(
-                top,
-                below_len,
-                current,
-            )) orelse return .failed;
-            frames.items.len -= 1;
-            if (!try self.joinAtFrame(
-                &frames.items[frames.items.len - 1],
-                lifted,
-                current,
-            )) return .failed;
+            if (!try self.foldTop(&frames, 0, current)) return .failed;
         }
+        if (!try self.settle(&frames.items[0], current)) return .failed;
         var chain_label = frames.items[0].label;
         if (current_expr != end_expr and
             !(try self.acuiAbsorbs(

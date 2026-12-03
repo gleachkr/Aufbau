@@ -142,6 +142,32 @@ test "conversion in a frame: a line that states a step is cited, not written aga
     try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
 }
 
+test "conversion in a frame: two arguments that change share one congruence line" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mm0_src = theory ++
+        \\theorem main (G: hyps) (a b c d: obj)
+        \\  (h1: $ entails G (eq a b) $) (h2: $ entails G (eq c d) $):
+        \\  $ entails G (iff (mem a c) (mem b d)) $;
+    ;
+    const proof_src =
+        \\main
+        \\----
+        \\goal: $ entails G (iff (mem a c) (mem b d)) $ by conversion?
+        \\
+    ;
+    var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
+    defer found.deinit();
+    try std.testing.expectEqual(types.SearchStatus.found, found.status);
+    // Lifting each argument on its own takes two reflexivity lines, two
+    // congruence lines and a transitivity line.
+    try std.testing.expectEqualStrings(
+        "mem_congr [#1, #2]",
+        found.items[0].replacement,
+    );
+    try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
+}
+
 test "conversion in a frame: a line at another context is not a fact" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

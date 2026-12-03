@@ -52,6 +52,11 @@ This file records notable user-facing changes to Aufbau. The project follows
   where it used to derive the step again. With `c: g ∘ f ∘ x = g ∘ f ∘ y`
   written, a proof passing from one side to the other cites `c`; it wrote
   `g = g` and a congruence line from `f ∘ x = f ∘ y` before.
+- `conversion?` writes one congruence line where several arguments of a
+  term change. From `a = b` and `c = d` it proves `a + c = b + d` by the
+  congruence of `+` alone; it used to change one argument at a time, with
+  a reflexivity line for the other and a transitivity line to join the
+  two.
 - The `mac lane` web demo is rewritten. It now presents categories with
   arrows only, as Mac Lane does, and proves Lambek's lemma: the structure
   map of an initial algebra is an isomorphism, and so monic. The earlier
