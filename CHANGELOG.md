@@ -23,6 +23,14 @@ This file records notable user-facing changes to Aufbau. The project follows
 - In a search under a context, rules that are both `@rewrite` and
   `@conversion` or `@compute` take part without lines of their own: the
   line check normalizes with them.
+- `conversion?` reads a relation through its definition. When equality of
+  sets is defined as `cv a = cv b`, a line about `cv a` and `cv b` serves
+  where one about `a` and `b` is wanted, and the other way round, as the
+  line check already allowed. `cv` needs no `@congr` rule, and nothing is
+  annotated. In a search under a context, a line stating a bare relation
+  that is defined as a statement at the empty context is used as that
+  statement. `docs/rewrite_system.md` has a new section, *A relation that
+  is a definition*.
 
 ### Changed
 

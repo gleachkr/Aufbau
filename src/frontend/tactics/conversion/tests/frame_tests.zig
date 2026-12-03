@@ -976,6 +976,128 @@ test "conversion in a frame: without a weaken rule a smaller context is not used
     try std.testing.expect(found.status != types.SearchStatus.found);
 }
 
+// Equality of objects is equality of their classes, by definition, and
+// `ceq0` is equality of classes at the empty context.
+const image_theory =
+    \\delimiter $ ( ) $;
+    \\sort obj;
+    \\sort cls;
+    \\sort fml;
+    \\sort hyps;
+    \\provable sort seq;
+    \\term cv (a: obj): cls;
+    \\term ceq (A B: cls): fml;
+    \\def eq (a b: obj): fml = $ ceq (cv a) (cv b) $;
+    \\term iff (p q: fml): fml;
+    \\term mem (a: obj) (B: cls): fml;
+    \\term emp: hyps;
+    \\term one (p: fml): hyps;
+    \\term heq (G H: hyps): seq;
+    \\term entails (G: hyps) (p: fml): seq;
+    \\def ceq0 (A B: cls): seq = $ entails emp (ceq A B) $;
+    \\--| @relation hyps heq heq_refl heq_trans heq_sym _
+    \\axiom heq_refl (G: hyps): $ heq G G $;
+    \\axiom heq_trans (G H K: hyps): $ heq G H $ > $ heq H K $ > $ heq G K $;
+    \\axiom heq_sym (G H: hyps): $ heq G H $ > $ heq H G $;
+    \\--| @acui cat_assoc cat_comm emp cat_idem
+    \\term cat (G H: hyps): hyps;
+    \\axiom cat_assoc (a b c: hyps): $ heq (cat (cat a b) c) (cat a (cat b c)) $;
+    \\axiom cat_comm (a b: hyps): $ heq (cat a b) (cat b a) $;
+    \\axiom cat_idem (a: hyps): $ heq (cat a a) a $;
+    \\--| @relation cls ceq0 ceq0_refl ceq0_trans ceq0_sym _
+    \\axiom ceq0_refl (A: cls): $ ceq0 A A $;
+    \\axiom ceq0_sym (A B: cls): $ ceq0 A B $ > $ ceq0 B A $;
+    \\axiom ceq0_trans (A B C: cls): $ ceq0 A B $ > $ ceq0 B C $ > $ ceq0 A C $;
+    \\--| @relation cls ceq ceq_refl ceq_trans ceq_sym _
+    \\axiom ceq_refl (G: hyps) (A: cls): $ entails G (ceq A A) $;
+    \\axiom ceq_sym (G: hyps) (A B: cls): $ entails G (ceq A B) $ > $ entails G (ceq B A) $;
+    \\axiom ceq_trans (G: hyps) (A B C: cls):
+    \\  $ entails G (ceq A B) $ > $ entails G (ceq B C) $ > $ entails G (ceq A C) $;
+    \\--| @relation obj eq eq_refl eq_trans eq_sym _
+    \\axiom eq_refl (G: hyps) (a: obj): $ entails G (eq a a) $;
+    \\axiom eq_sym (G: hyps) (a b: obj): $ entails G (eq a b) $ > $ entails G (eq b a) $;
+    \\axiom eq_trans (G: hyps) (a b c: obj):
+    \\  $ entails G (eq a b) $ > $ entails G (eq b c) $ > $ entails G (eq a c) $;
+    \\--| @relation fml iff iff_refl iff_trans iff_sym iff_mp
+    \\axiom iff_refl (G: hyps) (p: fml): $ entails G (iff p p) $;
+    \\axiom iff_sym (G: hyps) (p q: fml): $ entails G (iff p q) $ > $ entails G (iff q p) $;
+    \\axiom iff_trans (G: hyps) (p q r: fml):
+    \\  $ entails G (iff p q) $ > $ entails G (iff q r) $ > $ entails G (iff p r) $;
+    \\axiom iff_mp (G: hyps) (p q: fml):
+    \\  $ entails G (iff p q) $ > $ entails G p $ > $ entails G q $;
+    \\--| @congr
+    \\axiom mem_congr (G: hyps) (a a2: obj) (B B2: cls):
+    \\  $ entails G (eq a a2) $ > $ entails G (ceq B B2) $ >
+    \\  $ entails G (iff (mem a B) (mem a2 B2)) $;
+    \\--| @conversion hypothesis
+    \\axiom ax (G: hyps) (p: fml): $ entails (cat G (one p)) p $;
+    \\--| @conversion weaken
+    \\axiom weaken (G H: hyps) (p: fml): $ entails G p $ > $ entails (cat G H) p $;
+    \\
+;
+
+fn imageCase(
+    comptime statement: []const u8,
+    comptime goal: []const u8,
+) [2][]const u8 {
+    return .{
+        image_theory ++ moved ++ "theorem main " ++ statement ++ ":\n  $ " ++ goal ++ " $;\n",
+        "main\n----\ngoal: $ " ++ goal ++ " $ by conversion?\n",
+    };
+}
+
+test "conversion in a frame: a relation defined at the images of its sides, the images equal by two lines" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const case = imageCase(
+        "(G: hyps) (a b: obj) (C D: cls)\n" ++
+            "  (h1: $ entails G (ceq (cv a) D) $) (h2: $ entails G (ceq (cv b) D) $)\n" ++
+            "  (h3: $ entails G (mem a C) $)",
+        "entails G (mem b C)",
+    );
+    try expectFound(&arena, case[0], case[1], &.{
+        "goal_2: $ entails G (ceq (cv a) (cv b)) $ by ceq_trans [#1, goal_1]",
+        "by mem_congr [goal_2, ceq_refl []]",
+    });
+}
+
+test "conversion in a frame: a hypothesis of the context about the images of two terms" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const goal = "entails (cat (one (ceq (cv a) (cv b))) (one (mem a C))) (mem b C)";
+    const case = imageCase("(a b: obj) (C: cls)", goal);
+    try expectFound(&arena, case[0], case[1], &.{ "by ax", "by mem_congr [goal_1, ceq_refl []]" });
+}
+
+test "conversion in a frame: a relation defined as a statement at the empty context is read there" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // h1 is `entails emp (ceq (cv a) (cv b))` by definition: a fact of
+    // the frame at the empty context, which is every context's part.
+    const case = imageCase(
+        "(G: hyps) (a b: obj) (C: cls) (p: fml)\n" ++
+            "  (h1: $ ceq0 (cv a) (cv b) $) (h2: $ entails (cat G (one p)) (mem a C) $)",
+        "entails (cat G (one p)) (mem b C)",
+    );
+    try expectFound(&arena, case[0], case[1], &.{
+        "goal_1: $ entails (cat G (one p)) (ceq (cv a) (cv b)) $ by weaken [#1]",
+        "by mem_congr [goal_1, ceq_refl []]",
+    });
+}
+
+test "conversion in a frame: a statement at the empty context serves a context that is a variable" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const case = imageCase(
+        "(G: hyps) (a b: obj) (C: cls)\n" ++
+            "  (h1: $ ceq0 (cv a) (cv b) $) (h2: $ entails G (mem a C) $)",
+        "entails G (mem b C)",
+    );
+    try expectFound(&arena, case[0], case[1], &.{
+        "goal_1: $ entails G (ceq (cv a) (cv b)) $ by weaken [#1]",
+    });
+}
+
 test "conversion in a frame: fact rules declared before the relation serve its frame" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

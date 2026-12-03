@@ -885,6 +885,186 @@ test "conversion? cites an equation between terms no @congr rule lifts through" 
     try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
 }
 
+// `seq a b` is `ceq (cv a) (cv b)` by definition: a line stating one
+// states the other, and `conversion?` reads it so, as the checker does.
+const image_prelude =
+    \\delimiter $ ( ) $;
+    \\provable sort wff;
+    \\sort set;
+    \\sort class;
+    \\term iff (p q: wff): wff;
+    \\term cv (a: set): class;
+    \\term cw (a: set): class;
+    \\term ceq (A B: class): wff;
+    \\term el (a: set) (A: class): wff;
+    \\term sub (A B: class): wff;
+    \\--| @relation wff iff iff_refl iff_trans iff_symm mpbi
+    \\axiom iff_refl (a: wff): $ iff a a $;
+    \\axiom iff_trans (a b c: wff) (h1: $ iff a b $) (h2: $ iff b c $): $ iff a c $;
+    \\axiom iff_symm (a b: wff) (h: $ iff a b $): $ iff b a $;
+    \\axiom mpbi (a b: wff) (h1: $ iff a b $) (h2: $ a $): $ b $;
+    \\--| @relation class ceq ceq_refl ceq_trans ceq_symm _
+    \\axiom ceq_refl (A: class): $ ceq A A $;
+    \\axiom ceq_trans (A B C: class) (h1: $ ceq A B $) (h2: $ ceq B C $): $ ceq A C $;
+    \\axiom ceq_symm (A B: class) (h: $ ceq A B $): $ ceq B A $;
+    \\--| @congr
+    \\axiom sub_congr (A B C D: class) (h1: $ ceq A B $) (h2: $ ceq C D $):
+    \\  $ iff (sub A C) (sub B D) $;
+    \\
+;
+
+const image_relation =
+    \\def seq (a b: set): wff = $ ceq (cv a) (cv b) $;
+    \\
+;
+
+// Not at the images of one term: an equation of classes says nothing
+// of the sets.
+const mixed_relation =
+    \\def seq (a b: set): wff = $ ceq (cv a) (cw b) $;
+    \\
+;
+
+const set_relation =
+    \\--| @relation set seq seq_refl seq_trans seq_symm _
+    \\axiom seq_refl (a: set): $ seq a a $;
+    \\axiom seq_trans (a b c: set) (h1: $ seq a b $) (h2: $ seq b c $): $ seq a c $;
+    \\axiom seq_symm (a b: set) (h: $ seq a b $): $ seq b a $;
+    \\--| @congr
+    \\axiom el_congr (a b: set) (A B: class) (h1: $ seq a b $) (h2: $ ceq A B $):
+    \\  $ iff (el a A) (el b B) $;
+    \\
+;
+
+const image_theory = image_prelude ++ image_relation ++ set_relation;
+
+fn expectImageProof(
+    comptime theory_src: []const u8,
+    comptime statement: []const u8,
+    comptime goal: []const u8,
+    cited: []const []const u8,
+) !void {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mm0_src = theory_src ++ "theorem main " ++ statement ++ ": $ " ++ goal ++ " $;\n";
+    const proof_src = "main\n----\ngoal: $ " ++ goal ++ " $ by conversion?\n";
+    var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
+    defer found.deinit();
+    try std.testing.expectEqual(types.SearchStatus.found, found.status);
+    for (cited) |needle| {
+        try std.testing.expect(
+            std.mem.indexOf(u8, found.items[0].replacement, needle) != null,
+        );
+    }
+    try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
+}
+
+test "conversion? reads a relation through its definition: a line about the images where the sides are wanted" {
+    // h1 relates `cv a` and `cv b`; `el_congr` wants `seq a b`, which is
+    // that statement.
+    try expectImageProof(
+        image_theory,
+        "(a b: set) (A: class) (h1: $ ceq (cv a) (cv b) $) (h2: $ el a A $)",
+        "el b A",
+        &.{"el_congr [#1, ceq_refl []]"},
+    );
+}
+
+test "conversion? reads a relation through its definition: a line about the sides where the images are wanted" {
+    // `cv` has no @congr rule and needs none: h1 is the line `sub_congr`
+    // wants.
+    try expectImageProof(
+        image_theory,
+        "(a b: set) (C: class) (h1: $ seq a b $) (h2: $ sub (cv a) C $)",
+        "sub (cv b) C",
+        &.{"sub_congr [#1, ceq_refl []]"},
+    );
+}
+
+test "conversion? reads a relation through its definition: the images are equal by several lines" {
+    // No line relates `cv a` and `cv b`: two lines meet at `C`. The line
+    // that joins them is the one `el_congr` cites.
+    try expectImageProof(
+        image_theory,
+        "(a b: set) (A C: class) (h1: $ ceq (cv a) C $) (h2: $ ceq (cv b) C $) (h3: $ el a A $)",
+        "el b A",
+        &.{
+            "goal_2: $ ceq (cv a) (cv b) $ by ceq_trans [#1, goal_1]",
+            "el_congr [goal_2, ceq_refl []]",
+        },
+    );
+}
+
+test "conversion? reads a relation through its definition: a goal that states it" {
+    try expectImageProof(
+        image_theory,
+        "(a b: set) (C: class) (h1: $ ceq (cv a) C $) (h2: $ ceq (cv b) C $)",
+        "seq a b",
+        &.{"goal: $ seq a b $ by ceq_trans [#1, goal_1]"},
+    );
+}
+
+const image_rewrites = image_theory ++
+    \\term g (a: set): set;
+    \\--| @congr
+    \\axiom g_congr (a b: set) (h: $ seq a b $): $ seq (g a) (g b) $;
+    \\--| @conversion ltr
+    \\axiom g_drop (a: set): $ seq (g a) a $;
+    \\
+;
+
+test "conversion? reads a relation through its definition: rewrites of the sides on either hand" {
+    // The join of `g a` and `g b` stands between two rewrites of sets.
+    try expectImageProof(
+        image_rewrites,
+        "(a b: set) (A C: class) (h1: $ ceq (cv (g b)) C $) (h2: $ ceq (cv (g a)) C $) (h3: $ el a A $)",
+        "el (g (g b)) A",
+        &.{ "by g_drop", "by ceq_trans", "by el_congr" },
+    );
+}
+
+test "conversion? reads a relation through its definition: a line about the images in a chain written backwards" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // The chain is written from the goal's side, where h1 stands as it
+    // is stated: it is cited, and not turned round twice.
+    const mm0_src = image_rewrites ++
+        \\theorem main (a b: set) (A: class)
+        \\  (h1: $ ceq (cv (g b)) (cv (g a)) $) (h2: $ el a A $): $ el (g (g b)) A $;
+    ;
+    const proof_src =
+        \\main
+        \\----
+        \\goal: $ el (g (g b)) A $ by conversion?
+        \\
+    ;
+    var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
+    defer found.deinit();
+    try std.testing.expectEqual(types.SearchStatus.found, found.status);
+    const replacement = found.items[0].replacement;
+    try std.testing.expect(std.mem.indexOf(u8, replacement, "by seq_trans [goal_2, #1]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, replacement, "ceq_symm") == null);
+    try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
+}
+
+test "conversion? does not read a relation as one of images when its definition is not" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mm0_src = image_prelude ++ mixed_relation ++ set_relation ++
+        \\theorem main (a b: set) (A: class) (h1: $ ceq (cv a) (cv b) $) (h2: $ el a A $):
+        \\  $ el b A $;
+    ;
+    const proof_src =
+        \\main
+        \\----
+        \\goal: $ el b A $ by conversion?
+        \\
+    ;
+    var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
+    defer found.deinit();
+    try std.testing.expect(found.status != types.SearchStatus.found);
+}
+
 test "conversion? tolerates a self-referential local equation" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

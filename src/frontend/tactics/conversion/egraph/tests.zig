@@ -574,7 +574,7 @@ test "dep gate admits via a ground union and extraction cites the avoiding repre
             // The restricted binding extracts under the avoid-mask.
             try testing.expect(termEql(&eg, step.bindings[1].?.term, c));
         },
-        .pool_equation, .ac_flatten => {},
+        .pool_equation, .ac_flatten, .image => {},
     };
     try testing.expect(saw_rule);
 }
@@ -1350,7 +1350,7 @@ test "pool-equation bag terms explain through a splice twin" {
             if (pool_idx == 0) saw_h1 = true;
             if (pool_idx == 1) saw_h2 = true;
         },
-        .rule => {},
+        .rule, .image => {},
     };
     try testing.expect(saw_flatten);
     try testing.expect(saw_h1);
@@ -2424,4 +2424,137 @@ test "a bare-binder fold target already in the node's class is a no-op, not a se
     const stats = try eg.saturate(&CANCEL_FOLDS, .{});
     try testing.expectEqual(@as(usize, 0), stats.fold_applied);
     try testing.expect(eg.fold_consumed.contains(sum.node));
+}
+
+const CV: u32 = 46;
+
+test "egraph joins two terms whose images are one class and explains the join by the images" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    var eg = EGraph.init(arena_state.allocator());
+    try eg.image_heads.put(eg.allocator, CV, {});
+
+    const x = try tLeaf(&eg, 1);
+    const y = try tLeaf(&eg, 2);
+    const c = try tLeaf(&eg, 3);
+    const cx = try tApp1(&eg, CV, x);
+    const cy = try tApp1(&eg, CV, y);
+    // cv x = c and cv y = c: no equation relates x and y.
+    _ = try eg.merge(
+        termClassOf(&eg, cx),
+        termClassOf(&eg, c),
+        .{ .pool_equation = .{ .pool_index = 0, .lhs = cx, .rhs = c } },
+    );
+    _ = try eg.merge(
+        termClassOf(&eg, cy),
+        termClassOf(&eg, c),
+        .{ .pool_equation = .{ .pool_index = 1, .lhs = cy, .rhs = c } },
+    );
+    _ = try eg.saturate(&.{}, .{});
+    try testing.expect(eg.sameClass(termClassOf(&eg, x), termClassOf(&eg, y)));
+
+    // One step from x to y; what proves it is the chain from cv x to
+    // cv y through the two equations, as it stood before the join.
+    const steps = (try eg.explain(&.{}, x, y, .{})) orelse {
+        return error.ExpectedExplanation;
+    };
+    try testing.expectEqual(@as(usize, 1), steps.len);
+    try testing.expect(steps[0].source == .image);
+    try testing.expect(!steps[0].needs_symm);
+    try expectValidChain(&eg, x, y, steps);
+    const images = steps[0].premises[0];
+    try testing.expect(termEql(&eg, images.from, cx));
+    try testing.expect(termEql(&eg, images.to, cy));
+    try testing.expectEqual(@as(usize, 2), images.steps.len);
+    try testing.expectEqual(@as(u32, 0), images.steps[0].source.pool_equation);
+    try testing.expect(!images.steps[0].needs_symm);
+    try testing.expectEqual(@as(u32, 1), images.steps[1].source.pool_equation);
+    try testing.expect(images.steps[1].needs_symm);
+    try expectValidChain(&eg, cx, cy, images.steps);
+
+    // The images are equal by the same two equations, whichever way the
+    // route to them goes: never by the join they gave.
+    const lifted = (try eg.explain(&.{}, cx, cy, .{})) orelse {
+        return error.ExpectedExplanation;
+    };
+    try expectValidChain(&eg, cx, cy, lifted);
+}
+
+test "egraph explains joins through one image as one join" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    var eg = EGraph.init(arena_state.allocator());
+    try eg.image_heads.put(eg.allocator, CV, {});
+
+    // cv m is built first: both joins are made with m.
+    const m = try tLeaf(&eg, 1);
+    const x = try tLeaf(&eg, 2);
+    const y = try tLeaf(&eg, 3);
+    const cm = try tApp1(&eg, CV, m);
+    const cx = try tApp1(&eg, CV, x);
+    const cy = try tApp1(&eg, CV, y);
+    _ = try eg.merge(
+        termClassOf(&eg, cx),
+        termClassOf(&eg, cy),
+        .{ .pool_equation = .{ .pool_index = 0, .lhs = cx, .rhs = cy } },
+    );
+    _ = try eg.merge(
+        termClassOf(&eg, cx),
+        termClassOf(&eg, cm),
+        .{ .pool_equation = .{ .pool_index = 1, .lhs = cx, .rhs = cm } },
+    );
+    _ = try eg.saturate(&.{}, .{});
+    try testing.expect(eg.sameClass(termClassOf(&eg, x), termClassOf(&eg, y)));
+
+    // x and y are equal because cv x and cv y are, which one equation
+    // says: the proof does not go round by m.
+    const steps = (try eg.explain(&.{}, x, y, .{})) orelse {
+        return error.ExpectedExplanation;
+    };
+    try testing.expectEqual(@as(usize, 1), steps.len);
+    try testing.expect(steps[0].source == .image);
+    try expectValidChain(&eg, x, y, steps);
+    const images = steps[0].premises[0];
+    try testing.expectEqual(@as(usize, 1), images.steps.len);
+    try testing.expectEqual(@as(u32, 0), images.steps[0].source.pool_equation);
+    try expectValidChain(&eg, cx, cy, images.steps);
+}
+
+test "egraph does not prove two images equal from the join their being equal made" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    var eg = EGraph.init(arena_state.allocator());
+    try eg.image_heads.put(eg.allocator, CV, {});
+
+    const a = try tLeaf(&eg, 1);
+    const c = try tLeaf(&eg, 2);
+    const p = try tLeaf(&eg, 3);
+    const z = try tLeaf(&eg, 4);
+    const ca = try tApp1(&eg, CV, a);
+    const cc = try tApp1(&eg, CV, c);
+    const equations = [_][2]*const Term{ .{ z, ca }, .{ ca, p }, .{ z, p }, .{ cc, z } };
+    for (equations, 0..) |sides, idx| {
+        _ = try eg.merge(
+            termClassOf(&eg, sides[0]),
+            termClassOf(&eg, sides[1]),
+            .{ .pool_equation = .{
+                .pool_index = @intCast(idx),
+                .lhs = sides[0],
+                .rhs = sides[1],
+            } },
+        );
+    }
+    _ = try eg.saturate(&.{}, .{});
+    try testing.expect(eg.sameClass(termClassOf(&eg, a), termClassOf(&eg, c)));
+
+    // From p to cv c: by z, as two equations say. Not to cv a and then
+    // to cv c because a and c are equal, which they are only because
+    // cv a and cv c were.
+    const steps = (try eg.explain(&.{}, p, cc, .{})) orelse {
+        return error.ExpectedExplanation;
+    };
+    try testing.expectEqual(@as(usize, 2), steps.len);
+    try testing.expectEqual(@as(u32, 2), steps[0].source.pool_equation);
+    try testing.expectEqual(@as(u32, 3), steps[1].source.pool_equation);
+    try expectValidChain(&eg, p, cc, steps);
 }

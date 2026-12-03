@@ -1091,6 +1091,48 @@ pub const RewriteRegistry = struct {
         return env.term_names.get(bundle.rel_term_name);
     }
 
+    /// The term a relation is defined at the images under: `cv` when
+    /// `seteq a b` is defined as `cv a = cv b`, the body stating the
+    /// relation of `cv`'s sort in the frame `frame_id`. A proof that the
+    /// images are related is then a proof that the sides are: the
+    /// checker reads one statement for the other. Null for a relation
+    /// that is no such definition.
+    pub fn relationImage(
+        self: *const RewriteRegistry,
+        env: *const GlobalEnv,
+        rel_term_id: u32,
+        frame_id: u32,
+    ) ?u32 {
+        if (rel_term_id >= env.terms.items.len) return null;
+        const term = &env.terms.items[rel_term_id];
+        if (!term.is_def or term.args.len != 2 or term.dummy_args.len != 0) return null;
+        if (term.args[0].bound or term.args[1].bound) return null;
+        const body = switch (term.body orelse return null) {
+            .app => |app| app,
+            .binder => return null,
+        };
+        if (body.args.len != 2) return null;
+        var head: ?u32 = null;
+        for (body.args, 0..) |arg, idx| {
+            const app = switch (arg) {
+                .app => |app| app,
+                .binder => return null,
+            };
+            if (app.args.len != 1) return null;
+            switch (app.args[0]) {
+                .binder => |binder| if (binder != idx) return null,
+                .app => return null,
+            }
+            if (head) |seen| {
+                if (seen != app.term_id) return null;
+            } else head = app.term_id;
+        }
+        if (head.? >= env.terms.items.len) return null;
+        const image_sort = env.terms.items[head.?].ret_sort_name;
+        if (self.relationTermAt(env, image_sort, frame_id) != body.term_id) return null;
+        return head;
+    }
+
     /// A template read as a relation statement.
     pub const Statement = struct {
         /// The frame it stands in; zero when the relation is stated bare.

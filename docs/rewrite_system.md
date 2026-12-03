@@ -277,6 +277,48 @@ fails with `MissingTransport`, naming the sort.
 A relation may also be stated under a context, as `G ⊢ a = b`. See
 *Relations in a frame* below; such a relation serves `conversion?` only.
 
+### A relation that is a definition
+
+A theory may define the relation of one sort through that of another:
+two sets are equal when the classes they name are.
+
+```
+term cv (a: set): class;
+def seq (a b: set): wff = $ cv a = cv b $;
+--| @relation set seq seq_refl seq_trans seq_sym _
+```
+
+`seq a b` and `cv a = cv b` are then one statement, and the line check
+accepts either where the other is asked for. `conversion?` reads the
+relation the same way:
+
+- A line stating `cv a = cv b` makes `a` and `b` equal, and is cited
+  where `seq a b` is wanted.
+- A line stating `seq a b` is cited where `cv a = cv b` is wanted, so
+  `cv` needs no `@congr` rule.
+- When several lines together make `cv a` and `cv b` equal, the proof
+  writes the line that states it and cites that.
+
+```
+h1: $ cv a = C $
+h2: $ cv b = C $
+h3: $ a ∈ A $
+l1: $ b ∈ A $ by conversion?
+```
+
+```
+l1_1: $ C = cv b $ by ceq_sym [h2]
+l1_2: $ cv a = cv b $ by ceq_trans [h1, l1_1]
+l1_3: $ a ∈ A ↔ b ∈ A $ by el_congr [l1_2, ceq_refl []]
+l1: $ b ∈ A $ by mpbi [l1_3, h3]
+```
+
+No annotation asks for this. The definition must have the shape
+`rel(f a, f b)`: `rel` the relation of the sort of `f a`, `f` one term of
+one argument, and `a`, `b` the definition's two arguments in that order.
+A relation defined any other way is used as it is declared and no
+further.
+
 ---
 
 ## `@rewrite`
@@ -1063,6 +1105,11 @@ it is stated in the call's frame and its context is the goal's:
 - a context with fewer members, when a `weaken` rule is declared.
 
 A line at a context with a member the goal's lacks is not a fact.
+
+A bare relation may be defined as a statement of the frame, as `A ≐ B`
+for `∅ ⊢ A = B`. A line stating it is a fact at the context its
+definition gives: here the empty one, which a `weaken` rule lifts to any
+other.
 
 A line at another spelling of the goal's context is cited as it stands,
 and the line check has to accept it there. That takes what any conversion

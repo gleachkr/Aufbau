@@ -113,8 +113,17 @@ pub fn paramFit(
     want: ExprId,
 ) !Fit {
     if (have == want) return .same;
+    // Neither need be headed by the combiner: the empty context against
+    // a variable. The weaken rule names the combiner then.
     const combiner = contextCombiner(context, theorem, have) orelse
-        contextCombiner(context, theorem, want) orelse return .no;
+        contextCombiner(context, theorem, want) orelse blk: {
+        const rule = (try factRule(work, context, frame, .weaken, param)) orelse return .no;
+        break :blk AcuiBag.Combiner.provable(
+            context.registry,
+            context.env,
+            rule.combiner,
+        ) orelse return .no;
+    };
     const had = try contextMembers(work, theorem, combiner, have);
     const wanted = try contextMembers(work, theorem, combiner, want);
     if (!combiner.law.isCommutative()) {
@@ -1244,6 +1253,26 @@ pub const Lowerer = struct {
                     redex_relation.sort_name,
                 )) orelse return null;
             },
+            // The line relating the images of the two sides is the line
+            // relating the sides: their relation is defined as that
+            // statement, and the checker reads one for the other.
+            .image => {
+                const images = step.premises[0];
+                label = (try self.emitEquation(images)) orelse return null;
+                if (step.needs_symm) {
+                    const relation = self.relationForTerm(images.from) orelse
+                        return null;
+                    label = (try self.emitLine(
+                        try self.relIds(
+                            relation,
+                            (try self.termToExpr(images.to)) orelse return null,
+                            (try self.termToExpr(images.from)) orelse return null,
+                        ),
+                        relation.symm_id,
+                        &.{label},
+                    )) orelse return null;
+                }
+            },
         }
 
         return try self.liftTo(
@@ -1308,31 +1337,38 @@ pub const Lowerer = struct {
                     )) orelse return null;
                 },
                 .equation => {
-                    const from_expr = (try self.termToExpr(premise.from)) orelse {
+                    labels[idx] = (try self.emitEquation(premise)) orelse
                         return null;
-                    };
-                    const relation = self.relationForTerm(premise.from) orelse {
-                        return null;
-                    };
-                    labels[idx] = switch (try self.emitChain(
-                        relation,
-                        premise.from,
-                        from_expr,
-                        to_expr,
-                        premise.steps,
-                    )) {
-                        .label => |label| label,
-                        .empty => (try self.emitLine(
-                            try self.relIds(relation, from_expr, from_expr),
-                            relation.refl_id,
-                            &.{},
-                        )) orelse return null,
-                        .failed => return null,
-                    };
                 },
             }
         }
         return labels;
+    }
+
+    /// The line proving an equational premise: its sub-chain, or `refl`
+    /// when the sides already coincide.
+    fn emitEquation(
+        self: *Lowerer,
+        premise: egraph.Step.PremiseProof,
+    ) EmitError!?Ref {
+        const from_expr = (try self.termToExpr(premise.from)) orelse return null;
+        const to_expr = (try self.termToExpr(premise.to)) orelse return null;
+        const relation = self.relationForTerm(premise.from) orelse return null;
+        return switch (try self.emitChain(
+            relation,
+            premise.from,
+            from_expr,
+            to_expr,
+            premise.steps,
+        )) {
+            .label => |label| label,
+            .empty => try self.emitLine(
+                try self.relIds(relation, from_expr, from_expr),
+                relation.refl_id,
+                &.{},
+            ),
+            .failed => null,
+        };
     }
 
     /// What a congruence line cites for an argument that stays as it is:
@@ -1357,6 +1393,7 @@ pub const Lowerer = struct {
             .leaf => return null,
             .bag => return null,
         };
+        if (moved.len == 1 and self.liftsAsStated(app.term_id)) return moved[0].label;
         const congr_rule = self.congrRule(app.term_id) orelse return null;
         const decl = &self.context.env.terms.items[app.term_id];
 
@@ -1454,6 +1491,13 @@ pub const Lowerer = struct {
             congr_rule,
             ref_labels,
         );
+    }
+
+    /// Whether a step beneath `head`, as its line states it, is the step
+    /// at `head` itself: the relation of the argument is defined as the
+    /// relation of the result at `head` (`EGraph.image_heads`).
+    fn liftsAsStated(self: *const Lowerer, head: u32) bool {
+        return self.eg.image_heads.contains(head);
     }
 
     /// The `@congr` rule lifting through `head`; null records the head
@@ -1610,6 +1654,9 @@ pub const Lowerer = struct {
             app.term_id,
             args,
         );
+        if (self.liftsAsStated(app.term_id)) {
+            return .{ .label = sub.label, .root = new_root };
+        }
         const congr_rule = self.congrRule(app.term_id) orelse return null;
         const decl = &self.context.env.terms.items[app.term_id];
         var ref_labels: std.ArrayListUnmanaged(Ref) = .empty;

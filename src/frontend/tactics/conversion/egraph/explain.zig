@@ -165,6 +165,11 @@ pub const Step = struct {
         /// multiset grouped differently; the lowering is a pure AC
         /// alignment (no theorem cited).
         ac_flatten,
+        /// `before` and `after` are related because their images under
+        /// an `EGraph.image_heads` term are: the one premise proves the
+        /// images related, and its line is the step's (the relation of
+        /// `before` and `after` is defined as that statement).
+        image,
     };
 
     /// Present when an endpoint of a `.rule` step is a bag: the member
@@ -769,7 +774,8 @@ pub const ExplainCtx = struct {
             // lifts through: equal children never joined them, and no
             // line could say they did.
             if (self.eg.congruenceAllowed(self.eg.nodes.items[from.node].node) and
-                self.childrenKnownEqual(from, to))
+                self.childrenKnownEqual(from, to) and
+                !self.imagesJoinedArguments(from.node, to.node))
             {
                 const mark = self.steps.items.len;
                 if (try self.alignChildren(from, to, pos)) return true;
@@ -824,9 +830,9 @@ pub const ExplainCtx = struct {
         // wander through expand/re-contract cycles the lowering then pays
         // for line by line; the weighted route states the same conversion
         // through the reductions, each cited as its rule is stated.
-        const path = (try self.weightedPath(from.node, to.node)) orelse {
-            return false;
-        };
+        const path = try self.fuseImages(
+            (try self.weightedPath(from.node, to.node)) orelse return false,
+        );
         const mark = self.steps.items.len;
         if (try self.processPath(from, to, path, pos)) return true;
         self.steps.shrinkRetainingCapacity(mark);
@@ -837,13 +843,54 @@ pub const ExplainCtx = struct {
         // holds the very sum being aligned). Retry with the forest's tree
         // route — a differently-shaped detour is exactly what escapes
         // the circularity.
-        const tree = (try self.forestPath(from.node, to.node)) orelse {
-            return false;
-        };
+        const tree = try self.fuseImages(
+            (try self.forestPath(from.node, to.node)) orelse return false,
+        );
         if (sameRoute(path, tree)) return false;
         if (try self.processPath(from, to, tree, pos)) return true;
         self.steps.shrinkRetainingCapacity(mark);
         return false;
+    }
+
+    /// `path` with each run of joins through one image node read as one
+    /// join. `x ~ c` because `f x ~ f c`, then `c ~ y` because
+    /// `f c ~ f y`, is `x ~ y` because `f x ~ f y`: the joins record that
+    /// the images were one class, not how, and the proof that `f x` and
+    /// `f y` are need not pass through `f c`.
+    fn fuseImages(
+        self: *ExplainCtx,
+        path: []const Traversed,
+    ) error{OutOfMemory}![]const Traversed {
+        var out: std.ArrayListUnmanaged(Traversed) = .empty;
+        try out.ensureTotalCapacityPrecise(self.allocator(), path.len);
+        for (path) |edge| {
+            if (out.items.len != 0) {
+                const last = &out.items[out.items.len - 1];
+                if (fusedImage(last.*, edge)) |joined| {
+                    last.* = joined;
+                    continue;
+                }
+            }
+            out.appendAssumeCapacity(edge);
+        }
+        return out.items;
+    }
+
+    /// The one join two image joins make when the second starts at the
+    /// image node the first ends at. It holds once both do.
+    fn fusedImage(first: Traversed, second: Traversed) ?Traversed {
+        if (first.just != .image or second.just != .image) return null;
+        const a = first.just.image;
+        const b = second.just.image;
+        if ((if (first.forward) a.right else a.left) !=
+            (if (second.forward) b.left else b.right)) return null;
+        return .{ .forward = true, .just = .{ .image = .{
+            .left = if (first.forward) a.left else a.right,
+            .right = if (second.forward) b.right else b.left,
+            .left_arg = if (first.forward) a.left_arg else a.right_arg,
+            .right_arg = if (second.forward) b.right_arg else b.left_arg,
+            .fired_at = @max(a.fired_at, b.fired_at),
+        } } };
     }
 
     /// Process one route's edges in order, then close the residual gap to
@@ -1150,7 +1197,7 @@ pub const ExplainCtx = struct {
     fn edgeCost(self: *ExplainCtx, re: RouteEdge) error{OutOfMemory}!usize {
         return switch (re.just) {
             .congruence, .splice => 1,
-            .pool_equation => 2,
+            .pool_equation, .image => 2,
             .rule => |r| blk: {
                 const directed = try self.ruleDirected();
                 if (!directed[r.rule_slot]) break :blk 2;
@@ -1279,6 +1326,8 @@ pub const ExplainCtx = struct {
                 b.pool_equation.pool_index,
             .splice => |sp| sp.from == b.splice.from and
                 sp.to == b.splice.to,
+            .image => |img| img.left == b.image.left and
+                img.right == b.image.right,
         };
     }
 
@@ -1495,7 +1544,7 @@ pub const ExplainCtx = struct {
             .pool_equation => |pool_index| {
                 if (!self.factInScope(pool_index)) return false;
             },
-            .rule, .ac_flatten => {},
+            .rule, .ac_flatten, .image => {},
         }
         if (!self.termAvoidsAtoms(step.before, self.lift_avoid.items) or
             !self.termAvoidsAtoms(step.after, self.lift_avoid.items))
@@ -1689,7 +1738,59 @@ pub const ExplainCtx = struct {
             .splice => |sp| {
                 return try self.processSplice(current, sp, edge.forward, pos);
             },
+            .image => |img| {
+                // The image nodes as they were built stand over the two
+                // joined terms. The step is the proof that the images
+                // are related, from what was known when the join was
+                // made: never from the join itself, nor from the
+                // congruence it gave the images afterwards.
+                const from = try self.birthTerm(
+                    if (edge.forward) img.left else img.right,
+                );
+                const to = try self.birthTerm(
+                    if (edge.forward) img.right else img.left,
+                );
+                const before = from.children[0] orelse return null;
+                const after = to.children[0] orelse return null;
+                if (!try self.explainTerms(current, before, pos)) {
+                    return null;
+                }
+                var child = try self.boundedCtx(img.fired_at);
+                if (!try child.explainTerms(from, to, &.{})) return null;
+                const premises = try self.allocator().alloc(Step.PremiseProof, 1);
+                premises[0] = .{
+                    .kind = .equation,
+                    .pool_index = 0,
+                    .from = from,
+                    .to = to,
+                    .steps = child.steps.items,
+                };
+                if (!try self.appendStep(.{
+                    .source = .image,
+                    .needs_symm = false,
+                    .position = pos,
+                    .before = before,
+                    .after = after,
+                    .bindings = &.{},
+                    .premises = premises,
+                })) return null;
+                return after;
+            },
         }
+    }
+
+    /// A context for a proof of something that held when the union log
+    /// was `age_bound` long, standing where this one stands.
+    fn boundedCtx(self: *ExplainCtx, age_bound: u32) error{OutOfMemory}!ExplainCtx {
+        return .{
+            .eg = self.eg,
+            .rules = self.rules,
+            .opts = self.opts,
+            .age_bound = age_bound,
+            .destination_mode = self.destination_mode,
+            .in_flight = try self.in_flight.clone(self.allocator()),
+            .scope = try self.scope.clone(self.allocator()),
+        };
     }
 
     /// Sub-explanations for a fired conditional rule's premises, one per
@@ -1775,16 +1876,8 @@ pub const ExplainCtx = struct {
                     )) orelse return null;
                 },
             }
-            var child = ExplainCtx{
-                .eg = self.eg,
-                .rules = self.rules,
-                .opts = self.opts,
-                .age_bound = fired_at,
-                .destination_mode = self.destination_mode,
-                .in_flight = try self.in_flight.clone(self.allocator()),
-                // The premise is proved where the step stands.
-                .scope = try self.scope.clone(self.allocator()),
-            };
+            // The premise is proved where the step stands.
+            var child = try self.boundedCtx(fired_at);
             if (!try child.explainTerms(from, to, &.{})) return null;
             out[idx] = .{
                 .kind = premise.kind,
@@ -3156,6 +3249,51 @@ pub const ExplainCtx = struct {
         return true;
     }
 
+    /// Whether two image nodes are why their arguments are one class:
+    /// only joins through the image (`Justification.image`) lie between
+    /// the two arguments. Those joins say the arguments are related
+    /// because the images were. A congruence saying the images are
+    /// related because the arguments are would then prove the images
+    /// related from an older proof that they are, and that older proof
+    /// is a route of its own. Only a congruence recorded between nodes
+    /// already one class can be in this case, so no node is cut off.
+    fn imagesJoinedArguments(
+        self: *const ExplainCtx,
+        left: ENodeId,
+        right: ENodeId,
+    ) bool {
+        if (self.eg.image_heads.count() == 0) return false;
+        const a = self.eg.imageArg(left) orelse return false;
+        const b = self.eg.imageArg(right) orelse return false;
+        const head = self.eg.nodes.items[left].born.app.term_id;
+        if (!self.eg.image_heads.contains(head)) return false;
+        if (self.eg.nodes.items[right].born.app.term_id != head) return false;
+        return self.joinedByImages(
+            self.eg.class_node.items[a],
+            self.eg.class_node.items[b],
+        );
+    }
+
+    /// Whether the forest path between two distinct nodes exists and is
+    /// made of image joins alone.
+    fn joinedByImages(self: *const ExplainCtx, n1: ENodeId, n2: ENodeId) bool {
+        if (n1 == n2) return false;
+        const parents = self.eg.expl_parent.items;
+        var a = n1;
+        while (true) {
+            var b = n2;
+            while (true) {
+                if (a == b) return true;
+                const edge = parents[b] orelse break;
+                if (edge.just != .image) break;
+                b = edge.to;
+            }
+            const edge = parents[a] orelse return false;
+            if (edge.just != .image) return false;
+            a = edge.to;
+        }
+    }
+
     /// Whether a route may cross an edge. A congruence says two nodes are
     /// equal because their children are; when a pair of children is one
     /// class only through a union under explanation, crossing it would
@@ -3164,8 +3302,9 @@ pub const ExplainCtx = struct {
     fn edgeUsable(self: *const ExplainCtx, just: Justification) bool {
         const congr = switch (just) {
             .congruence => |congr| congr,
-            .rule, .pool_equation, .splice => return true,
+            .rule, .pool_equation, .splice, .image => return true,
         };
+        if (self.imagesJoinedArguments(congr.left, congr.right)) return false;
         if (self.in_flight.items.len == 0 and self.age_bound == null) {
             return true;
         }

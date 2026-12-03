@@ -237,6 +237,9 @@ pub fn run(
     // rule hypothesis with one at the top is an equational premise. Set
     // semantics, so hash-map iteration order is fine.
     var rel_heads: std.AutoArrayHashMapUnmanaged(u32, void) = .{};
+    // The terms a relation of this frame is defined at the images under
+    // (`relationImage`).
+    var image_heads: std.AutoArrayHashMapUnmanaged(u32, void) = .{};
     for (context.registry.relations.items) |bundle| {
         const relation = context.registry.resolveRelationAt(
             context.env,
@@ -244,6 +247,13 @@ pub fn run(
             call.frame,
         ) orelse continue;
         try rel_heads.put(work, relation.rel_term_id, {});
+        if (context.registry.relationImage(
+            context.env,
+            relation.rel_term_id,
+            call.frame,
+        )) |head| {
+            try image_heads.put(work, head, {});
+        }
     }
 
     // Rules: one egraph orientation per enrolled direction, declaration
@@ -390,6 +400,7 @@ pub fn run(
     }
 
     var eg = egraph.EGraph.init(work);
+    eg.image_heads = image_heads;
     // The congruence gate: only heads with a `@congr` proof step may drive
     // congruence unions. Set semantics, so hash-map iteration order is fine.
     for (congr.keys(), congr.values()) |head, entry| {
@@ -1102,7 +1113,13 @@ fn collectFacts(
             continue;
         }
         const expr = maybe_expr orelse continue;
-        const body = stated.matchExpr(theorem, expr, found) orelse continue;
+        // A relation defined as a statement of this frame is that
+        // statement, at the parameters its definition gives.
+        var read = expr;
+        const body = while (true) {
+            if (stated.matchExpr(theorem, read, found)) |body| break body;
+            read = (try relationUnfolded(context, theorem, read)) orelse continue :entries;
+        };
         const params = try work.alloc(ExprId, found.len);
         for (found, call.params, params, 0..) |have, want, *param_out, param| {
             const fit = try lowering.paramFit(
@@ -1287,8 +1304,9 @@ fn reverseSteps(
                 .matched_before = bag.matched_after,
                 .matched_after = bag.matched_before,
             } else null,
-            // Premise proofs are orientation-free: the rule line cites
-            // them the same way whichever way the chain runs.
+            // A rule line cites its premises the same way whichever way
+            // the chain runs. An image step's premise proves the step as
+            // it first ran; `needs_symm` says to turn its line round.
             .premises = step.premises,
         };
     }
@@ -1326,6 +1344,24 @@ fn premiseFor(
         break :blk relation.transport_id != null;
     } else false;
     return .{ .template = hyp, .kind = .fact, .class_level = class_level };
+}
+
+/// `expr` with its head unfolded, when the head is a relation that is a
+/// definition; null otherwise.
+fn relationUnfolded(
+    context: *const Context,
+    theorem: *TheoremContext,
+    expr: ExprId,
+) !?ExprId {
+    const app = switch (theorem.interner.node(expr).*) {
+        .app => |app| app,
+        .variable, .placeholder => return null,
+    };
+    if (!context.registry.isRelationTerm(context.env, app.term_id)) return null;
+    const term = &context.env.terms.items[app.term_id];
+    if (!term.is_def or term.dummy_args.len != 0) return null;
+    const body = term.body orelse return null;
+    return try theorem.instantiateTemplate(body, app.args);
 }
 
 fn termClass(eg: *const egraph.EGraph, term: *const egraph.Term) egraph.EClassId {

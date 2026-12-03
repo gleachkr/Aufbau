@@ -10,7 +10,9 @@
 //!   when the head term has a `@congr` rule registered (`congr_heads`),
 //!   because that rule is exactly the proof step extraction will emit.
 //!   Nodes failing the gate stay in separate classes, so every union in the
-//!   graph is extractable by construction.
+//!   graph is extractable by construction. A term a relation is defined
+//!   through (`image_heads`) passes the gate with no rule, and rebuild
+//!   also reads it backwards: equal images join what they are images of.
 //! - Bound-binder argument positions store the atom directly
 //!   (`Child.bound`) and never enter union-find: MM0 bound binders are
 //!   rigid atoms, and the `@congr` lemmas require them identical on both
@@ -267,6 +269,24 @@ pub const Justification = union(enum) {
     /// once each expanded member is rewritten to its same-head bag; the
     /// residual difference is a pure AC re-tree.
     splice: SpliceJust,
+    /// Two terms whose images under one `image_heads` term were one
+    /// class: the relation of the terms is, by its definition, the
+    /// relation of the images, so the terms are one class too. The proof
+    /// is the proof that the images are related, as it stood when the
+    /// join was made.
+    image: struct {
+        /// The two image nodes.
+        left: ENodeId,
+        right: ENodeId,
+        /// The creating nodes of the classes `left` and `right` were
+        /// built over: the two joined terms.
+        left_arg: ENodeId,
+        right_arg: ENodeId,
+        /// The union-log length when the join was made. The images were
+        /// one class before it, so the proof that they are uses only
+        /// edges of age below this (as a rule premise does).
+        fired_at: u32,
+    },
 };
 
 pub const SpliceJust = struct {
@@ -334,6 +354,7 @@ pub fn justEndpoints(just: Justification) struct { a: ENodeId, b: ENodeId } {
         .congruence => |congr| .{ .a = congr.left, .b = congr.right },
         .pool_equation => |eq| .{ .a = eq.lhs.node, .b = eq.rhs.node },
         .splice => |sp| .{ .a = sp.from, .b = sp.to },
+        .image => |img| .{ .a = img.left_arg, .b = img.right_arg },
     };
 }
 
@@ -594,6 +615,13 @@ pub const EGraph = struct {
     leaf_classes: std.AutoArrayHashMapUnmanaged(LeafId, EClassId) = .{},
     /// Head terms with a registered `@congr` rule: the congruence gate.
     congr_heads: std.AutoArrayHashMapUnmanaged(u32, void) = .{},
+    /// Head terms `f` of one argument that the relation of the argument's
+    /// sort is defined through: `a ~ b` is by definition `f a ~ f b`
+    /// (`RewriteRegistry.relationImage`). A line relating `f a` and
+    /// `f b` is the line relating `a` and `b`, either way round: `f`
+    /// needs no `@congr` rule, and two terms whose images are one class
+    /// are joined (`joinImaged`).
+    image_heads: std.AutoArrayHashMapUnmanaged(u32, void) = .{},
     /// Per-term bitmask of bound argument positions (bit i set = position i
     /// is a bound binder). Terms without an entry have no bound positions.
     bound_masks: std.AutoArrayHashMapUnmanaged(u32, u64) = .{},
@@ -1207,6 +1235,7 @@ pub const EGraph = struct {
             _ = scratch_state.reset(.retain_capacity);
             try self.refreshBagIndex(scratch);
             var mints: std.ArrayListUnmanaged(PendingTwin) = .empty;
+            var images: std.AutoHashMapUnmanaged(u64, ENodeId) = .{};
             for (self.nodes.items, 0..) |*stored, idx| {
                 stored.class = self.find(stored.class);
                 switch (stored.node) {
@@ -1277,6 +1306,12 @@ pub const EGraph = struct {
                         }
                     },
                 }
+                if (try self.joinImaged(@intCast(idx), &images, scratch)) {
+                    // The join moved this node's argument class: its
+                    // shape is settled by the next pass.
+                    changed = true;
+                    any = true;
+                }
                 const gop = try self.memo.getOrPut(
                     self.allocator,
                     stored.node,
@@ -1316,6 +1351,58 @@ pub const EGraph = struct {
             if (!changed) break;
         }
         return any;
+    }
+
+    /// Join the argument of the image node `idx` with that of the first
+    /// image node this pass saw under the same head in the same class
+    /// (`seen`, by head and class root). True when a union happened. A
+    /// key goes stale when its class is absorbed mid-pass; the pair it
+    /// would have found meets in the next pass, which every union forces.
+    fn joinImaged(
+        self: *EGraph,
+        idx: ENodeId,
+        seen: *std.AutoHashMapUnmanaged(u64, ENodeId),
+        scratch: std.mem.Allocator,
+    ) !bool {
+        if (self.image_heads.count() == 0) return false;
+        const stored = self.nodes.items[idx];
+        const head = switch (stored.node) {
+            .app => |app| app.term_id,
+            .leaf, .bag => return false,
+        };
+        if (!self.image_heads.contains(head)) return false;
+        const arg = self.imageArg(idx) orelse return false;
+        const gop = try seen.getOrPut(
+            scratch,
+            (@as(u64, head) << 32) | stored.class,
+        );
+        if (!gop.found_existing) {
+            gop.value_ptr.* = idx;
+            return false;
+        }
+        const other = gop.value_ptr.*;
+        const other_arg = self.imageArg(other) orelse return false;
+        if (self.find(other_arg) == self.find(arg)) return false;
+        return try self.merge(other_arg, arg, .{ .image = .{
+            .left = other,
+            .right = idx,
+            .left_arg = self.class_node.items[other_arg],
+            .right_arg = self.class_node.items[arg],
+            .fired_at = @intCast(self.unions.items.len),
+        } });
+    }
+
+    /// The class a node of one class argument was built over.
+    pub fn imageArg(self: *const EGraph, idx: ENodeId) ?EClassId {
+        const born = switch (self.nodes.items[idx].born) {
+            .app => |app| app,
+            .leaf, .bag => return null,
+        };
+        if (born.children.len != 1) return null;
+        return switch (born.children[0]) {
+            .class => |class| class,
+            .bound => null,
+        };
     }
 
     /// The node kinds one class holds: `atomic` when it has a leaf or a
@@ -3004,7 +3091,8 @@ pub const EGraph = struct {
             // Distinct leaves never share a canonical shape, and one leaf
             // is deduped at add time; defensive false.
             .leaf => false,
-            .app => |app| self.congr_heads.contains(app.term_id),
+            .app => |app| self.congr_heads.contains(app.term_id) or
+                self.image_heads.contains(app.term_id),
             .bag => |bag| self.congr_heads.contains(bag.term_id),
         };
     }
