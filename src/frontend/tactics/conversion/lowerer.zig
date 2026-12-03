@@ -777,9 +777,9 @@ pub const Lowerer = struct {
     /// reaches from `formula`: the lines join up through their reduced
     /// statements, and the target line, stated as the user wrote it, has
     /// to follow from them. Null when none checks. A request made before
-    /// (chains repeat `refl` siblings and re-cite one rule instance at
-    /// several positions) returns the earlier line: a proof line is a
-    /// fact any later line may reference.
+    /// (chains re-cite one rule instance at several positions) returns
+    /// the earlier line: a proof line is a fact any later line may
+    /// reference.
     fn emitLine(
         self: *Lowerer,
         formula: ExprId,
@@ -813,9 +813,15 @@ pub const Lowerer = struct {
     ) ![]const u8 {
         var key = std.ArrayListUnmanaged(u8).empty;
         try key.print(self.work, "{c}{d}:{d}", .{ kind, formula, rule_id });
-        for (refs) |ref| {
-            try key.print(self.work, ":{s}", .{try renderRefText(self.work, ref)});
-        }
+        for (refs) |ref| switch (ref) {
+            // Only `unchanged` writes one, and it cites nothing.
+            .application => |app| try key.print(self.work, ":{s}[]", .{app.rule_name}),
+            .hyp, .line => try key.print(
+                self.work,
+                ":{s}",
+                .{try renderRefText(self.work, ref)},
+            ),
+        };
         return key.items;
     }
 
@@ -1329,8 +1335,16 @@ pub const Lowerer = struct {
         return labels;
     }
 
+    /// What a congruence line cites for an argument that stays as it is:
+    /// `refl` of the argument's relation, applied in place. The checker
+    /// reads its statement off the congruence line, so it takes no line
+    /// of its own.
+    fn unchanged(self: *Lowerer, relation: ResolvedRelation) !Ref {
+        return .{ .application = try self.application(relation.refl_id, &.{}) };
+    }
+
     /// One `@congr` application: `rel(f(..a..), f(..b..))` from the proof
-    /// of each argument in `moved` and `refl` lines for every other
+    /// of each argument in `moved` and `refl` in place for every other
     /// regular arg.
     fn emitCongruence(
         self: *Lowerer,
@@ -1354,21 +1368,9 @@ pub const Lowerer = struct {
                 try ref_labels.append(self.work, entry.label);
                 continue :args;
             }
-            // Unchanged sibling: refl for the argument's sort.
-            const sibling = before_parent.children[idx].?;
             const relation = self.relationForSort(arg_info.sort_name) orelse
                 return null;
-            const refl_formula = (try self.relExpr(
-                relation,
-                sibling,
-                sibling,
-            )) orelse return null;
-            const refl_label = (try self.emitLine(
-                refl_formula,
-                relation.refl_id,
-                &.{},
-            )) orelse return null;
-            try ref_labels.append(self.work, refl_label);
+            try ref_labels.append(self.work, try self.unchanged(relation));
         }
 
         return try self.emitCongrLine(
@@ -1611,7 +1613,7 @@ pub const Lowerer = struct {
         const congr_rule = self.congrRule(app.term_id) orelse return null;
         const decl = &self.context.env.terms.items[app.term_id];
         var ref_labels: std.ArrayListUnmanaged(Ref) = .empty;
-        for (decl.args, app.args, 0..) |arg_info, old_arg, i| {
+        for (decl.args, 0..) |arg_info, i| {
             if (arg_info.bound) continue;
             if (i == idx) {
                 try ref_labels.append(self.work, sub.label);
@@ -1620,12 +1622,7 @@ pub const Lowerer = struct {
             const child_rel = self.relationForSort(
                 arg_info.sort_name,
             ) orelse return null;
-            const refl_label = (try self.emitLine(
-                try self.relIds(child_rel, old_arg, old_arg),
-                child_rel.refl_id,
-                &.{},
-            )) orelse return null;
-            try ref_labels.append(self.work, refl_label);
+            try ref_labels.append(self.work, try self.unchanged(child_rel));
         }
         var label = (try self.emitCongrLine(
             app.term_id,
@@ -2343,17 +2340,12 @@ pub const Lowerer = struct {
             const ext_rel = self.relationForSort(
                 self.sortOfExpr(ext_comb) orelse return null,
             ) orelse return null;
-            const refl_label = (try self.emitLine(
-                try self.relIds(ext_rel, ext_comb, ext_comb),
-                ext_rel.refl_id,
-                &.{},
-            )) orelse return null;
             step_label = (try self.emitCongrLine(
                 head,
                 congr_rule,
                 x_before,
                 x_after,
-                &.{ label, refl_label },
+                &.{ label, try self.unchanged(ext_rel) },
             )) orelse return null;
         }
 
@@ -2493,43 +2485,26 @@ pub const Lowerer = struct {
             const tail_rel = self.relationForSort(
                 head_decl.args[1].sort_name,
             ) orelse return null;
-            const refl_tail = (try self.emitLine(
-                try self.relIds(
-                    tail_rel,
-                    before_combs[m + 1],
-                    before_combs[m + 1],
-                ),
-                tail_rel.refl_id,
-                &.{},
-            )) orelse return null;
             label = (try self.emitCongrLine(
                 head,
                 congr_rule,
                 before_combs[m],
                 after_combs[m],
-                &.{ label, refl_tail },
+                &.{ label, try self.unchanged(tail_rel) },
             )) orelse return null;
         }
         var i = m;
         while (i > 0) {
             i -= 1;
-            const member_expr = (try self.termToExpr(
-                before_parent.children[i].?,
-            )) orelse return null;
             const member_rel = self.relationForSort(
                 head_decl.args[0].sort_name,
             ) orelse return null;
-            const refl_member = (try self.emitLine(
-                try self.relIds(member_rel, member_expr, member_expr),
-                member_rel.refl_id,
-                &.{},
-            )) orelse return null;
             label = (try self.emitCongrLine(
                 head,
                 congr_rule,
                 before_combs[i],
                 after_combs[i],
-                &.{ refl_member, label },
+                &.{ try self.unchanged(member_rel), label },
             )) orelse return null;
         }
         return label;

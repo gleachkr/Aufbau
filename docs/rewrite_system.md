@@ -514,10 +514,9 @@ For example, with `--| @conversion ltr` on `div_self (x: nat): $ x ≠ 0 $
 `b / b = 1` lowers to
 
 ```
-goal_1: $ 0 = 0 $ by eq_refl
-goal_2: $ a ≠ 0 ↔ b ≠ 0 $ by ne_congr [#2, goal_1]
-goal_3: $ b ≠ 0 $ by mpbi [goal_2, #1]
-goal_4: $ b / b = 1 $ by div_self [goal_3]
+goal_1: $ a ≠ 0 ↔ b ≠ 0 $ by ne_congr [#2, eq_refl []]
+goal_2: $ b ≠ 0 $ by mpbi [goal_1, #1]
+goal_3: $ b / b = 1 $ by div_self [goal_2]
 ...
 ```
 
@@ -1096,12 +1095,14 @@ l2: $ G , A = B ⊢ a ∈ B ∧ p $ by conversion?
 
 ```
 l2_1: $ G , A = B ⊢ A = B $ by ax
-l2_2: $ G , A = B ⊢ a = a $ by eq_refl
-l2_3: $ G , A = B ⊢ a ∈ A ↔ a ∈ B $ by mem_bi [l2_2, l2_1]
-l2_4: $ G , A = B ⊢ p ↔ p $ by bi_refl
-l2_5: $ G , A = B ⊢ a ∈ A ∧ p ↔ a ∈ B ∧ p $ by an_bi [l2_3, l2_4]
-l2: $ G , A = B ⊢ a ∈ B ∧ p $ by bi_mp [l2_5, l1]
+l2_2: $ G , A = B ⊢ a ∈ A ↔ a ∈ B $ by mem_bi [eq_refl [], l2_1]
+l2_3: $ G , A = B ⊢ a ∈ A ∧ p ↔ a ∈ B ∧ p $ by an_bi [l2_2, bi_refl []]
+l2: $ G , A = B ⊢ a ∈ B ∧ p $ by bi_mp [l2_3, l1]
 ```
+
+An argument that does not change (`a`, `p`) is cited by reflexivity in
+place. The congruence line fixes what that reflexivity states, so it
+takes no line of its own. Bare relations are written the same way.
 
 ### Limits
 

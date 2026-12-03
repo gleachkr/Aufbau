@@ -184,9 +184,9 @@ test "conversion in a frame: a line that states a step is cited, not written aga
     try std.testing.expectEqual(types.SearchStatus.found, found.status);
     const replacement = found.items[0].replacement;
     // The hypothesis is at `G`; `r` already states it at the goal's
-    // context, so no `weaken` line is written.
-    try std.testing.expect(contains(replacement, "by mem_congr [r, "));
-    try std.testing.expect(!contains(replacement, "weaken"));
+    // context, so no `weaken` line is written. `c` stays as it is: its
+    // reflexivity is cited in place and takes no line.
+    try std.testing.expectEqualStrings("mem_congr [r, eq_refl []]", replacement);
     try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
 }
 
@@ -207,8 +207,8 @@ test "conversion in a frame: two arguments that change share one congruence line
     var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
     defer found.deinit();
     try std.testing.expectEqual(types.SearchStatus.found, found.status);
-    // Lifting each argument on its own takes two reflexivity lines, two
-    // congruence lines and a transitivity line.
+    // Lifting each argument on its own takes two congruence lines and a
+    // transitivity line.
     try std.testing.expectEqualStrings(
         "mem_congr [#1, #2]",
         found.items[0].replacement,

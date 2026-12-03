@@ -61,6 +61,34 @@ test "conversion? proves a nested commutativity goal from a hypothesis" {
     try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
 }
 
+test "conversion? cites the reflexivity of an argument that stays in place" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mm0_src = conversion_prelude ++
+        \\theorem conv_side (p q r: wff): $ iff (or (an p q) r) (or (an q p) r) $;
+    ;
+    const proof_src =
+        \\conv_side
+        \\----
+        \\goal: $ iff (or (an p q) r) (or (an q p) r) $ by conversion?
+        \\
+    ;
+
+    var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
+    defer found.deinit();
+    try std.testing.expectEqual(types.SearchStatus.found, found.status);
+    // `r` does not change, so the congruence line cites `iff_refl` where
+    // its proof goes and no line states `iff r r`.
+    try std.testing.expectEqualStrings(
+        \\goal_1: $ iff (an p q) (an q p) $ by an_comm
+        \\goal: $ iff (or (an p q) r) (or (an q p) r) $ by or_congr [goal_1, iff_refl []]
+        \\
+    ,
+        found.items[0].replacement,
+    );
+    try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
+}
+
 test "conversion? lowers a reversed ltr rule through symm" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

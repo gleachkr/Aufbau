@@ -47,6 +47,9 @@ This file records notable user-facing changes to Aufbau. The project follows
   be a lemma in an imported file's proofs, which no `.mm0` shows. The
   manual now says that lemmas are in scope for every later proof of a
   development, not only their own file's.
+- `conversion?` cites the reflexivity of an argument that does not change
+  inside the congruence line, as `mem_bi [eq_refl [], l1]`. It wrote a
+  line stating `a = a` for each such argument.
 - `conversion?` writes shorter proofs. A rule is applied to the terms the
   proof has at that point; they used to be rewritten to a fixed form of
   each of the rule's variables first. Adding one and one as Church numerals
