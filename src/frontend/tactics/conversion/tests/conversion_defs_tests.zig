@@ -189,8 +189,8 @@ test "conversion? proves difference of squares across distributivity and AC" {
 // --- conversion? def-wrangling (@conversion unfold/fold/both) -------------
 //
 // Enrolled defs saturate as ordinary rules built from the def's own
-// equation rel(definiens, head args). Each def step lowers as a single
-// refl line the checker closes through transparent unfolding. A hidden
+// equation rel(definiens, head args). A def step has no line: the checker
+// reads the term through its definition on the line that spans it. A hidden
 // dummy is a pattern binder BOUND to an existing variable at match time;
 // its freshness against every arg instantiation rides the dep-gate
 // restrictions, which is load-bearing for suggestion validity (the
@@ -236,11 +236,41 @@ test "conversion? folds a dummy-free def" {
     defer found.deinit();
     try std.testing.expectEqual(types.SearchStatus.found, found.status);
     const replacement = found.items[0].replacement;
-    // The def boundary lowers as a refl line, lifted through @congr and
-    // transported onto the hypothesis.
-    try std.testing.expect(std.mem.indexOf(u8, replacement, "iff_refl") != null);
-    try std.testing.expect(std.mem.indexOf(u8, replacement, "or_congr") != null);
+    // The fold has no line: the checker reads `dup p` through its
+    // definition on the transport from the hypothesis.
+    try std.testing.expect(std.mem.indexOf(u8, replacement, "or_congr") == null);
     try std.testing.expect(std.mem.indexOf(u8, replacement, "mpbi") != null);
+
+    try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
+}
+
+test "conversion? writes no line for a definition step in a chain" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // The chain unfolds `dup p`, follows `h1` and `h2`, and folds
+    // `dup r` beneath `or`: joining the two hypotheses is the whole
+    // proof.
+    const mm0_src = conversion_def_prelude ++
+        \\--| @conversion both
+        \\def dup (a: form): form = $ an a a $;
+        \\theorem conv_chain (p q r: form)
+        \\  (h1: $ iff (an p p) q $) (h2: $ iff q (or r (an r r)) $):
+        \\  $ iff (dup p) (or r (dup r)) $;
+    ;
+    const proof_src =
+        \\conv_chain
+        \\----
+        \\goal: $ iff (dup p) (or r (dup r)) $ by conversion?
+        \\
+    ;
+
+    var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
+    defer found.deinit();
+    try std.testing.expectEqual(types.SearchStatus.found, found.status);
+    try std.testing.expectEqualStrings(
+        "iff_trans [#1, #2]",
+        found.items[0].replacement,
+    );
 
     try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
 }

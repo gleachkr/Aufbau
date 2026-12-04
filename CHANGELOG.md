@@ -58,6 +58,11 @@ This file records notable user-facing changes to Aufbau. The project follows
 - `conversion?` cites the reflexivity of an argument that does not change
   inside the congruence line, as `mem_bi [eq_refl [], l1]`. It wrote a
   line stating `a = a` for each such argument.
+- `conversion?` writes no line for a step through a definition. The line
+  check reads a term through its definition, so the next line of the
+  proof spans the step: from `a + a = b` and `b = c`, `dbl a = c` is one
+  transitivity line. It wrote `dbl a = a + a` by reflexivity and a
+  transitivity line to join it before.
 - `conversion?` writes shorter proofs. A rule is applied to the terms the
   proof has at that point; they used to be rewritten to a fixed form of
   each of the rule's variables first. Adding one and one as Church numerals

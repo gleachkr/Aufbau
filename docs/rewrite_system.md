@@ -635,10 +635,16 @@ every arg instantiation (the same dependency gate as rules of passage;
 a captured witness like `ex u (eq u u)` for `someeq u` is refused as a
 deferred miss).
 
-Each def step in an emitted chain is a single `refl` line stating
-`rel(definiens-instance, head-instance)`, which the checker closes
-through ordinary transparent-definition unfolding — the matched dummy
-witness is simply part of the stated formula. Requirements mirror the
+A def step has no line in an emitted chain. The line check reads a term
+through its definition, so the line that spans the step — a `trans`
+joining what comes before to what comes after, a congruence above it,
+or the goal itself — is accepted with the folded form on one side and
+the unfolded form on the other, as in a hand-written proof. From
+`h1: a + a = b` and `h2: b = c`, the goal `dbl a = c` is
+`trans [h1, h2]`. The matched dummy witness is the variable the unfolded
+form names. Where the definiens is an application of a head declared
+`@conversion assoc` or `comm`, the step still writes a `refl` line
+stating `rel(definiens-instance, head-instance)`. Requirements mirror the
 theorem checks: a registered `@relation` for the def's return sort, an
 application-shaped definiens for `fold` (a bare-binder body would match
 everything), and definiens coverage of every arg for `fold` (folding

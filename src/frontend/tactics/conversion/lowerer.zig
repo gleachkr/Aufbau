@@ -6,7 +6,9 @@
 //! its sides as the checker's normalizer leaves them, and a step that
 //! normalizer would redo by itself writes no line: a beta step's line
 //! states the substituted term, and no substitution step has a line of its
-//! own. Every line is checked as it is written (see `emitLine`).
+//! own. A definition step writes no line either: the checker reads a term
+//! through its definition on whichever line spans the two forms. Every
+//! line is checked as it is written (see `emitLine`).
 
 const std = @import("std");
 const egraph = @import("./egraph.zig");
@@ -1095,22 +1097,16 @@ pub const Lowerer = struct {
             // Redex-level rule instance: a fresh line, since the rule
             // proves any instance.
             .rule => |rule_id| {
-                // A def step: the endpoints denote the same term up to
-                // transparent unfolding (the matched dummy witness is part
-                // of the stated formula), so one `refl` line states the
-                // boundary in traversal order and the checker closes it.
-                // No symm — refl is orientation-free here.
-                if (conversion.defRuleTermId(rule_id) != null or
-                    self.replayed(rule_id))
-                {
+                // A rewrite the checker replays: one `refl` line states
+                // the two forms in traversal order and the checker closes
+                // it. No symm — refl is orientation-free here.
+                if (self.replayed(rule_id)) {
                     const instance = (try self.relExpr(
                         redex_relation,
                         step.before,
                         step.after,
                     )) orelse return null;
-                    if (self.replayed(rule_id) and
-                        !try self.checkerReplays(redex_relation, step.before, instance))
-                    {
+                    if (!try self.checkerReplays(redex_relation, step.before, instance)) {
                         try self.noteUnreplayed(redex_relation);
                         return null;
                     }
@@ -2271,9 +2267,9 @@ pub const Lowerer = struct {
         if (conversion.defRuleTermId(rule_id) != null or
             self.replayed(rule_id))
         {
-            // A def step or a replayed rewrite lowers as one
-            // orientation-free `refl` line (see emitStep); the swap above
-            // already put the instances in traversal order.
+            // A def step in a bag, like a replayed rewrite (see
+            // `emitStep`), lowers as one orientation-free `refl` line; the
+            // swap above already put the instances in traversal order.
             const instance = try self.relIds(
                 redex_relation,
                 inst_before,
@@ -2726,11 +2722,20 @@ pub const Lowerer = struct {
         return norm_from.result_expr == norm_to.result_expr;
     }
 
-    /// A step whose redex endpoints share a normal form emits nothing:
-    /// an `@rewrite` step, and an AC re-tree splice or unit-law fold when
-    /// the theory declares the combiner `@acui`. The checker redoes it at
-    /// whichever later line spans the gap.
+    /// A step the checker redoes at whichever later line spans the gap
+    /// emits nothing. One whose redex endpoints share a normal form: an
+    /// `@rewrite` step, and an AC re-tree splice or unit-law fold when
+    /// the theory declares the combiner `@acui`. And a definition step
+    /// on a whole term, whose endpoints the checker reads one for the
+    /// other through the definition (the matched dummy witness is the
+    /// variable the unfolded form names).
     fn stepAbsorbed(self: *Lowerer, step: egraph.Step) !bool {
+        if (step.bag == null) switch (step.source) {
+            .rule => |rule_id| if (conversion.defRuleTermId(rule_id) != null) {
+                return true;
+            },
+            else => {},
+        };
         const before_expr = (try self.termToExpr(step.before)) orelse {
             return false;
         };
