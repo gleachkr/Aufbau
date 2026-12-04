@@ -1365,7 +1365,12 @@ There are distinct engines with different contracts:
   every other premise becomes a new `?`.
 - `tactics/conversion/driver.zig` drives a separate e-graph. `egraph.zig` records justified
   equality unions; `tactics/conversion/egraph/explain.zig` extracts explanations;
-  `tactics/conversion/lowerer.zig` renders proof-script steps. A call runs
+  `tactics/conversion/lowerer.zig` renders proof-script steps. Between
+  `@compute` fold rounds the graph is brought forward from what changed
+  rather than recomputed: `tactics/conversion/egraph/bag_index.zig` keeps
+  the bag indexes and `tactics/conversion/egraph/scan_cache.zig` skips
+  node scans whose inputs did not change, replaying their costs, so
+  outputs and budget trips match a full recomputation. A call runs
   at one relation frame and one value of its parameters, read from the goal
   (the goal's context); the graph holds no context, and the lowerer states
   each line at the context of its position.

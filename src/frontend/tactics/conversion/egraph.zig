@@ -2,7 +2,7 @@
 //! `@conversion` rules with gated congruence closure.
 //!
 //! Follows the microegg architecture (arena union-find, canonicalize-on-add
-//! hashcons, deferred wholesale rebuild, batched match-then-instantiate;
+//! hashcons, deferred rebuild, batched match-then-instantiate;
 //! <https://pavpanchekha.com/blog/microegg.html>) with two deviations
 //! documented in `docs/design_notes/conversion_egraph.md`:
 //!
@@ -25,8 +25,19 @@
 //! Every union records a justification edge (`unions`) for explanation
 //! extraction. The whole structure lives for one search call and MUST be
 //! allocated from a per-call arena: nothing here frees, and abandoned
-//! buffers (canonicalization copies, the per-iteration class index) lean on
-//! arena teardown.
+//! buffers (canonicalization copies, superseded index lists, replaced
+//! scan records and stale watcher entries) lean on arena teardown.
+//!
+//! Between `@compute` fold rounds the graph changes little, so the
+//! structures a round reads are kept and brought forward from what
+//! changed (the nodes added and the unions in `absorbed` since each
+//! structure's `Watermark`): the class index, the parent index, the fold
+//! size table, the bag indexes (`bag_index.refreshIncremental`) and the
+//! rebuild (`rebuildIncremental`). A node scan that collected nothing is
+//! recorded with what it read and what it cost, and skipped with that
+//! cost replayed until something it read changes (`ScanCache`). Every
+//! such shortcut is exact: the outputs, budget trips included, are the
+//! ones the full recomputation gives.
 
 const std = @import("std");
 const ArenaAllocator = @import("../../arena_allocator.zig").ArenaAllocator;
@@ -34,6 +45,8 @@ const TemplateExpr = @import("../../rules.zig").TemplateExpr;
 
 const alpha_mod = @import("egraph/alpha.zig");
 const explain_mod = @import("egraph/explain.zig");
+const bag_index = @import("egraph/bag_index.zig");
+const scan_cache = @import("egraph/scan_cache.zig");
 const AlphaInstance = alpha_mod.AlphaInstance;
 
 // Extraction vocabulary lives in `egraph/explain.zig`; re-exported here so
@@ -508,7 +521,7 @@ pub const SaturateOptions = struct {
 /// but far below where per-iteration wall time becomes minutes.
 pub const max_splice_members: usize = 256;
 
-const StoredNode = struct {
+pub const StoredNode = struct {
     node: ENode,
     class: EClassId,
     /// The shape as first inserted. `node` is re-canonicalized as unions
@@ -516,12 +529,6 @@ const StoredNode = struct {
     /// classes the node was built over, which is what an explanation
     /// needs to say how a rule instance stood when the rule fired.
     born: ENode,
-};
-
-/// A span of `EGraph.subbag_nodes`.
-const SubBagSpan = struct {
-    start: u32,
-    len: u32,
 };
 
 const NodeCtx = struct {
@@ -607,8 +614,9 @@ pub const EGraph = struct {
     /// against the shapes recorded at union time, so a pending splice
     /// mints a twin node (`.splice` edge) instead of rewriting history.
     nodes: std.ArrayListUnmanaged(StoredNode) = .empty,
-    /// Canonical node -> first node id with that shape. Maintained
-    /// incrementally by `add`, reconstructed wholesale by `rebuild`.
+    /// Canonical node -> first node id with that shape. Maintained by
+    /// `add`, rebuilt by `rebuild` and kept current by
+    /// `rebuildIncremental`.
     memo: NodeMap = .{},
     /// Leaf atom -> its class, for resolving a bound-position binding used
     /// in a regular (term) position.
@@ -651,8 +659,8 @@ pub const EGraph = struct {
     ac_heads: std.AutoArrayHashMapUnmanaged(u32, void) = .{},
     /// `(term_id << 32 | class root) -> lowest bag node id` for splicing:
     /// a member class with an entry denotes a bag of the same head, so its
-    /// members belong in the enclosing bag. Updated on add, refreshed
-    /// wholesale each rebuild pass; staleness between passes only defers a
+    /// members belong in the enclosing bag. Updated on add and at each
+    /// rebuild pass's refresh; staleness between passes only defers a
     /// splice to the next canonicalization (never corrupts one).
     bag_in_class: std.AutoArrayHashMapUnmanaged(u64, ENodeId) = .{},
     /// Lowest bag node id per `(term_id, root)` WITHOUT the
@@ -680,16 +688,43 @@ pub const EGraph = struct {
     /// it first happened.
     splice_capped_nodes: std.AutoHashMapUnmanaged(ENodeId, void) = .{},
     /// Sub-bag claim candidates for structured pattern members:
-    /// `(term_id, least member root)` -> a span of `subbag_nodes` listing
-    /// the same-head bag nodes with that least member whose class ALSO
+    /// `(term_id, least member root)` -> the ascending list of the
+    /// same-head bag nodes with that least member whose class ALSO
     /// holds other structure (a leaf, an application, or a bag of another
     /// head). These are the classes `nestedView` keeps a nested node for,
     /// seen from the matcher's side: a pattern member can only match
     /// such a class through structure the flat member list dissolved.
-    /// Rebuilt with `bag_node_index` each rebuild pass; staleness only
-    /// defers a claim.
-    subbag_index: std.AutoArrayHashMapUnmanaged(u64, SubBagSpan) = .{},
-    subbag_nodes: std.ArrayListUnmanaged(ENodeId) = .empty,
+    /// Brought up to date with the other bag indexes at each refresh
+    /// (`subbagReconsider`); staleness only defers a claim.
+    subbag_lists: std.AutoArrayHashMapUnmanaged(
+        u64,
+        std.ArrayListUnmanaged(ENodeId),
+    ) = .{},
+    /// Per node, the `subbag_lists` key it is listed under (null: none).
+    subbag_key_of: std.ArrayListUnmanaged(?u64) = .empty,
+    /// Per class root, the sub-bag list keys that hold (or held) a node of
+    /// the class: a change to the class touches those lists (stale keys
+    /// only over-touch). Joined small-into-large on union.
+    class_list_keys: std.AutoHashMapUnmanaged(EClassId, std.ArrayListUnmanaged(u64)) = .{},
+    /// Per node, the next node of its class on a circle (a union splices
+    /// the two circles), so one class's nodes are walked in time
+    /// proportional to the class.
+    ring_next: std.ArrayListUnmanaged(ENodeId) = .empty,
+    /// `bag_node_index` before the cycle drop, and the dropped keys: the
+    /// incremental refresh brings both forward from the change since the
+    /// last refresh (see `bag_index.refreshIncremental`).
+    bag_all: std.AutoArrayHashMapUnmanaged(u64, ENodeId) = .{},
+    bag_cyclic: std.AutoArrayHashMapUnmanaged(u64, void) = .{},
+    /// The bag indexes account for the graph through `bagidx_mark` and
+    /// the two logs below; `bagidx_valid` is false until a full refresh
+    /// has completed (and while any refresh is in progress).
+    bagidx_valid: bool = false,
+    bagidx_mark: Watermark = .{},
+    /// Roots whose node kinds grew without a union (a node of a new kind
+    /// joined an existing class) since the last refresh.
+    kinds_changed: std.ArrayListUnmanaged(EClassId) = .empty,
+    /// Nodes a member class of which was absorbed since the last refresh.
+    bag_dirty_nodes: std.ArrayListUnmanaged(ENodeId) = .empty,
     /// Sub-bag claims of the bag assignment in progress (pushed and
     /// popped by `assignSubBagMember`); reset per `matchRuleBag` call.
     subbag_stack: std.ArrayListUnmanaged(SubBagClaim) = .empty,
@@ -801,7 +836,8 @@ pub const EGraph = struct {
     /// `P a`). Maintained by `merge`, which carries the entry to the new
     /// root and keeps the older fact on a collision.
     proven: std.AutoHashMapUnmanaged(EClassId, ENodeId) = .{},
-    /// Root class -> member node ids; rebuilt per saturation iteration.
+    /// Root class -> member node ids, ascending; brought up to date per
+    /// fold round and saturation iteration by `buildClassIndex`.
     class_index: std.AutoArrayHashMapUnmanaged(
         EClassId,
         std.ArrayListUnmanaged(ENodeId),
@@ -832,9 +868,53 @@ pub const EGraph = struct {
     /// reports deltas). Clean pairs answered by the settled cache never
     /// count — the measure of what incrementality saves.
     alpha_pairs_compared_total: usize = 0,
+    /// Every root `merge` absorbed, in union order: structures kept
+    /// across rounds catch up on the unions past their own watermark.
+    absorbed: std.ArrayListUnmanaged(EClassId) = .empty,
+    /// `class_index` accounts for the graph through this mark;
+    /// `buildClassIndex` applies only what came after.
+    index_mark: Watermark = .{},
+    /// Per class root, the nodes with a child or member in it (duplicates
+    /// and entries under absorbed roots allowed until the next catch-up,
+    /// `parentIndexCatchUp`). Read by the fold size table, the
+    /// incremental rebuild and the bag-index cycle check.
+    parent_index: std.AutoHashMapUnmanaged(
+        EClassId,
+        std.ArrayListUnmanaged(ENodeId),
+    ) = .{},
+    parent_index_mark: Watermark = .{},
+    /// The `computeFoldSizes` table, brought forward by `foldSizesCatchUp`.
+    fold_sizes: FoldSizes = .{},
+    fold_sizes_mark: Watermark = .{},
+    /// Recorded quiet scans and what they read (see `scan_cache.ScanCache`).
+    scans: scan_cache.ScanCache = .{},
+    /// Shapes two or more nodes share, with every holder ascending (the
+    /// lowest is the one `memo` names). Every rebuild leaves it current;
+    /// `rebuildIncremental` reads and maintains it.
+    dup_groups: std.ArrayHashMapUnmanaged(
+        ENode,
+        std.ArrayListUnmanaged(ENodeId),
+        NodeCtx,
+        true,
+    ) = .{},
+    /// The last rebuild left the graph rebuilt through `rebuilt_mark`;
+    /// `rebuilt_valid` is false while a rebuild is in progress. See
+    /// `rebuildIncremental`.
+    rebuilt_valid: bool = false,
+    rebuilt_mark: Watermark = .{},
 
     pub fn init(allocator: std.mem.Allocator) EGraph {
         return .{ .allocator = allocator };
+    }
+
+    /// How far a structure kept across rounds has caught up with the
+    /// graph: the node count and `absorbed` length it last accounted for.
+    /// Nodes and unions only accumulate, so catching up applies the
+    /// nodes and unions past the mark.
+    pub const Watermark = struct { nodes: usize = 0, absorbed: usize = 0 };
+
+    pub fn mark(self: *const EGraph) Watermark {
+        return .{ .nodes = self.nodes.items.len, .absorbed = self.absorbed.items.len };
     }
 
     pub fn find(self: *const EGraph, id: EClassId) EClassId {
@@ -973,7 +1053,7 @@ pub const EGraph = struct {
     /// application, or a bag of another head — structure a pattern can
     /// only see through the member (`a * (b + c)` against a product whose
     /// factor class holds a sum). The leaf/application case arises only
-    /// between rebuilds: `refreshBagIndex` exempts such classes from
+    /// between rebuilds: `bag_index.refresh` exempts such classes from
     /// splicing, but a union since the last pass can have given an
     /// indexed class its atomic member.
     fn nestedView(
@@ -1001,6 +1081,7 @@ pub const EGraph = struct {
         const term_id = nested.bag.term_id;
         for (nested.bag.members) |member| {
             const root = self.find(member);
+            try scan_cache.noteRead(self, root);
             if (self.bag_in_class.get(bagKey(term_id, root)) == null) continue;
             const kinds = self.class_kinds.get(root) orelse continue;
             if (kinds.atomic) return nested;
@@ -1014,6 +1095,8 @@ pub const EGraph = struct {
     /// Append one node into `class` (memo, leaf index, explanation-forest
     /// leaf). The caller owns class bookkeeping.
     fn insertNode(self: *EGraph, shape: ENode, class: EClassId) !ENodeId {
+        // The incremental rebuild's splice check relies on this.
+        if (shape == .bag) std.debug.assert(shape.bag.members.len >= 2);
         const owned = try self.ownNode(shape);
         self.budget_fixpoint = false;
         const node_id: ENodeId = @intCast(self.nodes.items.len);
@@ -1023,11 +1106,13 @@ pub const EGraph = struct {
             .born = owned,
         });
         try self.expl_parent.append(self.allocator, null);
+        try bag_index.ringInsert(self, node_id, class);
         try self.memo.put(self.allocator, owned, node_id);
         if (owned == .leaf) {
             try self.leaf_classes.put(self.allocator, owned.leaf, class);
         }
         try self.noteNodeKind(self.find(class), owned);
+        scan_cache.touch(self, self.find(class));
         return node_id;
     }
 
@@ -1133,6 +1218,30 @@ pub const EGraph = struct {
             return false;
         }
         self.parents.items[root_a] = root_b;
+        try self.absorbed.append(self.allocator, root_a);
+        if (self.class_list_keys.fetchRemove(root_a)) |kv| {
+            const gop = try self.class_list_keys.getOrPut(self.allocator, root_b);
+            if (!gop.found_existing) {
+                gop.value_ptr.* = kv.value;
+            } else {
+                var big = kv.value;
+                var small = gop.value_ptr.*;
+                if (big.items.len < small.items.len) std.mem.swap(std.ArrayListUnmanaged(u64), &big, &small);
+                try big.appendSlice(self.allocator, small.items);
+                gop.value_ptr.* = big;
+            }
+        }
+        {
+            // Splice the two circles of class members into one.
+            const a_node = self.class_node.items[root_a];
+            const b_node = self.class_node.items[root_b];
+            const next = self.ring_next.items;
+            const tmp = next[a_node];
+            next[a_node] = next[b_node];
+            next[b_node] = tmp;
+        }
+        scan_cache.touch(self, root_a);
+        scan_cache.touch(self, root_b);
         self.budget_fixpoint = false;
         if (self.class_kinds.fetchRemove(root_a)) |kv| {
             const gop = try self.class_kinds.getOrPut(self.allocator, root_b);
@@ -1148,6 +1257,8 @@ pub const EGraph = struct {
                 }
             }
         }
+        // The joined class may hold heads one side lacked.
+        scan_cache.touchClassLists(self, root_b);
         // Proven-ness is a class property: carry the absorbed root's
         // fact to the new root (older fact wins a collision).
         if (self.proven.fetchRemove(root_a)) |kv| {
@@ -1218,6 +1329,8 @@ pub const EGraph = struct {
     /// recorded at union time, and re-splicing them in place would erase
     /// the shapes those edges render against.
     pub fn rebuild(self: *EGraph) !bool {
+        // Valid again only once the passes complete.
+        self.rebuilt_valid = false;
         var any = false;
         // Rebuild re-canonicalizes every node every pass; on large bag
         // graphs the member arrays are the dominant allocation, and most
@@ -1232,29 +1345,25 @@ pub const EGraph = struct {
         while (true) {
             var changed = false;
             self.memo.clearRetainingCapacity();
+            self.dup_groups.clearRetainingCapacity();
             _ = scratch_state.reset(.retain_capacity);
-            try self.refreshBagIndex(scratch);
+            try bag_index.refresh(self, scratch, null);
             var mints: std.ArrayListUnmanaged(PendingTwin) = .empty;
             var images: std.AutoHashMapUnmanaged(u64, ENodeId) = .{};
             for (self.nodes.items, 0..) |*stored, idx| {
                 stored.class = self.find(stored.class);
                 switch (stored.node) {
-                    .bag => |bag| {
+                    .bag => {
                         // Stored bag shapes are stable: find-update and
                         // re-sort only. When the full expansion view says
                         // a member class denotes a same-head bag, the
                         // flat form is minted as a twin instead.
-                        const nosplice = try self.sortMembersOnly(
-                            bag,
-                            scratch,
-                        );
-                        if (!nodeEql(nosplice, stored.node)) {
-                            stored.node = try self.ownNode(nosplice);
-                        }
+                        try self.recanonicalizeBag(stored, scratch);
                         if (self.splice_twin.get(@intCast(idx)) == null and
                             !self.splice_capped_nodes.contains(
                                 @intCast(idx),
-                            ))
+                            ) and
+                            self.bagMayExpand(stored.node.bag, stored.class))
                         {
                             // A capped expansion mints no twin: the flat
                             // form this node's congruent joins need would
@@ -1303,6 +1412,7 @@ pub const EGraph = struct {
                         );
                         if (!nodeEql(canon, stored.node)) {
                             stored.node = try self.ownNode(canon);
+                            scan_cache.touch(self, stored.class);
                         }
                     },
                 }
@@ -1320,6 +1430,7 @@ pub const EGraph = struct {
                     gop.value_ptr.* = @intCast(idx);
                     continue;
                 }
+                try self.noteDuplicate(gop.value_ptr.*, @intCast(idx));
                 const other = self.nodes.items[gop.value_ptr.*];
                 const other_class = self.find(other.class);
                 if (other_class == stored.class) {
@@ -1350,7 +1461,350 @@ pub const EGraph = struct {
             }
             if (!changed) break;
         }
+        self.rebuilt_valid = true;
+        self.rebuilt_mark = self.mark();
         return any;
+    }
+
+    /// `rebuild` for a graph the last rebuild left rebuilt and that has
+    /// since only gained nodes and unions: the same passes, unions,
+    /// alternate edges and twins in the same order, visiting only the
+    /// nodes whose visit can do anything. A full pass visits every node in
+    /// id order, and a visit is idle unless
+    ///   - the node is new, or its shape changes (a child or member class
+    ///     was absorbed since its last visit);
+    ///   - it is a bag without a twin and a member class gained a
+    ///     `bag_node_index` key at this pass's refresh (its splice may now
+    ///     expand);
+    ///   - the lowest node holding its shape changed (the memo hit it
+    ///     collides with), or it was the later side of a union last pass
+    ///     (that collision now records its alternate edge).
+    /// Those nodes are visited in id order; a union reaches the parents of
+    /// the absorbed class exactly as the full pass's in-place find
+    /// updates do — later ones this pass, earlier ones the next. Graphs
+    /// with image heads take the full rebuild.
+    fn rebuildIncremental(self: *EGraph) !bool {
+        // The parent index must list every node the last rebuild saw.
+        if (!self.rebuilt_valid or self.image_heads.count() != 0 or
+            self.parent_index_mark.nodes < self.rebuilt_mark.nodes)
+        {
+            return self.rebuild();
+        }
+        // The parent lists read below cover every union since the last
+        // rebuild (see the absorbed-log walk).
+        std.debug.assert(self.parent_index_mark.absorbed >= self.rebuilt_mark.absorbed);
+        self.rebuilt_valid = false;
+        var any = false;
+        var scratch_state = ArenaAllocator.init(std.heap.page_allocator);
+        defer scratch_state.deinit();
+        var carry_state = ArenaAllocator.init(std.heap.page_allocator);
+        defer carry_state.deinit();
+        const carry = carry_state.allocator();
+        var next: std.ArrayListUnmanaged(ENodeId) = .empty;
+        // Parents of the classes absorbed since the last rebuild (a list
+        // the parent index already moved falls back to the joined class's
+        // list), and the nodes added since.
+        for (
+            self.absorbed.items[self.rebuilt_mark.absorbed..],
+            self.rebuilt_mark.absorbed..,
+        ) |gone, at| {
+            const list = if (at >= self.parent_index_mark.absorbed)
+                self.parent_index.get(gone)
+            else
+                self.parent_index.get(self.find(gone));
+            if (list) |l| {
+                try next.appendSlice(carry, l.items);
+                try self.bag_dirty_nodes.appendSlice(self.allocator, l.items);
+            }
+        }
+        for (self.rebuilt_mark.nodes..self.nodes.items.len) |node_id| {
+            try next.append(carry, @intCast(node_id));
+        }
+        while (true) {
+            var changed = false;
+            _ = scratch_state.reset(.retain_capacity);
+            const scratch = scratch_state.allocator();
+            try self.parentIndexCatchUp();
+            var new_keys: std.ArrayListUnmanaged(u64) = .empty;
+            try bag_index.refreshIncremental(self, scratch, &new_keys);
+            const n = self.nodes.items.len;
+            var ps = PassState{
+                .pending = try std.DynamicBitSetUnmanaged.initEmpty(scratch, n),
+                .next = &next,
+                .next_alloc = carry,
+            };
+            const seeds = try scratch.dupe(ENodeId, next.items);
+            next.clearRetainingCapacity();
+            for (seeds) |id| try ps.activate(id);
+            for (new_keys.items) |key| {
+                const head: u32 = @intCast(key >> 32);
+                const list = self.parent_index.get(@truncate(key)) orelse continue;
+                for (list.items) |id| {
+                    const node = self.nodes.items[id].node;
+                    if (node != .bag or node.bag.term_id != head) continue;
+                    if (self.splice_twin.get(id) != null) continue;
+                    if (self.splice_capped_nodes.contains(id)) continue;
+                    try ps.activate(id);
+                }
+            }
+            var mints: std.ArrayListUnmanaged(PendingTwin) = .empty;
+            var from: usize = 0;
+            while (ps.nextPending(from)) |idx| {
+                ps.pos = @intCast(idx);
+                from = idx + 1;
+                if (try self.visitIncremental(@intCast(idx), &ps, &mints, scratch)) {
+                    changed = true;
+                    any = true;
+                }
+            }
+            for (mints.items) |mint| {
+                try self.mintSpliceTwin(mint);
+                try next.append(carry, @intCast(self.nodes.items.len - 1));
+                changed = true;
+            }
+            if (!changed) break;
+        }
+        for (self.nodes.items) |*stored| stored.class = self.find(stored.class);
+        self.rebuilt_valid = true;
+        self.rebuilt_mark = self.mark();
+        return any;
+    }
+
+    /// The nodes one incremental rebuild pass still has to visit.
+    const PassState = struct {
+        pending: std.DynamicBitSetUnmanaged,
+        next: *std.ArrayListUnmanaged(ENodeId),
+        next_alloc: std.mem.Allocator,
+        /// The node being visited; a node at or before it waits for the
+        /// next pass, as the full pass would only reach it then.
+        pos: ?ENodeId = null,
+
+        fn activate(ps: *PassState, id: ENodeId) !void {
+            if (ps.pos) |at| {
+                if (id <= at) {
+                    try ps.next.append(ps.next_alloc, id);
+                    return;
+                }
+            }
+            if (id < ps.pending.bit_length) ps.pending.set(id);
+        }
+
+        fn nextPending(ps: *const PassState, from: usize) ?usize {
+            const Mask = std.DynamicBitSetUnmanaged.MaskInt;
+            const bits = @bitSizeOf(Mask);
+            if (from >= ps.pending.bit_length) return null;
+            var word = from / bits;
+            const words = (ps.pending.bit_length + bits - 1) / bits;
+            var mask: Mask = ps.pending.masks[word] & (~@as(Mask, 0) << @intCast(from % bits));
+            while (true) {
+                if (mask != 0) return word * bits + @ctz(mask);
+                word += 1;
+                if (word >= words) return null;
+                mask = ps.pending.masks[word];
+            }
+        }
+    };
+
+    /// One node's visit of an incremental rebuild pass: the full pass's
+    /// loop body, with the memo kept across passes (`memo` names the
+    /// lowest holder of each shape, `dup_groups` every holder of a shared
+    /// one). True when a union happened.
+    fn visitIncremental(
+        self: *EGraph,
+        idx: ENodeId,
+        ps: *PassState,
+        mints: *std.ArrayListUnmanaged(PendingTwin),
+        scratch: std.mem.Allocator,
+    ) !bool {
+        const stored = &self.nodes.items[idx];
+        stored.class = self.find(stored.class);
+        const old = stored.node;
+        switch (stored.node) {
+            .bag => {
+                try self.recanonicalizeBag(stored, scratch);
+                if (self.splice_twin.get(idx) == null and
+                    !self.splice_capped_nodes.contains(idx) and
+                    self.bagMayExpand(stored.node.bag, stored.class))
+                {
+                    if (self.fullSplice(
+                        stored.node.bag.term_id,
+                        stored.node.bag.members,
+                        stored.class,
+                        scratch,
+                    )) |full| {
+                        if (full.bag.members.len != stored.node.bag.members.len) {
+                            try mints.append(scratch, .{
+                                .from = idx,
+                                .flat = full,
+                                .just = try self.buildSpliceJust(
+                                    idx,
+                                    &self.bag_node_index,
+                                    stored.class,
+                                    scratch,
+                                ),
+                            });
+                        }
+                    } else |err| switch (err) {
+                        error.SpliceCapped => {
+                            self.ac_match_capped_total += 1;
+                            try self.splice_capped_nodes.put(self.allocator, idx, {});
+                        },
+                        error.OutOfMemory => return error.OutOfMemory,
+                    }
+                }
+            },
+            else => {
+                const canon = try self.canonicalizeOrCap(stored.node, stored.class, scratch);
+                if (!nodeEql(canon, stored.node)) {
+                    stored.node = try self.ownNode(canon);
+                    scan_cache.touch(self, stored.class);
+                }
+            },
+        }
+        const node = self.nodes.items[idx].node;
+        if (!nodeEql(old, node) or !self.holdsShape(node, idx)) {
+            try self.dropHolder(old, idx, ps);
+            try self.addHolder(node, idx, ps);
+        }
+        const other_id = self.lowestHolderBelow(node, idx) orelse return false;
+        const class = self.nodes.items[idx].class;
+        const other_class = self.find(self.nodes.items[other_id].class);
+        if (other_class == class) {
+            if (self.congruenceAllowed(node)) {
+                try self.recordAltEdge(.{ .congruence = .{
+                    .left = other_id,
+                    .right = idx,
+                } });
+            }
+            return false;
+        }
+        if (!self.congruenceAllowed(node)) return false;
+        const absorbed_before = self.absorbed.items.len;
+        _ = try self.merge(other_class, class, .{ .congruence = .{
+            .left = other_id,
+            .right = idx,
+        } });
+        try ps.next.append(ps.next_alloc, idx);
+        for (self.absorbed.items[absorbed_before..]) |gone| {
+            const list = self.parent_index.get(gone) orelse continue;
+            for (list.items) |id| try ps.activate(id);
+            try self.bag_dirty_nodes.appendSlice(self.allocator, list.items);
+        }
+        try self.parentIndexCatchUp();
+        return true;
+    }
+
+    fn holdsShape(self: *const EGraph, shape: ENode, idx: ENodeId) bool {
+        if (self.dup_groups.get(shape)) |group| {
+            return std.mem.indexOfScalar(ENodeId, group.items, idx) != null;
+        }
+        return self.memo.get(shape) == idx;
+    }
+
+    /// The full pass's memo hit at `idx`: the lowest holder of `shape`
+    /// below it.
+    fn lowestHolderBelow(self: *const EGraph, shape: ENode, idx: ENodeId) ?ENodeId {
+        const lowest = if (self.dup_groups.get(shape)) |group|
+            group.items[0]
+        else
+            self.memo.get(shape) orelse return null;
+        return if (lowest < idx) lowest else null;
+    }
+
+    fn dropHolder(self: *EGraph, shape: ENode, idx: ENodeId, ps: *PassState) !void {
+        if (self.dup_groups.getPtr(shape)) |group| {
+            const at = std.mem.indexOfScalar(ENodeId, group.items, idx) orelse return;
+            _ = group.orderedRemove(at);
+            if (at == 0) {
+                // The rest now meet a new lowest holder.
+                self.memo.getPtr(shape).?.* = group.items[0];
+                for (group.items) |id| try ps.activate(id);
+            }
+            if (group.items.len == 1) _ = self.dup_groups.swapRemove(shape);
+            return;
+        }
+        if (self.memo.get(shape) == idx) _ = self.memo.swapRemove(shape);
+    }
+
+    fn addHolder(self: *EGraph, shape: ENode, idx: ENodeId, ps: *PassState) !void {
+        const gop = try self.memo.getOrPut(self.allocator, shape);
+        if (!gop.found_existing) {
+            gop.value_ptr.* = idx;
+            return;
+        }
+        const lowest = gop.value_ptr.*;
+        if (lowest == idx) return;
+        const group = try self.dup_groups.getOrPut(self.allocator, shape);
+        if (!group.found_existing) {
+            group.value_ptr.* = .empty;
+            try group.value_ptr.append(self.allocator, lowest);
+        }
+        const list = group.value_ptr;
+        var at: usize = 0;
+        while (at < list.items.len and list.items[at] < idx) : (at += 1) {}
+        if (at < list.items.len and list.items[at] == idx) return;
+        try list.insert(self.allocator, at, idx);
+        if (idx < lowest) {
+            // Every other holder now meets this node first.
+            gop.value_ptr.* = idx;
+            for (list.items) |id| if (id != idx) try ps.activate(id);
+        }
+    }
+
+    /// A stored bag's shape after find-update and re-sort (members only
+    /// move within their class, so the multiset is stable); the common
+    /// case, members already roots in order, allocates nothing.
+    fn recanonicalizeBag(
+        self: *EGraph,
+        stored: *StoredNode,
+        scratch: std.mem.Allocator,
+    ) !void {
+        const members = stored.node.bag.members;
+        var canonical = true;
+        for (members, 0..) |member, k| {
+            if (self.parents.items[member] != member or
+                (k > 0 and members[k - 1] > member))
+            {
+                canonical = false;
+                break;
+            }
+        }
+        if (canonical) return;
+        const nosplice = try self.sortMembersOnly(stored.node.bag, scratch);
+        if (!nodeEql(nosplice, stored.node)) {
+            stored.node = try self.ownNode(nosplice);
+            scan_cache.touch(self, stored.class);
+        }
+    }
+
+    /// Whether the full-view splice of a stored bag can differ from the
+    /// bag itself: some member other than the bag's own class denotes a
+    /// same-head bag in `bag_node_index`, or the member count alone
+    /// reaches the splice cap. Otherwise `fullSplice` would return the
+    /// members unchanged and mint no twin.
+    fn bagMayExpand(self: *const EGraph, bag: ENode.Bag, class: EClassId) bool {
+        if (bag.members.len > max_splice_members) return true;
+        const self_root = self.find(class);
+        for (bag.members) |member| {
+            const root = self.find(member);
+            if (root == self_root) continue;
+            if (self.bag_node_index.contains(bagKey(bag.term_id, root))) return true;
+        }
+        return false;
+    }
+
+    /// Record that `later` holds the shape `first` (the memo's node)
+    /// holds; both ascend, so groups stay sorted.
+    fn noteDuplicate(self: *EGraph, first: ENodeId, later: ENodeId) !void {
+        const gop = try self.dup_groups.getOrPut(
+            self.allocator,
+            self.nodes.items[first].node,
+        );
+        if (!gop.found_existing) {
+            gop.value_ptr.* = .empty;
+            try gop.value_ptr.append(self.allocator, first);
+        }
+        try gop.value_ptr.append(self.allocator, later);
     }
 
     /// Join the argument of the image node `idx` with that of the first
@@ -1422,23 +1876,24 @@ pub const EGraph = struct {
     ) !void {
         const gop = try self.class_kinds.getOrPut(self.allocator, root);
         if (!gop.found_existing) gop.value_ptr.* = .{};
-        const head: u32 = switch (node) {
-            .leaf => {
-                gop.value_ptr.atomic = true;
-                return;
-            },
-            .app => |app| blk: {
-                gop.value_ptr.atomic = true;
-                break :blk app.term_id;
-            },
+        const was_atomic = gop.value_ptr.atomic;
+        const head: ?u32 = switch (node) {
+            .leaf => null,
+            .app => |app| app.term_id,
             .bag => |bag| bag.term_id,
         };
-        if (std.mem.indexOfScalar(
+        if (node != .bag) gop.value_ptr.atomic = true;
+        var grew = !was_atomic and gop.value_ptr.atomic;
+        if (head) |h| if (std.mem.indexOfScalar(
             u32,
             gop.value_ptr.heads.items,
-            head,
+            h,
         ) == null) {
-            try gop.value_ptr.heads.append(self.allocator, head);
+            try gop.value_ptr.heads.append(self.allocator, h);
+            grew = true;
+        };
+        if (grew and gop.found_existing) {
+            try self.kinds_changed.append(self.allocator, root);
         }
     }
 
@@ -1583,73 +2038,89 @@ pub const EGraph = struct {
             // route through a twin minted afterwards.
             .age = @intCast(self.unions.items.len),
         });
+        try bag_index.ringInsert(self, node_id, self.nodes.items[node_id].class);
         try self.splice_twin.put(self.allocator, mint.from, node_id);
         try self.twin_of.put(self.allocator, node_id, mint.from);
     }
 
-    /// Rebuild the splice index from scratch: lowest bag node id per
-    /// (head, class root). Run at each rebuild pass start so splicing
-    /// sees every union applied so far; between rebuilds the index only
-    /// grows through `add`, and staleness merely defers a splice.
-    ///
-    /// Entries whose expansion re-enters their own class are dropped:
-    /// after an absorption- or idempotence-style union a class contains a
-    /// bag mentioning the class itself, and splicing through it would
-    /// grow member lists without bound (each pass re-expanding the
-    /// occurrence it atomicized last pass). A cyclic class is an atomic
-    /// member everywhere — bags over it are not fully canonical, which
-    /// costs some congruence merges in that corner but keeps every list
-    /// finite.
-    fn refreshBagIndex(self: *EGraph, scratch: std.mem.Allocator) !void {
-        self.bag_in_class.clearRetainingCapacity();
-        // Classes holding an atomic representative (a leaf or a plain
-        // application) are exempt from splicing. Once a cancellation
-        // unions some `x + (-x)` bag into zero's class, splicing through
-        // that class would replace every zero-valued member with
-        // cancellation junk (`{zero, t}` canonicalizes to `{a, -a, t}`),
-        // making the unit rules that normalize a cancelled sum away
-        // (x+0 -> x) permanently unmatchable. The atomic member is the
-        // productive canonical choice; the class's bag nodes stay
-        // reachable through congruence and direct matching.
-        var atomic_roots: std.AutoHashMapUnmanaged(EClassId, void) = .{};
-        for (self.nodes.items) |stored| {
+    fn addParent(self: *EGraph, class: EClassId, node: ENodeId) !void {
+        const gop = try self.parent_index.getOrPut(self.allocator, self.find(class));
+        if (!gop.found_existing) gop.value_ptr.* = .empty;
+        const list = gop.value_ptr;
+        if (list.items.len != 0 and list.items[list.items.len - 1] == node) return;
+        try list.append(self.allocator, node);
+    }
+
+    fn parentIndexCatchUp(self: *EGraph) !void {
+        for (self.absorbed.items[self.parent_index_mark.absorbed..]) |gone| {
+            const kv = self.parent_index.fetchRemove(gone) orelse continue;
+            const gop = try self.parent_index.getOrPut(self.allocator, self.find(gone));
+            if (!gop.found_existing) gop.value_ptr.* = .empty;
+            try gop.value_ptr.appendSlice(self.allocator, kv.value.items);
+        }
+        for (self.parent_index_mark.nodes..self.nodes.items.len) |node_id| {
+            switch (self.nodes.items[node_id].node) {
+                .leaf => {},
+                .app => |app| for (app.children) |child| switch (child) {
+                    .class => |c| try self.addParent(c, @intCast(node_id)),
+                    .bound => {},
+                },
+                .bag => |bag| for (bag.members) |member| {
+                    try self.addParent(member, @intCast(node_id));
+                },
+            }
+        }
+        self.parent_index_mark = self.mark();
+    }
+
+    /// Bring `fold_sizes` to the `computeFoldSizes` table of the
+    /// current graph: since the last catch-up the graph only grew (nodes)
+    /// and joined (unions), so sizes only fell, and relaxing from the
+    /// change reaches the same least fixpoint the full table computes.
+    fn foldSizesCatchUp(self: *EGraph, scratch: std.mem.Allocator) !void {
+        try self.parentIndexCatchUp();
+        var work: std.ArrayListUnmanaged(ENodeId) = .empty;
+        for (self.absorbed.items[self.fold_sizes_mark.absorbed..]) |gone| {
+            const into = self.find(gone);
+            if (self.fold_sizes.fetchRemove(gone)) |kv| {
+                const gop = try self.fold_sizes.getOrPut(self.allocator, into);
+                if (!gop.found_existing or kv.value < gop.value_ptr.*) {
+                    gop.value_ptr.* = kv.value;
+                }
+            }
+            if (self.parent_index.get(into)) |list| {
+                try work.appendSlice(scratch, list.items);
+            }
+        }
+        for (self.fold_sizes_mark.nodes..self.nodes.items.len) |node_id| {
+            try work.append(scratch, @intCast(node_id));
+        }
+        self.fold_sizes_mark = self.mark();
+        relax: while (work.pop()) |node_id| {
+            const stored = self.nodes.items[node_id];
+            var cost: usize = 1;
             switch (stored.node) {
-                .bag => {},
-                .leaf, .app => try atomic_roots.put(
-                    scratch,
-                    self.find(stored.class),
-                    {},
-                ),
+                .leaf => {},
+                .app => |app| for (app.children) |child| switch (child) {
+                    .bound => cost +|= 1,
+                    .class => |c| {
+                        cost +|= self.fold_sizes.get(self.find(c)) orelse
+                            continue :relax;
+                    },
+                },
+                .bag => |bag| for (bag.members) |member| {
+                    cost +|= self.fold_sizes.get(self.find(member)) orelse
+                        continue :relax;
+                },
             }
-        }
-        self.bag_node_index.clearRetainingCapacity();
-        for (self.nodes.items, 0..) |stored, idx| {
-            const bag = switch (stored.node) {
-                .bag => |bag| bag,
-                else => continue,
-            };
             const root = self.find(stored.class);
-            const key = bagKey(bag.term_id, root);
-            const node_gop = try self.bag_node_index.getOrPut(
-                self.allocator,
-                key,
-            );
-            if (!node_gop.found_existing or node_gop.value_ptr.* > idx) {
-                node_gop.value_ptr.* = @intCast(idx);
-            }
-            if (atomic_roots.contains(root)) continue;
-            const gop = try self.bag_in_class.getOrPut(self.allocator, key);
-            if (!gop.found_existing or gop.value_ptr.* > idx) {
-                gop.value_ptr.* = @intCast(idx);
+            const gop = try self.fold_sizes.getOrPut(self.allocator, root);
+            if (gop.found_existing and cost >= gop.value_ptr.*) continue;
+            gop.value_ptr.* = cost;
+            if (self.parent_index.get(root)) |list| {
+                try work.appendSlice(scratch, list.items);
             }
         }
-        const cyclic = try self.cyclicBagKeys(scratch);
-        for (cyclic) |key| {
-            _ = self.bag_in_class.swapRemove(key);
-            _ = self.bag_node_index.swapRemove(key);
-        }
-        self.ac_cyclic_dropped_total += cyclic.len;
-        try self.refreshSubBagIndex(scratch);
     }
 
     /// The oldest node of `node`'s splice-twin component (see `twin_of`).
@@ -1659,156 +2130,11 @@ pub const EGraph = struct {
         return current;
     }
 
-    /// Rebuild `subbag_index` (see the field): every same-head bag node of
-    /// two or more members whose class also carries other structure,
-    /// listed under its least member root so a bag assignment visits each
-    /// candidate once, at that root's leftmost unused occurrence. A bag
-    /// that contains its own class is skipped (folding through it would
-    /// re-enter the class, the same corner the splice index drops).
-    fn refreshSubBagIndex(self: *EGraph, scratch: std.mem.Allocator) !void {
-        const Entry = struct {
-            key: u64,
-            node: ENodeId,
-
-            fn less(_: void, a: @This(), b: @This()) bool {
-                if (a.key != b.key) return a.key < b.key;
-                return a.node < b.node;
-            }
-        };
-        var entries: std.ArrayListUnmanaged(Entry) = .empty;
-        for (self.nodes.items, 0..) |stored, idx| {
-            const bag = switch (stored.node) {
-                .bag => |bag| bag,
-                else => continue,
-            };
-            if (bag.members.len < 2) continue;
-            const root = self.find(stored.class);
-            const kinds = self.class_kinds.get(root) orelse continue;
-            if (!kinds.atomic and !classHasOtherHead(kinds, bag.term_id)) {
-                continue;
-            }
-            var least = self.find(bag.members[0]);
-            var self_member = false;
-            for (bag.members) |member| {
-                const member_root = self.find(member);
-                if (member_root == root) self_member = true;
-                if (member_root < least) least = member_root;
-            }
-            if (self_member) continue;
-            try entries.append(scratch, .{
-                .key = bagKey(bag.term_id, least),
-                .node = @intCast(idx),
-            });
-        }
-        std.mem.sort(Entry, entries.items, {}, Entry.less);
-        self.subbag_index.clearRetainingCapacity();
-        self.subbag_nodes.clearRetainingCapacity();
-        for (entries.items) |entry| {
-            const gop = try self.subbag_index.getOrPut(
-                self.allocator,
-                entry.key,
-            );
-            if (!gop.found_existing) {
-                gop.value_ptr.* = .{
-                    .start = @intCast(self.subbag_nodes.items.len),
-                    .len = 0,
-                };
-            }
-            gop.value_ptr.len += 1;
-            try self.subbag_nodes.append(self.allocator, entry.node);
-        }
-    }
-
-    fn classHasOtherHead(kinds: ClassKinds, term_id: u32) bool {
+    pub fn classHasOtherHead(kinds: ClassKinds, term_id: u32) bool {
         for (kinds.heads.items) |head| {
             if (head != term_id) return true;
         }
         return false;
-    }
-
-    /// The bag keys whose transitive same-head member expansion reaches
-    /// the key's own class again (over the full, unexempted view), in
-    /// `bag_node_index` order. These are exactly the keys on a cycle of
-    /// the expansion graph, whose edges run from a key to the same-head
-    /// key of each member class of its bag: one Tarjan pass finds them
-    /// all, a key being cyclic when its strongly connected component has
-    /// another key in it or the key is its own member.
-    fn cyclicBagKeys(
-        self: *const EGraph,
-        scratch: std.mem.Allocator,
-    ) ![]const u64 {
-        const keys = self.bag_node_index.keys();
-        const nodes = self.bag_node_index.values();
-        const unvisited = std.math.maxInt(u32);
-        const order = try scratch.alloc(u32, keys.len);
-        @memset(order, unvisited);
-        const low = try scratch.alloc(u32, keys.len);
-        const on_stack = try scratch.alloc(bool, keys.len);
-        @memset(on_stack, false);
-        const cyclic = try scratch.alloc(bool, keys.len);
-        @memset(cyclic, false);
-        const Frame = struct { key: u32, next: u32 };
-        var frames: std.ArrayListUnmanaged(Frame) = .empty;
-        var component: std.ArrayListUnmanaged(u32) = .empty;
-        var visited: u32 = 0;
-        for (0..keys.len) |start| {
-            if (order[start] != unvisited) continue;
-            order[start] = visited;
-            low[start] = visited;
-            visited += 1;
-            on_stack[start] = true;
-            try component.append(scratch, @intCast(start));
-            try frames.append(scratch, .{ .key = @intCast(start), .next = 0 });
-            while (frames.items.len != 0) {
-                const top = &frames.items[frames.items.len - 1];
-                const v = top.key;
-                const term_id: u32 = @intCast(keys[v] >> 32);
-                const members = self.nodes.items[nodes[v]].node.bag.members;
-                if (top.next < members.len) {
-                    const member = self.find(members[top.next]);
-                    top.next += 1;
-                    const w: u32 = @intCast(self.bag_node_index.getIndex(
-                        bagKey(term_id, member),
-                    ) orelse continue);
-                    if (w == v) {
-                        cyclic[v] = true;
-                    } else if (order[w] == unvisited) {
-                        order[w] = visited;
-                        low[w] = visited;
-                        visited += 1;
-                        on_stack[w] = true;
-                        try component.append(scratch, w);
-                        try frames.append(scratch, .{ .key = w, .next = 0 });
-                    } else if (on_stack[w]) {
-                        low[v] = @min(low[v], order[w]);
-                    }
-                    continue;
-                }
-                _ = frames.pop();
-                if (frames.items.len != 0) {
-                    const parent = frames.items[frames.items.len - 1].key;
-                    low[parent] = @min(low[parent], low[v]);
-                }
-                if (low[v] != order[v]) continue;
-                // `v` roots a component: pop it.
-                const first = std.mem.lastIndexOfScalar(
-                    u32,
-                    component.items,
-                    v,
-                ).?;
-                const members_of = component.items[first..];
-                for (members_of) |w| {
-                    on_stack[w] = false;
-                    if (members_of.len > 1) cyclic[w] = true;
-                }
-                component.shrinkRetainingCapacity(first);
-            }
-        }
-        var out: std.ArrayListUnmanaged(u64) = .empty;
-        for (keys, cyclic) |key, is_cyclic| {
-            if (is_cyclic) try out.append(scratch, key);
-        }
-        return out.items;
     }
 
     /// Equality saturation: batched match-then-instantiate per iteration,
@@ -1842,6 +2168,23 @@ pub const EGraph = struct {
         );
         defer scratch_state.deinit();
         const dedup = &self.match_dedup;
+        // Quiet records hold for one rule list and per-call budget.
+        {
+            const inc = &self.scans;
+            const same_rules = inc.rules.len == rules.len and for (inc.rules, rules) |a, b| {
+                if (!std.meta.eql(a, b)) break false;
+            } else true;
+            if (!same_rules or inc.match_budget != opts.ac_match_budget) {
+                inc.rules = try self.allocator.dupe(Rule, rules);
+                inc.match_budget = opts.ac_match_budget;
+                @memset(inc.quiet.items, null);
+                @memset(inc.quiet_collect.items, null);
+                inc.watchers.clearRetainingCapacity();
+                inc.list_watchers.clearRetainingCapacity();
+            }
+        }
+        var collect_arena = ArenaAllocator.init(std.heap.page_allocator);
+        defer collect_arena.deinit();
         _ = try self.rebuild();
         while (stats.iterations < opts.max_iterations) {
             if (self.budget_fixpoint) {
@@ -1901,68 +2244,40 @@ pub const EGraph = struct {
                 );
             }
             collect: for (0..matched_nodes) |node_id| {
-                switch (self.nodes.items[node_id].node) {
-                    .leaf => {},
-                    .app => |app| for (rules, 0..) |rule, rule_slot| {
-                        if (rule.compute or rule.alpha) continue;
-                        const pattern = rule.match_side.app;
-                        if (pattern.term_id != app.term_id) continue;
-                        if (pattern.args.len != app.children.len) continue;
-                        const allotted = @min(
-                            opts.ac_match_budget,
-                            iter_steps,
-                        );
-                        if (allotted == 0) {
-                            iter_capped = true;
-                            self.ac_match_capped_total += 1;
-                            break :collect;
-                        }
-                        self.ac_budget_remaining = allotted;
-                        self.ac_budget_hit = false;
-                        _ = scratch_state.reset(.retain_capacity);
-                        try self.matchRule(
-                            rule,
-                            @intCast(rule_slot),
-                            @intCast(node_id),
-                            &matches,
-                            dedup,
-                            scratch_state.allocator(),
-                        );
-                        iter_steps -= allotted - self.ac_budget_remaining;
-                        if (self.ac_budget_hit) {
-                            self.ac_match_capped_total += 1;
-                        }
-                    },
-                    .bag => |bag| for (rules, 0..) |rule, rule_slot| {
-                        if (rule.compute or rule.alpha) continue;
-                        const pattern = rule.match_side.app;
-                        if (pattern.term_id != bag.term_id) continue;
-                        const allotted = @min(
-                            opts.ac_match_budget,
-                            iter_steps,
-                        );
-                        if (allotted == 0) {
-                            iter_capped = true;
-                            self.ac_match_capped_total += 1;
-                            break :collect;
-                        }
-                        self.ac_budget_remaining = allotted;
-                        self.ac_budget_hit = false;
-                        _ = scratch_state.reset(.retain_capacity);
-                        try self.matchRuleBag(
-                            rule,
-                            @intCast(rule_slot),
-                            @intCast(node_id),
-                            &matches,
-                            dedup,
-                            scratch_state.allocator(),
-                        );
-                        iter_steps -= allotted - self.ac_budget_remaining;
-                        if (self.ac_budget_hit) {
-                            self.ac_match_capped_total += 1;
-                        }
-                    },
+                // As in the fold scan: a node whose last collection added
+                // nothing, with nothing it read touched since, would add
+                // nothing again at the same cost — replay that cost.
+                _ = collect_arena.reset(.retain_capacity);
+                const node_scratch = collect_arena.allocator();
+                const stored = self.nodes.items[node_id];
+                var scan = try scan_cache.beginScan(self, &self.scans.quiet_collect, node_id, true, node_scratch);
+                for (rules, 0..) |rule, rule_slot| {
+                    if (rule.compute or rule.alpha) continue;
+                    const pattern = rule.match_side.app;
+                    switch (stored.node) {
+                        .leaf => continue,
+                        .app => |app| {
+                            if (pattern.term_id != app.term_id) continue;
+                            if (pattern.args.len != app.children.len) continue;
+                        },
+                        .bag => |bag| {
+                            if (pattern.term_id != bag.term_id) continue;
+                        },
+                    }
+                    const allotted = @min(
+                        opts.ac_match_budget,
+                        iter_steps,
+                    );
+                    if (allotted == 0) {
+                        iter_capped = true;
+                        self.ac_match_capped_total += 1;
+                        break :collect;
+                    }
+                    if (try scan.replay(self, allotted, &iter_steps)) continue;
+                    _ = scratch_state.reset(.retain_capacity);
+                    _ = try scan.run(self, rule, rule_slot, &matches, dedup, scratch_state.allocator(), allotted, &iter_steps);
                 }
+                try scan.finish(self, &self.scans.quiet_collect);
                 // Binder-subset matching materializes sub-bags via add();
                 // hold that growth to the same node cap as the apply loop.
                 if (self.nodes.items.len > opts.max_nodes) {
@@ -2595,6 +2910,7 @@ pub const EGraph = struct {
         // re-fire that MERGES can seed new designated fires, so it
         // drops the loop back into fold mode.
         var mode: enum { fold, refire } = .fold;
+        const inc = &self.scans;
         round: while (rounds < opts.fold_round_budget) : (rounds += 1) {
             dedup.iter.clearRetainingCapacity();
             _ = scratch_state.reset(.retain_capacity);
@@ -2607,7 +2923,8 @@ pub const EGraph = struct {
             // fires leave it slightly stale, which only ever OVERSTATES a
             // recorded measure — the decreasing gate stays well-founded
             // either way.
-            const sizes = try self.computeFoldSizes(scratch);
+            try self.foldSizesCatchUp(scratch);
+            const sizes = &self.fold_sizes;
             var fired_classes: std.AutoHashMapUnmanaged(EClassId, void) = .{};
             var avoid_cache: AvoidCache = .{};
             var fired = false;
@@ -2639,13 +2956,18 @@ pub const EGraph = struct {
                     // DIFFERENT sub-multiset pairing — the alternative
                     // regrouping the consumed ledger exists to refuse.
                     if (stored.node != .app) continue;
-                    if (self.foldNodeLowerBound(&sizes, stored.node) >
+                    if (self.foldNodeLowerBound(sizes, stored.node) >
                         past / 2)
                         continue;
                 }
                 const root = self.find(stored.class);
                 if (fired_classes.contains(root)) continue;
                 var matches: std.ArrayListUnmanaged(Match) = .empty;
+                // An unconsumed node whose last scan collected nothing,
+                // with nothing it read touched since, would collect
+                // nothing again at the same cost: replay that cost instead
+                // (a call the budget would now cut short runs for real).
+                var scan = try scan_cache.beginScan(self, &inc.quiet, node_id, consumed == null, scratch);
                 for (rules, 0..) |rule, rule_slot| {
                     if (!rule.compute) continue;
                     const pattern = rule.match_side.app;
@@ -2666,32 +2988,18 @@ pub const EGraph = struct {
                         self.ac_match_capped_total += 1;
                         break :round;
                     }
-                    self.ac_budget_remaining = allotted;
-                    self.ac_budget_hit = false;
-                    matches.clearRetainingCapacity();
-                    switch (stored.node) {
-                        .leaf => unreachable,
-                        .app => try self.matchRule(
-                            rule,
-                            @intCast(rule_slot),
-                            @intCast(node_id),
-                            &matches,
-                            dedup,
-                            scratch,
-                        ),
-                        .bag => try self.matchRuleBag(
-                            rule,
-                            @intCast(rule_slot),
-                            @intCast(node_id),
-                            &matches,
-                            dedup,
-                            scratch,
-                        ),
+                    if (try scan.replay(self, allotted, &fold_steps)) {
+                        // The call it stands for builds nothing, but the
+                        // graph may already be past the cap.
+                        if (self.nodes.items.len > opts.max_nodes) {
+                            out.node_capped = true;
+                            return out;
+                        }
+                        continue;
                     }
-                    fold_steps -= allotted - self.ac_budget_remaining;
-                    if (self.ac_budget_hit) {
+                    matches.clearRetainingCapacity();
+                    if (try scan.run(self, rule, rule_slot, &matches, dedup, scratch, allotted, &fold_steps)) {
                         out.capped = true;
-                        self.ac_match_capped_total += 1;
                     }
                     // Binder-subset matching materializes sub-bags via
                     // add(); police that growth like the collect loop.
@@ -2706,7 +3014,7 @@ pub const EGraph = struct {
                     // fire already on the ledger.
                     for (matches.items) |m| {
                         const measure =
-                            self.foldMatchMeasure(&sizes, rule, m);
+                            self.foldMatchMeasure(sizes, rule, m);
                         if (consumed) |past| {
                             // Halving, not mere decrease: a genuinely
                             // out-reduced anchor shrinks the redex
@@ -2771,13 +3079,14 @@ pub const EGraph = struct {
                         }
                     }
                 }
+                try scan.finish(self, &inc.quiet);
             }
             if (out.capped) break;
             if (fired) {
                 // A merge — fold or re-fire — can seed fresh designated
                 // fires; run fold rounds again.
                 mode = .fold;
-                _ = try self.rebuild();
+                _ = try self.rebuildIncremental();
                 dirty = false;
                 if (self.nodes.items.len > opts.max_nodes) {
                     out.node_capped = true;
@@ -2799,7 +3108,7 @@ pub const EGraph = struct {
         // pass that follows (its matchers read the bag indexes rebuild
         // refreshes).
         if (dirty) {
-            _ = try self.rebuild();
+            _ = try self.rebuildIncremental();
             if (self.nodes.items.len > opts.max_nodes) {
                 out.node_capped = true;
             }
@@ -3017,7 +3326,7 @@ pub const EGraph = struct {
         }
     }
 
-    fn bagKey(term_id: u32, root: EClassId) u64 {
+    pub fn bagKey(term_id: u32, root: EClassId) u64 {
         return (@as(u64, term_id) << 32) | root;
     }
 
@@ -3109,6 +3418,7 @@ pub const EGraph = struct {
         alloc: std.mem.Allocator,
     ) SpliceError!void {
         if (out.items.len >= max_splice_members) return error.SpliceCapped;
+        try scan_cache.noteRead(self, root);
         const bag_node = index.get(bagKey(term_id, root)) orelse {
             try out.append(alloc, root);
             return;
@@ -3143,14 +3453,178 @@ pub const EGraph = struct {
         };
     }
 
+    /// Bring `class_index` up to date: each absorbed root's list merges
+    /// into its new root's (both ascending, so the merge is too), then the
+    /// nodes added since the last build append under their roots (their
+    /// ids exceed every listed one). The result is exactly the index a
+    /// scan of every node would build. Old lists are abandoned to the
+    /// arena. The classes whose lists change are touched first: recorded
+    /// scans read these lists.
     fn buildClassIndex(self: *EGraph) !void {
-        // Old member lists are abandoned to the arena.
-        self.class_index.clearRetainingCapacity();
-        for (self.nodes.items, 0..) |stored, node_id| {
-            const root = self.find(stored.class);
+        // The lists of the classes that grew or joined change: scans that
+        // read them run again.
+        scan_cache.touchSince(self);
+        for (self.absorbed.items[self.index_mark.absorbed..]) |gone| {
+            const kv = self.class_index.fetchSwapRemove(gone) orelse continue;
+            const gop = try self.class_index.getOrPut(
+                self.allocator,
+                self.find(gone),
+            );
+            if (!gop.found_existing) {
+                gop.value_ptr.* = kv.value;
+                continue;
+            }
+            const a = gop.value_ptr.items;
+            const b = kv.value.items;
+            var merged = try std.ArrayListUnmanaged(ENodeId).initCapacity(
+                self.allocator,
+                a.len + b.len,
+            );
+            var i: usize = 0;
+            var j: usize = 0;
+            while (i < a.len or j < b.len) {
+                if (j == b.len or (i < a.len and a[i] < b[j])) {
+                    merged.appendAssumeCapacity(a[i]);
+                    i += 1;
+                } else {
+                    merged.appendAssumeCapacity(b[j]);
+                    j += 1;
+                }
+            }
+            gop.value_ptr.* = merged;
+        }
+        for (self.index_mark.nodes..self.nodes.items.len) |node_id| {
+            const root = self.find(self.nodes.items[node_id].class);
             const gop = try self.class_index.getOrPut(self.allocator, root);
             if (!gop.found_existing) gop.value_ptr.* = .empty;
             try gop.value_ptr.append(self.allocator, @intCast(node_id));
+        }
+        self.index_mark = self.mark();
+    }
+
+    /// Test support: every structure the graph keeps up to date between
+    /// rounds equals what a full recomputation gives from the current
+    /// graph — the class index, the parent index's coverage, the fold
+    /// size table, the bag indexes and sub-bag lists, and the rebuild (a
+    /// full rebuild of a graph the last rebuild left rebuilt finds
+    /// nothing to do and keeps the same memo). Leaves the graph fully
+    /// rebuilt and refreshed.
+    pub fn expectIncrementalMatchesFull(self: *EGraph) !void {
+        const testing = std.testing;
+        var scratch_state = ArenaAllocator.init(testing.allocator);
+        defer scratch_state.deinit();
+        const scratch = scratch_state.allocator();
+
+        // Class index: every node under its root, ascending.
+        try self.buildClassIndex();
+        var listed: usize = 0;
+        for (self.class_index.keys(), self.class_index.values()) |root, list| {
+            try testing.expectEqual(self.find(root), root);
+            for (list.items, 0..) |node, k| {
+                try testing.expectEqual(root, self.find(self.nodes.items[node].class));
+                if (k > 0) try testing.expect(list.items[k - 1] < node);
+            }
+            listed += list.items.len;
+        }
+        try testing.expectEqual(self.nodes.items.len, listed);
+
+        // Parent index: every child or member edge is listed under the
+        // child's root.
+        try self.parentIndexCatchUp();
+        for (self.nodes.items, 0..) |stored, id| {
+            const children: []const EClassId = switch (stored.node) {
+                .leaf => &.{},
+                .bag => |bag| bag.members,
+                .app => |app| blk: {
+                    var classes: std.ArrayListUnmanaged(EClassId) = .empty;
+                    for (app.children) |child| switch (child) {
+                        .class => |c| try classes.append(scratch, c),
+                        .bound => {},
+                    };
+                    break :blk classes.items;
+                },
+            };
+            for (children) |child| {
+                const list = self.parent_index.get(self.find(child)) orelse return error.TestExpectedEqual;
+                try testing.expect(std.mem.indexOfScalar(ENodeId, list.items, @intCast(id)) != null);
+            }
+        }
+
+        // Fold sizes.
+        try self.foldSizesCatchUp(scratch);
+        const sizes = try self.computeFoldSizes(scratch);
+        try testing.expectEqual(sizes.count(), self.fold_sizes.count());
+        var size_it = sizes.iterator();
+        while (size_it.next()) |entry| {
+            try testing.expectEqual(entry.value_ptr.*, self.fold_sizes.get(entry.key_ptr.*).?);
+        }
+
+        // Bag indexes and sub-bag lists against a full refresh.
+        if (self.bagidx_valid) {
+            try bag_index.refreshIncremental(self, scratch, null);
+            const node_index = try self.bag_node_index.clone(scratch);
+            const in_class = try self.bag_in_class.clone(scratch);
+            const all = try self.bag_all.clone(scratch);
+            const cyclic = try self.bag_cyclic.clone(scratch);
+            const dropped = self.ac_cyclic_dropped_total;
+            self.bagidx_valid = false;
+            try bag_index.refresh(self, scratch, null);
+            self.ac_cyclic_dropped_total = dropped;
+            try expectSameEntries(self.bag_node_index, node_index);
+            try expectSameEntries(self.bag_in_class, in_class);
+            try expectSameEntries(self.bag_all, all);
+            try expectSameEntries(self.bag_cyclic, cyclic);
+        }
+        var in_lists: usize = 0;
+        for (self.nodes.items, 0..) |_, id| {
+            const key = bag_index.subbagKeyFor(self, @intCast(id));
+            try testing.expectEqual(key, self.subbag_key_of.items[id]);
+            const k = key orelse continue;
+            const list = self.subbag_lists.get(k) orelse return error.TestExpectedEqual;
+            try testing.expect(std.mem.indexOfScalar(ENodeId, list.items, @intCast(id)) != null);
+            in_lists += 1;
+        }
+        var listed_subbags: usize = 0;
+        for (self.subbag_lists.values()) |list| {
+            for (list.items, 0..) |node, k| {
+                if (k > 0) try testing.expect(list.items[k - 1] < node);
+            }
+            listed_subbags += list.items.len;
+        }
+        try testing.expectEqual(in_lists, listed_subbags);
+
+        // Rebuild: nothing left for a full rebuild to do.
+        if (self.rebuilt_valid) {
+            const nodes = self.nodes.items.len;
+            const unions = self.unions.items.len;
+            const alt_edges = self.alt_edges.items.len;
+            const memo = try self.memo.clone(scratch);
+            var groups: std.ArrayListUnmanaged(struct { shape: ENode, holders: []const ENodeId }) = .empty;
+            for (self.dup_groups.keys(), self.dup_groups.values()) |shape, holders| {
+                try groups.append(scratch, .{ .shape = shape, .holders = try scratch.dupe(ENodeId, holders.items) });
+            }
+            try testing.expect(!try self.rebuild());
+            try testing.expectEqual(nodes, self.nodes.items.len);
+            try testing.expectEqual(unions, self.unions.items.len);
+            try testing.expectEqual(alt_edges, self.alt_edges.items.len);
+            try testing.expectEqual(memo.count(), self.memo.count());
+            for (memo.keys(), memo.values()) |shape, node| {
+                try testing.expectEqual(node, self.memo.get(shape).?);
+            }
+            try testing.expectEqual(groups.items.len, self.dup_groups.count());
+            for (groups.items) |group| {
+                const now = self.dup_groups.get(group.shape) orelse return error.TestExpectedEqual;
+                try testing.expectEqualSlices(ENodeId, group.holders, now.items);
+            }
+        }
+    }
+
+    fn expectSameEntries(want: anytype, got: anytype) !void {
+        try std.testing.expectEqual(want.count(), got.count());
+        var it = want.iterator();
+        while (it.next()) |entry| {
+            const value = got.get(entry.key_ptr.*) orelse return error.TestExpectedEqual;
+            try std.testing.expectEqual(entry.value_ptr.*, value);
         }
     }
 
@@ -3229,7 +3703,7 @@ pub const EGraph = struct {
     /// Anchor of a `matchRule` call in progress (see `match_anchor`).
     const MatchAnchor = struct { root: EClassId, node: ENodeId };
 
-    fn matchRule(
+    pub fn matchRule(
         self: *EGraph,
         rule: Rule,
         rule_slot: u32,
@@ -3262,7 +3736,10 @@ pub const EGraph = struct {
             const key = self.matchEffectKey(rule_slot, root_node, solution, &.{});
             if (dedup.applied.contains(key)) continue;
             const gop = try dedup.iter.getOrPut(self.allocator, key);
-            if (gop.found_existing) continue;
+            if (gop.found_existing) {
+                self.scans.iter_skipped = true;
+                continue;
+            }
             try matches.append(self.allocator, .{
                 .rule_slot = rule_slot,
                 .root_node = root_node,
@@ -3334,7 +3811,7 @@ pub const EGraph = struct {
     /// members any nonempty sub-multiset); leftover members become the
     /// match's extension. Enumeration is bounded by the caller-set
     /// `ac_budget_remaining` (trips reported via `ac_match_capped`).
-    fn matchRuleBag(
+    pub fn matchRuleBag(
         self: *EGraph,
         rule: Rule,
         rule_slot: u32,
@@ -3389,7 +3866,10 @@ pub const EGraph = struct {
             );
             if (dedup.applied.contains(key)) continue;
             const gop = try dedup.iter.getOrPut(self.allocator, key);
-            if (gop.found_existing) continue;
+            if (gop.found_existing) {
+                self.scans.iter_skipped = true;
+                continue;
+            }
             try matches.append(self.allocator, .{
                 .rule_slot = rule_slot,
                 .root_node = root_node,
@@ -3668,6 +4148,7 @@ pub const EGraph = struct {
             .class => |c| c,
             .bound => return,
         };
+        try scan_cache.noteRead(self, class);
         const candidates = self.class_index.get(self.find(class)) orelse
             return;
         for (candidates.items) |node_id| {
@@ -3684,6 +4165,7 @@ pub const EGraph = struct {
             };
             var covered = true;
             for (sub.members) |sub_member| {
+                try scan_cache.noteRead(self, sub_member);
                 const want = self.find(sub_member);
                 var found = false;
                 for (0..bag.members.len) |idx| {
@@ -3753,7 +4235,7 @@ pub const EGraph = struct {
     /// `x + y` holds `-w`. Here the member may instead claim a
     /// sub-multiset of the unused positions that covers a same-head bag
     /// of such a class and match the pattern against the class. The
-    /// candidates are the graph's own bags (`subbag_index`: classes that
+    /// candidates are the graph's own bags (`subbag_lists`: classes that
     /// also hold other structure, the ones `nestedView` keeps a nested
     /// node for), never an enumeration of subsets; a class that holds
     /// no application or bag of the pattern head is skipped before any
@@ -3804,16 +4286,19 @@ pub const EGraph = struct {
             defer run_start = run_end;
             // A candidate is listed under its least member root, so it
             // is visited once, at that root's run.
-            const span = self.subbag_index.get(
+            try scan_cache.noteRead(self, root);
+            try scan_cache.noteList(self, scan_cache.listToken(bagKey(bag.term_id, root), head));
+            const list = self.subbag_lists.get(
                 bagKey(bag.term_id, root),
             ) orelse continue;
-            for (self.subbag_nodes.items[span.start..][0..span.len]) |cand_id| {
+            for (list.items) |cand_id| {
                 const sub = self.nodes.items[cand_id].node.bag;
                 if (sub.members.len > slots.items.len) continue;
                 const cand_root = self.find(self.nodes.items[cand_id].class);
                 // Folding the bag into a member of its own class would
                 // make the twin self-containing — the mirror image of
-                // the cyclic entries the splice index drops.
+                // the cyclic entries the splice index drops. (Classes only
+                // join, so this refusal stands: no read to record.)
                 if (cand_root == bag_root) continue;
                 // The class must hold an application or a bag of the
                 // pattern head, or the solve below cannot succeed.
@@ -3835,6 +4320,7 @@ pub const EGraph = struct {
                 };
                 var covered = true;
                 for (sub.members) |sub_member| {
+                    try scan_cache.noteRead(self, sub_member);
                     const want = self.find(sub_member);
                     const pos = firstUnusedSlot(slots.items, want, used) orelse {
                         covered = false;
@@ -3981,7 +4467,9 @@ pub const EGraph = struct {
                 .term_id = bag.term_id,
                 .members = members,
             } };
-            break :blk .{ .class = try self.addWith(shape, scratch) };
+            const sub_class = try self.addWith(shape, scratch);
+            try scan_cache.noteRead(self, sub_class);
+            break :blk .{ .class = sub_class };
         };
         if (subst[binder_idx]) |existing| {
             if (!self.bindingsCompatible(existing, binding)) return;
@@ -4045,6 +4533,7 @@ pub const EGraph = struct {
             return;
         }
         const pair = pairs[idx];
+        try scan_cache.noteChildRead(self, pair.child);
         switch (pair.pattern) {
             .binder => |binder_idx| {
                 if (subst[binder_idx]) |existing| {
@@ -4173,6 +4662,7 @@ pub const EGraph = struct {
                                 {
                                     continue;
                                 }
+                                for (member_bag.members) |m| try scan_cache.noteRead(self, m);
                                 if (anchor_cap) |cap_node| {
                                     if (member_id >= cap_node) {
                                         self.ac_match_capped_total += 1;
@@ -4457,6 +4947,107 @@ pub const EGraph = struct {
         return try ctx.refreshSeedTerm(term);
     }
 };
+
+test "incremental bag refresh sees an edge lost to a class absorbed later in the same batch" {
+    var arena_state = ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var eg = EGraph.init(arena_state.allocator());
+    const sum_t: u32 = 1;
+    try eg.ac_heads.put(eg.allocator, sum_t, {});
+    try eg.congr_heads.put(eg.allocator, sum_t, {});
+    const build = struct {
+        fn leaf(g: *EGraph, id: LeafId) !EClassId {
+            return g.add(.{ .leaf = id });
+        }
+        fn sum(g: *EGraph, a: EClassId, b: EClassId) !EClassId {
+            return g.add(.{ .app = .{ .term_id = sum_t, .children = &.{
+                .{ .class = a },
+                .{ .class = b },
+            } } });
+        }
+    };
+    const just: Justification = .{ .congruence = .{ .left = 0, .right = 0 } };
+
+    // A's sum is the oldest, so it is the node A keeps when B joins it.
+    const a = try build.sum(&eg, try build.leaf(&eg, 1), try build.leaf(&eg, 2));
+    // B, M and C hold sums with members M, C and B: a cycle of three.
+    const b0 = try build.leaf(&eg, 3);
+    const m0 = try build.leaf(&eg, 4);
+    const c0 = try build.leaf(&eg, 5);
+    const b = try build.sum(&eg, m0, try build.leaf(&eg, 6));
+    const m = try build.sum(&eg, c0, try build.leaf(&eg, 7));
+    const c = try build.sum(&eg, b0, try build.leaf(&eg, 8));
+    _ = try eg.merge(b0, b, just);
+    _ = try eg.merge(m0, m, just);
+    _ = try eg.merge(c0, c, just);
+    const r = try build.leaf(&eg, 9);
+    _ = try eg.rebuild();
+    try eg.parentIndexCatchUp();
+    try std.testing.expect(eg.bag_cyclic.contains(EGraph.bagKey(sum_t, eg.find(c))));
+
+    // One batch of unions breaks the cycle: B joins A, whose sum lacks
+    // B's edge to M, and then M joins R, which holds no sum. C's sum
+    // never moves, yet it must leave the cyclic set.
+    _ = try eg.merge(eg.find(b), eg.find(a), just);
+    _ = try eg.merge(eg.find(m), r, just);
+    _ = try eg.rebuildIncremental();
+    try std.testing.expect(!eg.bag_cyclic.contains(EGraph.bagKey(sum_t, eg.find(c))));
+    try eg.expectIncrementalMatchesFull();
+}
+
+test "incremental rebuilds after single unions match a full rebuild at every step" {
+    var arena_state = ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var eg = EGraph.init(arena_state.allocator());
+    const sum_t: u32 = 1;
+    const f_t: u32 = 2;
+    try eg.ac_heads.put(eg.allocator, sum_t, {});
+    try eg.congr_heads.put(eg.allocator, sum_t, {});
+    try eg.congr_heads.put(eg.allocator, f_t, {});
+    const build = struct {
+        fn leaf(g: *EGraph, id: LeafId) !EClassId {
+            return g.add(.{ .leaf = id });
+        }
+        fn app(g: *EGraph, head: u32, a: EClassId, b: EClassId) !EClassId {
+            return g.add(.{ .app = .{ .term_id = head, .children = &.{
+                .{ .class = a },
+                .{ .class = b },
+            } } });
+        }
+    };
+    const just: Justification = .{ .congruence = .{ .left = 0, .right = 0 } };
+
+    // Leaves, sums over them, applications over the sums, and sums over
+    // those: unions below propagate by congruence, splice sums into
+    // sums, and close cycles through sums.
+    var leaves: [6]EClassId = undefined;
+    for (&leaves, 0..) |*leaf, i| leaf.* = try build.leaf(&eg, @intCast(i + 1));
+    const s01 = try build.app(&eg, sum_t, leaves[0], leaves[1]);
+    const s23 = try build.app(&eg, sum_t, leaves[2], leaves[3]);
+    const s45 = try build.app(&eg, sum_t, leaves[4], leaves[5]);
+    const f1 = try build.app(&eg, f_t, s01, leaves[2]);
+    const f2 = try build.app(&eg, f_t, s23, leaves[2]);
+    const t1 = try build.app(&eg, sum_t, f1, s45);
+    const t2 = try build.app(&eg, sum_t, f2, leaves[4]);
+    _ = try build.app(&eg, sum_t, t1, leaves[0]);
+    _ = try eg.rebuild();
+
+    // Each union, then the incremental rebuild, then the check (which
+    // leaves the graph fully rebuilt for the next step).
+    const steps = [_][2]EClassId{
+        .{ s01, s23 }, // f1 ~ f2 by congruence
+        .{ leaves[5], t2 }, // s45 now holds t2's sum: a splice
+        .{ leaves[1], t1 }, // s01's member is t1, whose sum reaches s01: a cycle
+        .{ leaves[3], leaves[4] },
+        .{ s45, leaves[0] }, // the cycle's sums meet a leaf
+    };
+    for (steps) |pair| {
+        try eg.parentIndexCatchUp();
+        _ = try eg.merge(pair[0], pair[1], just);
+        _ = try eg.rebuildIncremental();
+        try eg.expectIncrementalMatchesFull();
+    }
+}
 
 test {
     _ = @import("egraph/tests.zig");

@@ -938,11 +938,9 @@ test "bag cycle guard drops exactly the bags on a cycle" {
     const stats = try eg.saturate(&.{}, .{});
     try testing.expectEqual(SaturateOutcome.saturated, stats.outcome);
     try testing.expect(!eg.sameClass(termClassOf(&eg, p), termClassOf(&eg, q)));
-    // A cyclic sum is dropped from the bag index.
     const cyclic = struct {
         fn at(g: *const EGraph, term: *const Term) bool {
-            const key = (@as(u64, ADD) << 32) | termClassOf(g, term);
-            return !g.bag_node_index.contains(key);
+            return g.bag_cyclic.contains(EGraph.bagKey(ADD, termClassOf(g, term)));
         }
     }.at;
     try testing.expect(cyclic(&eg, p));
@@ -950,6 +948,7 @@ test "bag cycle guard drops exactly the bags on a cycle" {
     try testing.expect(cyclic(&eg, s));
     try testing.expect(!cyclic(&eg, r));
     try testing.expect(!cyclic(&eg, t));
+    try testing.expectEqual(@as(usize, 3), eg.bag_cyclic.count());
 }
 
 test "bag matching binds a residual binder to a materialized sub-bag" {
@@ -2415,6 +2414,138 @@ fn cancelGraph(arena: std.mem.Allocator) !EGraph {
     try eg.congr_heads.put(eg.allocator, NEG_T, {});
     try eg.congr_heads.put(eg.allocator, ZERO_T, {});
     return eg;
+}
+
+const CapRun = struct { outcome: SaturateOutcome, nodes: usize, capped: usize };
+
+/// Saturates `a + b` (no redex, so its fold scan is recorded as quiet),
+/// then adds `p + q + 0`, whose fold match would build the sub-sum
+/// `p + q`, and saturates again with the node cap already exceeded.
+fn foldScanOverCap(arena: std.mem.Allocator, forget_scans: bool) !CapRun {
+    var eg = try cancelGraph(arena);
+    _ = try tAc2(&eg, ADD, try tLeaf(&eg, 1), try tLeaf(&eg, 2));
+    const p = termClassOf(&eg, try tLeaf(&eg, 3));
+    const q = termClassOf(&eg, try tLeaf(&eg, 4));
+    const zero = termClassOf(&eg, try tApp0(&eg, ZERO_T));
+    const first = try eg.saturate(&CANCEL_FOLDS, .{});
+    try testing.expectEqual(SaturateOutcome.saturated, first.outcome);
+    const cap = eg.nodes.items.len;
+    _ = try eg.add(.{ .bag = .{ .term_id = ADD, .members = &.{ p, q, zero } } });
+    if (forget_scans) @memset(eg.scans.quiet.items, null);
+    const second = try eg.saturate(&CANCEL_FOLDS, .{ .max_nodes = cap });
+    return .{
+        .outcome = second.outcome,
+        .nodes = eg.nodes.items.len,
+        .capped = second.ac_match_capped,
+    };
+}
+
+test "a fold scan replayed over a graph already past the node cap stops where a rerun would" {
+    // Rerun, the scan of `a + b` is the first compute call and stops the
+    // fold capped; replayed, it must stop there too, before `p + q + 0`
+    // builds its sub-sum.
+    var rerun_arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer rerun_arena.deinit();
+    var replay_arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer replay_arena.deinit();
+    const rerun = try foldScanOverCap(rerun_arena.allocator(), true);
+    const replay = try foldScanOverCap(replay_arena.allocator(), false);
+    try testing.expectEqual(SaturateOutcome.node_capped, rerun.outcome);
+    try testing.expectEqual(rerun, replay);
+}
+
+// Cancellation folds plus a general rule (`--a = a`), for driving fold
+// rounds and the general collect loop together.
+const CANCEL_AND_NEGNEG = CANCEL_FOLDS ++ [_]Rule{.{
+    .rule_id = 247,
+    .reversed = false,
+    .match_side = app1(NEG_T, app1(NEG_T, BINDER_A)),
+    .target_side = BINDER_A,
+    .num_binders = 1,
+}};
+
+const CascadeStep = struct {
+    outcome: SaturateOutcome,
+    iterations: usize,
+    unions_applied: usize,
+    fold_applied: usize,
+    ac_match_capped: usize,
+    nodes: usize,
+    unions: usize,
+};
+
+/// Saturates a cancellation cascade one iteration per call, as the
+/// driver does, checking the kept structures after every call. With
+/// `forget_scans` every recorded scan is dropped before each call, so
+/// every scan runs for real: the steps must come out the same either way.
+fn cancellationCascade(arena: std.mem.Allocator, forget_scans: bool) ![10]CascadeStep {
+    var eg = try cancelGraph(arena);
+    const a = try tLeaf(&eg, 1);
+    const b = try tLeaf(&eg, 2);
+    const c = try tLeaf(&eg, 3);
+    const d = try tLeaf(&eg, 4);
+    const x = try tLeaf(&eg, 5);
+    const y = try tLeaf(&eg, 6);
+    const p = try tLeaf(&eg, 7);
+    const q = try tLeaf(&eg, 8);
+    // a + -a + b + -b + c cancels over several rounds (one fire per
+    // class per round).
+    const s1 = try tAc2(&eg, ADD, try tAc2(&eg, ADD, a, try tApp1(&eg, NEG_T, a)), try tAc2(&eg, ADD, try tAc2(&eg, ADD, b, try tApp1(&eg, NEG_T, b)), c));
+    // c + d, with c = x + -x: a splice twin that cancels.
+    _ = try tAc2(&eg, ADD, c, d);
+    const xx = try tAc2(&eg, ADD, x, try tApp1(&eg, NEG_T, x));
+    _ = try eg.merge(termClassOf(&eg, c), termClassOf(&eg, xx), .{ .pool_equation = .{ .pool_index = 0, .lhs = c, .rhs = xx } });
+    // --y + y for the general rule; p = y + q and q = d + p, a cycle.
+    _ = try tAc2(&eg, ADD, try tApp1(&eg, NEG_T, try tApp1(&eg, NEG_T, y)), y);
+    const yq = try tAc2(&eg, ADD, y, q);
+    const dp = try tAc2(&eg, ADD, d, p);
+    _ = try eg.merge(termClassOf(&eg, p), termClassOf(&eg, yq), .{ .pool_equation = .{ .pool_index = 1, .lhs = p, .rhs = yq } });
+    _ = try eg.merge(termClassOf(&eg, q), termClassOf(&eg, dp), .{ .pool_equation = .{ .pool_index = 2, .lhs = q, .rhs = dp } });
+    _ = s1;
+    // e + w has no redex until w joins -e's class between two calls: its
+    // recorded scan must then run again (no other node holds e and -e, so
+    // only its own fold finds the cancellation).
+    const e = try tLeaf(&eg, 10);
+    const w = try tLeaf(&eg, 9);
+    _ = try tAc2(&eg, ADD, e, w);
+    const neg_e = try tApp1(&eg, NEG_T, e);
+
+    var steps: [10]CascadeStep = undefined;
+    for (&steps, 0..) |*step, i| {
+        if (i == 3) _ = try eg.merge(termClassOf(&eg, w), termClassOf(&eg, neg_e), .{ .pool_equation = .{ .pool_index = 3, .lhs = w, .rhs = neg_e } });
+        if (forget_scans) {
+            @memset(eg.scans.quiet.items, null);
+            @memset(eg.scans.quiet_collect.items, null);
+        }
+        const stats = try eg.saturate(&CANCEL_AND_NEGNEG, .{ .max_iterations = 1 });
+        try eg.expectIncrementalMatchesFull();
+        step.* = .{
+            .outcome = stats.outcome,
+            .iterations = stats.iterations,
+            .unions_applied = stats.unions_applied,
+            .fold_applied = stats.fold_applied,
+            .ac_match_capped = stats.ac_match_capped,
+            .nodes = eg.nodes.items.len,
+            .unions = eg.unions.items.len,
+        };
+    }
+    return steps;
+}
+
+test "a saturation that replays recorded scans takes the same steps as one that reruns them" {
+    var rerun_arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer rerun_arena.deinit();
+    var replay_arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer replay_arena.deinit();
+    const rerun = try cancellationCascade(rerun_arena.allocator(), true);
+    const replay = try cancellationCascade(replay_arena.allocator(), false);
+    // The cascade does fold, so the comparison is not vacuous.
+    var folds: usize = 0;
+    for (rerun) |step| folds += step.fold_applied;
+    try testing.expect(folds >= 3);
+    // ...and the union between calls reopens the recorded `e + w`.
+    try testing.expect(rerun[3].fold_applied != 0);
+    for (rerun, replay) |want, got| try testing.expectEqual(want, got);
 }
 
 test "a splice twin shares its node's fold ledger entry" {
