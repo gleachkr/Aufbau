@@ -1643,19 +1643,12 @@ pub const EGraph = struct {
                 gop.value_ptr.* = @intCast(idx);
             }
         }
-        var cyclic: std.ArrayListUnmanaged(u64) = .empty;
-        for (self.bag_node_index.keys()) |key| {
-            const term_id: u32 = @intCast(key >> 32);
-            const root: EClassId = @truncate(key);
-            if (try self.bagExpansionReenters(term_id, root, scratch)) {
-                try cyclic.append(scratch, key);
-            }
-        }
-        for (cyclic.items) |key| {
+        const cyclic = try self.cyclicBagKeys(scratch);
+        for (cyclic) |key| {
             _ = self.bag_in_class.swapRemove(key);
             _ = self.bag_node_index.swapRemove(key);
         }
-        self.ac_cyclic_dropped_total += cyclic.items.len;
+        self.ac_cyclic_dropped_total += cyclic.len;
         try self.refreshSubBagIndex(scratch);
     }
 
@@ -1733,36 +1726,89 @@ pub const EGraph = struct {
         return false;
     }
 
-    /// True when the transitive same-head member expansion of `root`'s
-    /// bag reaches `root` again (over the full, unexempted view).
-    fn bagExpansionReenters(
+    /// The bag keys whose transitive same-head member expansion reaches
+    /// the key's own class again (over the full, unexempted view), in
+    /// `bag_node_index` order. These are exactly the keys on a cycle of
+    /// the expansion graph, whose edges run from a key to the same-head
+    /// key of each member class of its bag: one Tarjan pass finds them
+    /// all, a key being cyclic when its strongly connected component has
+    /// another key in it or the key is its own member.
+    fn cyclicBagKeys(
         self: *const EGraph,
-        term_id: u32,
-        root: EClassId,
         scratch: std.mem.Allocator,
-    ) !bool {
-        var stack: std.ArrayListUnmanaged(EClassId) = .empty;
-        var seen: std.ArrayListUnmanaged(EClassId) = .empty;
-        const bag_node = self.bag_node_index.get(bagKey(term_id, root)).?;
-        for (self.nodes.items[bag_node].node.bag.members) |member| {
-            try stack.append(scratch, self.find(member));
-        }
-        while (stack.pop()) |class| {
-            if (class == root) return true;
-            if (std.mem.indexOfScalar(
-                EClassId,
-                seen.items,
-                class,
-            ) != null) continue;
-            try seen.append(scratch, class);
-            const node = self.bag_node_index.get(
-                bagKey(term_id, class),
-            ) orelse continue;
-            for (self.nodes.items[node].node.bag.members) |member| {
-                try stack.append(scratch, self.find(member));
+    ) ![]const u64 {
+        const keys = self.bag_node_index.keys();
+        const nodes = self.bag_node_index.values();
+        const unvisited = std.math.maxInt(u32);
+        const order = try scratch.alloc(u32, keys.len);
+        @memset(order, unvisited);
+        const low = try scratch.alloc(u32, keys.len);
+        const on_stack = try scratch.alloc(bool, keys.len);
+        @memset(on_stack, false);
+        const cyclic = try scratch.alloc(bool, keys.len);
+        @memset(cyclic, false);
+        const Frame = struct { key: u32, next: u32 };
+        var frames: std.ArrayListUnmanaged(Frame) = .empty;
+        var component: std.ArrayListUnmanaged(u32) = .empty;
+        var visited: u32 = 0;
+        for (0..keys.len) |start| {
+            if (order[start] != unvisited) continue;
+            order[start] = visited;
+            low[start] = visited;
+            visited += 1;
+            on_stack[start] = true;
+            try component.append(scratch, @intCast(start));
+            try frames.append(scratch, .{ .key = @intCast(start), .next = 0 });
+            while (frames.items.len != 0) {
+                const top = &frames.items[frames.items.len - 1];
+                const v = top.key;
+                const term_id: u32 = @intCast(keys[v] >> 32);
+                const members = self.nodes.items[nodes[v]].node.bag.members;
+                if (top.next < members.len) {
+                    const member = self.find(members[top.next]);
+                    top.next += 1;
+                    const w: u32 = @intCast(self.bag_node_index.getIndex(
+                        bagKey(term_id, member),
+                    ) orelse continue);
+                    if (w == v) {
+                        cyclic[v] = true;
+                    } else if (order[w] == unvisited) {
+                        order[w] = visited;
+                        low[w] = visited;
+                        visited += 1;
+                        on_stack[w] = true;
+                        try component.append(scratch, w);
+                        try frames.append(scratch, .{ .key = w, .next = 0 });
+                    } else if (on_stack[w]) {
+                        low[v] = @min(low[v], order[w]);
+                    }
+                    continue;
+                }
+                _ = frames.pop();
+                if (frames.items.len != 0) {
+                    const parent = frames.items[frames.items.len - 1].key;
+                    low[parent] = @min(low[parent], low[v]);
+                }
+                if (low[v] != order[v]) continue;
+                // `v` roots a component: pop it.
+                const first = std.mem.lastIndexOfScalar(
+                    u32,
+                    component.items,
+                    v,
+                ).?;
+                const members_of = component.items[first..];
+                for (members_of) |w| {
+                    on_stack[w] = false;
+                    if (members_of.len > 1) cyclic[w] = true;
+                }
+                component.shrinkRetainingCapacity(first);
             }
         }
-        return false;
+        var out: std.ArrayListUnmanaged(u64) = .empty;
+        for (keys, cyclic) |key, is_cyclic| {
+            if (is_cyclic) try out.append(scratch, key);
+        }
+        return out.items;
     }
 
     /// Equality saturation: batched match-then-instantiate per iteration,

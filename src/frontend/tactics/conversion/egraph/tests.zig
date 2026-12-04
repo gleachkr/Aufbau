@@ -888,6 +888,70 @@ test "bag absorption saturates instead of minting to the cap" {
     try testing.expect(stats.ac_cyclic_dropped != 0);
 }
 
+test "bag cycle guard drops exactly the bags on a cycle" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    var eg = EGraph.init(arena_state.allocator());
+    try eg.congr_heads.put(eg.allocator, ADD, {});
+    try eg.ac_heads.put(eg.allocator, ADD, {});
+
+    // p = x + q and q = y + p: p's sum has q as a member and q's sum has
+    // p, so neither class's sum reaches itself directly, only through the
+    // other. Both sums must be dropped as cyclic. t = p + r and
+    // r = z + p reach that cycle (t twice, once through r) without lying
+    // on it, so both stay; t's sum is the oldest, so the search starts
+    // there. s = w + s is its own member.
+    const p = try tLeaf(&eg, 1);
+    const q = try tLeaf(&eg, 2);
+    const x = try tLeaf(&eg, 3);
+    const y = try tLeaf(&eg, 4);
+    const z = try tLeaf(&eg, 5);
+    const s = try tLeaf(&eg, 6);
+    const w = try tLeaf(&eg, 7);
+    const r0 = try tLeaf(&eg, 8);
+    const t = try tApp2(&eg, ADD, p, r0);
+    const xq = try tApp2(&eg, ADD, x, q);
+    const yp = try tApp2(&eg, ADD, y, p);
+    const r = try tApp2(&eg, ADD, z, p);
+    const ws = try tApp2(&eg, ADD, w, s);
+    _ = try eg.merge(
+        termClassOf(&eg, p),
+        termClassOf(&eg, xq),
+        .{ .pool_equation = .{ .pool_index = 0, .lhs = p, .rhs = xq } },
+    );
+    _ = try eg.merge(
+        termClassOf(&eg, q),
+        termClassOf(&eg, yp),
+        .{ .pool_equation = .{ .pool_index = 1, .lhs = q, .rhs = yp } },
+    );
+    _ = try eg.merge(
+        termClassOf(&eg, s),
+        termClassOf(&eg, ws),
+        .{ .pool_equation = .{ .pool_index = 2, .lhs = s, .rhs = ws } },
+    );
+    _ = try eg.merge(
+        termClassOf(&eg, r0),
+        termClassOf(&eg, r),
+        .{ .pool_equation = .{ .pool_index = 3, .lhs = r0, .rhs = r } },
+    );
+
+    const stats = try eg.saturate(&.{}, .{});
+    try testing.expectEqual(SaturateOutcome.saturated, stats.outcome);
+    try testing.expect(!eg.sameClass(termClassOf(&eg, p), termClassOf(&eg, q)));
+    // A cyclic sum is dropped from the bag index.
+    const cyclic = struct {
+        fn at(g: *const EGraph, term: *const Term) bool {
+            const key = (@as(u64, ADD) << 32) | termClassOf(g, term);
+            return !g.bag_node_index.contains(key);
+        }
+    }.at;
+    try testing.expect(cyclic(&eg, p));
+    try testing.expect(cyclic(&eg, q));
+    try testing.expect(cyclic(&eg, s));
+    try testing.expect(!cyclic(&eg, r));
+    try testing.expect(!cyclic(&eg, t));
+}
+
 test "bag matching binds a residual binder to a materialized sub-bag" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
