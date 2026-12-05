@@ -1,0 +1,48 @@
+-- A context that only a later line fixes. A line's own rule may say only
+-- that its context holds some member (`has (g , h) h`); under idempotence
+-- that leaves the rest of it open, yet the context as a whole is forced by
+-- the line that uses it, whichever order the equations are met in.
+import "lib/iff.mm0";
+
+--| @hole _ctx
+--| @unknown ?G
+sort ctx;
+term ctx_eq (g h: ctx): wff;
+term emp: ctx;
+--| @acui ctx_assoc ctx_comm emp ctx_idem
+term join (g h: ctx): ctx;
+infixl join: $,$ prec 5;
+
+--| @relation ctx ctx_eq ctx_refl ctx_trans ctx_sym _
+axiom ctx_refl (g: ctx): $ ctx_eq g g $;
+axiom ctx_trans (g h i: ctx):
+  $ ctx_eq g h $ > $ ctx_eq h i $ > $ ctx_eq g i $;
+axiom ctx_sym (g h: ctx): $ ctx_eq g h $ > $ ctx_eq h g $;
+axiom ctx_assoc (g h i: ctx):
+  $ ctx_eq ((g , h) , i) (g , (h , i)) $;
+axiom ctx_comm (g h: ctx): $ ctx_eq (g , h) (h , g) $;
+axiom ctx_idem (g: ctx): $ ctx_eq (g , g) g $;
+axiom ctx_unit (g: ctx): $ ctx_eq (emp , g) g $;
+
+--| @congr
+axiom join_congr (g1 g2 h1 h2: ctx):
+  $ ctx_eq g1 g2 $ > $ ctx_eq h1 h2 $ > $ ctx_eq (g1 , h1) (g2 , h2) $;
+
+term A: ctx;
+term B: ctx;
+term has (g h: ctx): wff;
+term ok (g: ctx): wff;
+
+--| @congr
+axiom has_congr (g1 g2 h1 h2: ctx):
+  $ ctx_eq g1 g2 $ > $ ctx_eq h1 h2 $ > $ has g1 h1 <-> has g2 h2 $;
+--| @congr
+axiom ok_congr (g h: ctx): $ ctx_eq g h $ > $ ok g <-> ok h $;
+
+axiom has_ax (g h: ctx): $ has (g , h) h $;
+axiom has_both (g: ctx): $ has g A $ > $ has g B $ > $ ok g $;
+axiom pin (g: ctx): $ ok g $ > $ ok g $;
+
+theorem later_line: $ ok (A , B) $;
+theorem named_first: $ ok (A , B) $ > $ ok (A , B) $;
+theorem two_partial: $ ok (A , B) $;

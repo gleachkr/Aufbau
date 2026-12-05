@@ -374,6 +374,9 @@ const proof_cases = [_]ProofCase{
     // the members the visible ones leave over.
     .{ .stem = "pass_hole_acui_frame", .outcome = .pass },
     .{ .stem = "pass_hole_acui_frame_multiset", .outcome = .pass },
+    // A context only a later line fixes, as a whole, while the line's own
+    // rule leaves its members' split open; in either order of equations.
+    .{ .stem = "pass_hole_forced_later_line", .outcome = .pass },
     .{ .stem = "pass_hole_final_reconcile", .outcome = .pass },
     .{ .stem = "pass_hole_semantic_match", .outcome = .pass },
     .{ .stem = "pass_hole_under_binder", .outcome = .pass },

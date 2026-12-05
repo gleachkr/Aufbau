@@ -1081,11 +1081,11 @@ const Solver = struct {
             const rhs = self.resolve(pair[1]);
             if (lhs == rhs) continue;
             if (self.isVariable(lhs)) {
-                try self.bind(lhs, rhs);
+                try self.bind(lhs, try self.aliasOr(lhs, self.holder(pair[1]), rhs));
                 continue;
             }
             if (self.isVariable(rhs)) {
-                try self.bind(rhs, lhs);
+                try self.bind(rhs, try self.aliasOr(rhs, self.holder(pair[0]), lhs));
                 continue;
             }
             // Before the bag step: a definition may stand for a bag.
@@ -1094,6 +1094,7 @@ const Solver = struct {
                 continue;
             }
             if (self.combinerOf(lhs) orelse self.combinerOf(rhs)) |combiner| {
+                if (try self.mergeHeld(combiner, pair, lhs, rhs)) continue;
                 try self.bagStep(combiner, lhs, rhs);
                 continue;
             }
@@ -1301,6 +1302,120 @@ const Solver = struct {
             .idempotent_sequence => false,
         };
         if (!done) try self.postpone(lhs, rhs);
+    }
+
+    /// The variable whose binding is `id`'s resolved value, when that is
+    /// not itself a variable: the one every alias of the value resolves
+    /// through.
+    fn holder(self: *const Solver, id: ExprId) ?ExprId {
+        var current = id;
+        while (self.variables.get(current)) |slot| {
+            const next = slot.binding orelse return null;
+            if (!self.isVariable(next)) return current;
+            current = next;
+        }
+        return null;
+    }
+
+    /// What `variable` is bound to for a value `term` that `held` holds:
+    /// `held` itself, so the two resolve through one binding and what a
+    /// later equation forces of one reaches the other (`mergeHeld`), unless
+    /// `bind` would bind `held` instead (it binds the wider of two
+    /// variables to the narrower, and `held` is bound already).
+    fn aliasOr(self: *Solver, variable: ExprId, held: ?ExprId, term: ExprId) !ExprId {
+        const value = held orelse return term;
+        const theorem = self.inputs.theorem;
+        const allowed = try theorem.exprDeps(variable, .{});
+        const other = try theorem.exprDeps(value, .{});
+        if (other != allowed and allowed & ~other == 0) return term;
+        return value;
+    }
+
+    /// Set law: `lhs = rhs` where a side is the value of a variable
+    /// (`holder`) and has an open member. However the open members turn
+    /// out, the bag holds the known members of both sides: it is the other
+    /// side when that is closed, else those members and one fresh rest for
+    /// whatever else it holds. The variable of each open side that lacks
+    /// some of it takes that bag, and the old values are equated with it,
+    /// which says no more and no less than `lhs = rhs`. So what the
+    /// equations force of a variable does not wait on how its open members
+    /// split (`c , ?g` and `c , d` leave `?g` as `d` or `c , d`), and does
+    /// not depend on the order the equations, or their sides, are met in.
+    /// Only a variable that learns a member it lacked, or becomes closed,
+    /// takes a new value, so this ends.
+    /// Outside a trial only: a trial's bindings are undone by unbinding.
+    fn mergeHeld(self: *Solver, combiner: AcuiBag.Combiner, pair: [2]ExprId, lhs: ExprId, rhs: ExprId) !bool {
+        if (combiner.law != .set or self.in_trial) return false;
+        const holders: [2]?ExprId = .{ self.holder(pair[0]), self.holder(pair[1]) };
+        if (holders[0] == null and holders[1] == null) return false;
+        const allocator = self.inputs.allocator;
+        const terms: [2]ExprId = .{ lhs, rhs };
+        var members: [2]std.ArrayListUnmanaged(ExprId) = .{ .empty, .empty };
+        defer for (&members) |*list| list.deinit(allocator);
+        var open: [2]bool = .{ false, false };
+        for (terms, &members, &open) |term, *list, *has_rest| {
+            var leaves: std.ArrayListUnmanaged(ExprId) = .empty;
+            defer leaves.deinit(allocator);
+            var units: usize = 0;
+            try self.flattenBag(combiner, term, &leaves, &units);
+            if (self.anyUndecidedLeaf(leaves.items)) return false;
+            dedupe(&leaves);
+            for (leaves.items) |leaf| {
+                if (self.isVariable(leaf)) has_rest.* = true else try list.append(allocator, leaf);
+            }
+        }
+        if (!open[0] and !open[1]) return false;
+        // The closed side, when there is one, is the bag; else the union of
+        // the known members. A member that still mentions an open variable
+        // is not known yet (`i ∊ v` against `?i ∊ v` may be the same
+        // member), so the fresh rest stands for it instead.
+        const closed: ?usize = if (!open[0]) 0 else if (!open[1]) 1 else null;
+        var union_members: std.ArrayListUnmanaged(ExprId) = .empty;
+        defer union_members.deinit(allocator);
+        var known: [2]usize = .{ 0, 0 };
+        if (closed == null) {
+            for (members, &known) |list, *count| for (list.items) |member| {
+                if ((try self.openVariables(member)).len != 0) continue;
+                try union_members.append(allocator, member);
+                count.* += 1;
+            };
+            dedupe(&union_members);
+        }
+        // Counted before the fresh rest joins the union.
+        const total = union_members.items.len;
+        var value: ?ExprId = if (closed) |side| terms[side] else null;
+        var moved = false;
+        for (0..2) |side| {
+            const variable = holders[side] orelse continue;
+            if (!open[side]) continue;
+            if (closed == null and known[side] == total) continue;
+            if (value == null) {
+                const sort_name = try SurfaceExpr.exprIdSortName(self.inputs.theorem, &self.inputs.theory.env, terms[side]);
+                try union_members.append(allocator, try self.mint(sort_name));
+                value = (try combiner.build(self.inputs.theorem, union_members.items)) orelse return false;
+            }
+            const held = if (closed) |other| holders[other] else null;
+            try self.rebind(variable, try self.aliasOr(variable, held, value.?));
+            try self.equate(terms[side], value.?);
+            moved = true;
+        }
+        if (!moved) return false;
+        // A side that kept its value still equals the bag.
+        for (0..2) |side| {
+            if (closed == side) continue;
+            if (holders[side]) |variable| if (self.resolve(variable) == self.resolve(value.?)) continue;
+            try self.equate(terms[side], value.?);
+        }
+        return true;
+    }
+
+    /// Give `variable`, bound outside a trial, a new value. The sets of
+    /// open variables kept for `occurs` may reach through its old one, so
+    /// they are dropped and rebuilt as they are read.
+    fn rebind(self: *Solver, variable: ExprId, value: ExprId) !void {
+        self.variables.getPtr(variable).?.binding = null;
+        self.reach.clearRetainingCapacity();
+        try self.bind(variable, value);
     }
 
     /// The leaves of `expr` under `combiner`, in order, resolved, without

@@ -1,0 +1,21 @@
+later_line
+----------
+-- Each hole is forced only by l3, after its own line.
+l1: $ has _ctx A $ by has_ax []
+l2: $ has _ctx B $ by has_ax []
+l3: $ ok (A , B) $ by has_both [l1, l2]
+
+named_first
+-----------
+-- The same context, fixed before the lines that say only what it holds.
+l1: $ ok ?Ga $ by pin [#1]
+l2: $ has ?Ga A $ by has_ax []
+l3: $ has ?Ga B $ by has_ax []
+l4: $ ok (A , B) $ by has_both [l2, l3]
+
+two_partial
+-----------
+-- Two lines each give part of the context; the last line fixes the rest.
+l1: $ has ?Ga A $ by has_ax []
+l2: $ has ?Ga B $ by has_ax []
+l3: $ ok ?Ga $ by has_both [l1, l2]

@@ -92,6 +92,11 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Fixed
 
+- A context hole that only a later line fixes gets that line's value. When
+  a line's own rule says only that the context holds some member (as
+  `G , p ⊢ p` does), the rest of the context was left open, so the line
+  failed, or `auto?` filled the hole with the smallest context that would
+  do. How much the lines fixed also depended on the order they came in.
 - An error in an annotation is reported at that annotation. It was
   reported at the first `--|` line of the declaration, which could be a
   documentation line or another annotation, and for some errors at the
