@@ -1297,6 +1297,25 @@ test "the premise holding the most shared cuts goes first" {
     try std.testing.expectEqual(@as(usize, 0), counters.core_rejects);
 }
 
+const has_c_rules =
+    \\sort obj;
+    \\term sb {x: obj} (t: obj) (p: wff x): wff;
+    \\term P (a: obj): wff;
+    \\term c: obj;
+    \\--| @rewrite
+    \\axiom sb_P {x: obj} (t: obj): $ sb x t (P x) ↔ P t $;
+    \\term holds {x: obj} (t: obj) (p: wff x): wff;
+    \\axiom holds_intro {x: obj} (g: ctx) (t: obj) (p: wff x):
+    \\  $ g ⊢ sb x t p $ > $ g ⊢ holds x t p $;
+    \\def has_c (.y: obj): wff = $ holds y c (P y) $;
+    \\theorem has_c_both (g: ctx) (a: obj): $ g , P a ⊢ P c $ > $ g , P a ⊢ has_c ∧ has_c $;
+;
+const has_c_proof =
+    \\has_c_both
+    \\----------
+    \\l1: $ g , P a ⊢ has_c ∧ has_c $ by auto?
+;
+
 // `has_c` unfolds to `holds y c (P y)`, which does not mention `a`; the
 // proof keeps the dummy, and naming it `a`, first in the `@vars` pool but
 // an ordinary variable, would fail the checker.
@@ -1304,24 +1323,23 @@ test "an eigenvariable is named by a bound variable" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var counters = types.SearchCounters{};
-    var suggestions = try search(&arena,
-        \\--| @vars a x y
-        \\sort obj;
-        \\term sb {x: obj} (t: obj) (p: wff x): wff;
-        \\term P (a: obj): wff;
-        \\term c: obj;
-        \\--| @rewrite
-        \\axiom sb_P {x: obj} (t: obj): $ sb x t (P x) ↔ P t $;
-        \\term holds {x: obj} (t: obj) (p: wff x): wff;
-        \\axiom holds_intro {x: obj} (g: ctx) (t: obj) (p: wff x):
-        \\  $ g ⊢ sb x t p $ > $ g ⊢ holds x t p $;
-        \\def has_c (.y: obj): wff = $ holds y c (P y) $;
-        \\theorem has_c_both (g: ctx) (a: obj): $ g , P a ⊢ P c $ > $ g , P a ⊢ has_c ∧ has_c $;
-    ,
-        \\has_c_both
-        \\----------
-        \\l1: $ g , P a ⊢ has_c ∧ has_c $ by auto?
-    , &counters);
+    var suggestions = try search(&arena, "--| @vars a x y\n" ++ has_c_rules, has_c_proof, &counters);
+    defer suggestions.deinit();
+
+    try expectOffered(suggestions.items, &.{"and_intro [holds_intro [#1], holds_intro [#1]]"});
+    try std.testing.expectEqual(@as(usize, 0), counters.core_rejects);
+}
+
+// More pool names than a theorem has dependency slots (55). The search
+// needs a slot of its own to read `sb x t (P x)` with `x` still open, so a
+// pool that took a slot for every name up front left it none, and the
+// proof was lost.
+test "a large @vars pool leaves the search its dependency slots" {
+    const pool = "--| @vars a x y v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 v16 v17 v18 v19 v20 v21 v22 v23 v24 v25 v26 v27 v28 v29 v30 v31 v32 v33 v34 v35 v36 v37 v38 v39 v40 v41 v42 v43 v44 v45 v46 v47 v48 v49 v50 v51 v52 v53 v54 v55 v56 v57 v58 v59\n";
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var counters = types.SearchCounters{};
+    var suggestions = try search(&arena, pool ++ has_c_rules, has_c_proof, &counters);
     defer suggestions.deinit();
 
     try expectOffered(suggestions.items, &.{"and_intro [holds_intro [#1], holds_intro [#1]]"});

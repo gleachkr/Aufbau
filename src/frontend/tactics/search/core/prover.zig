@@ -145,7 +145,6 @@ const Rules = @import("../../../rules.zig");
 const ArgInfo = @import("../../../parse_recovery.zig").ArgInfo;
 const TemplateExpr = Rules.TemplateExpr;
 const ViewDecl = @import("../../../views.zig").ViewDecl;
-const PoolVars = @import("../../../compiler/vars.zig").PoolVars;
 const types = @import("../../../tactic/types.zig");
 const Context = types.Context;
 const GlobalBudget = types.GlobalBudget;
@@ -419,8 +418,9 @@ pub const Prover = struct {
     terms: *Terms,
     wvars: *WVars,
     keys: *Keys,
-    /// Names the naming pools' variables, for close-out.
-    theorem_vars: *const NameExprMap,
+    /// Names the theorem's variables, and the pool tokens close-out has
+    /// taken as dummies (`poolVar`).
+    theorem_vars: *NameExprMap,
     catalog: *const Catalog,
     facts: []const Fact,
     /// Over `facts`, in order.
@@ -457,7 +457,7 @@ pub const Prover = struct {
     answers_open: std.StringHashMapUnmanaged(Answers) = .empty,
     answers_shared: std.StringHashMapUnmanaged(Answers) = .empty,
     /// Each sort's naming pool (`pool`).
-    pools: std.StringHashMapUnmanaged([]const ExprId) = .empty,
+    pools: std.StringHashMapUnmanaged([]const PoolName) = .empty,
     /// The innermost split whose premises are being proved.
     splits: ?*const Split = null,
     next_frame: u32 = 0,
@@ -2545,28 +2545,42 @@ pub const Prover = struct {
         };
     }
 
-    /// The variables that may name a wvar of `sort_name` left unbound: its
-    /// `@vars` pool in pool order, then the theorem's own bound variables of
-    /// the sort by name (`forward.Namer` takes them too).
-    pub fn pool(self: *Prover, sort_name: []const u8) Error![]const ExprId {
+    /// A name the naming pool offers: a variable of the theorem, or a
+    /// `@vars` token it has no variable for yet.
+    pub const PoolName = union(enum) {
+        variable: ExprId,
+        token: []const u8,
+    };
+
+    /// The names that may name a wvar of `sort_name` left unbound: its
+    /// `@vars` pool in sorted token order, then the theorem's own bound
+    /// variables of the sort by name (`forward.Namer` takes them too). A
+    /// token becomes a variable only once close-out takes it (`poolVar`):
+    /// each new variable spends one of the theorem's dependency slots, which
+    /// the search's stand-ins need as well.
+    pub fn pool(self: *Prover, sort_name: []const u8) Error![]const PoolName {
         if (self.pools.get(sort_name)) |known| return known;
-        var vars = try PoolVars.init(
-            self.allocator,
-            self.context.sort_vars,
-            sort_name,
-            self.terms.theorem,
-            self.theorem_vars,
-        );
-        defer vars.deinit();
-        var out = std.ArrayListUnmanaged(ExprId).empty;
-        while (true) {
-            const pool_var = vars.next() catch |err| switch (err) {
-                error.OutOfMemory => return error.OutOfMemory,
-                else => break,
-            } orelse break;
-            try out.append(self.arena, pool_var.expr);
-        }
         const theorem = self.terms.theorem;
+        var out = std.ArrayListUnmanaged(PoolName).empty;
+        var vars: std.ArrayListUnmanaged(ExprId) = .empty;
+        defer vars.deinit(self.allocator);
+        if (self.context.sort_vars.getPool(sort_name)) |declared| {
+            const tokens = try self.allocator.dupe([]const u8, declared.tokens.items);
+            defer self.allocator.free(tokens);
+            std.mem.sort([]const u8, tokens, {}, stringLessThan);
+            for (tokens) |token| {
+                const parsed = self.theorem_vars.get(token) orelse {
+                    try out.append(self.arena, .{ .token = token });
+                    continue;
+                };
+                const expr = theorem.internParsedExpr(parsed) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => continue,
+                };
+                try out.append(self.arena, .{ .variable = expr });
+                try vars.append(self.allocator, expr);
+            }
+        }
         var names = std.ArrayListUnmanaged([]const u8).empty;
         defer names.deinit(self.allocator);
         var it = self.theorem_vars.iterator();
@@ -2581,19 +2595,43 @@ pub const Prover = struct {
             if (!info.bound or !std.mem.eql(u8, info.sort_name, sort_name)) continue;
             try names.append(self.allocator, entry.key_ptr.*);
         }
-        std.mem.sort([]const u8, names.items, {}, struct {
-            fn lt(_: void, a: []const u8, b: []const u8) bool {
-                return std.mem.order(u8, a, b) == .lt;
-            }
-        }.lt);
+        std.mem.sort([]const u8, names.items, {}, stringLessThan);
         for (names.items) |name| {
             const expr = theorem.internParsedExpr(self.theorem_vars.get(name).?) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => continue,
             };
-            if (std.mem.indexOfScalar(ExprId, out.items, expr) == null) try out.append(self.arena, expr);
+            if (std.mem.indexOfScalar(ExprId, vars.items, expr) != null) continue;
+            try vars.append(self.allocator, expr);
+            try out.append(self.arena, .{ .variable = expr });
         }
         try self.pools.put(self.allocator, sort_name, out.items);
         return out.items;
+    }
+
+    /// `name` as a variable of the theorem: a token becomes a dummy now, the
+    /// first time it is taken, named by it in `theorem_vars`. Null when the
+    /// theorem has no dependency slot left for it.
+    pub fn poolVar(self: *Prover, sort_name: []const u8, name: PoolName) Error!?ExprId {
+        const token = switch (name) {
+            .variable => |expr| return expr,
+            .token => |token| token,
+        };
+        const theorem = self.terms.theorem;
+        if (!self.theorem_vars.contains(token)) {
+            const sort_id = self.context.parser.core.sort_names.get(sort_name) orelse return null;
+            theorem.ensureNamedDummyParserVar(self.context.parser.core.allocator, self.theorem_vars, token, sort_name, sort_id) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return null,
+            };
+        }
+        return theorem.internParsedExpr(self.theorem_vars.get(token).?) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => null,
+        };
+    }
+
+    fn stringLessThan(_: void, a: []const u8, b: []const u8) bool {
+        return std.mem.order(u8, a, b) == .lt;
     }
 };

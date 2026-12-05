@@ -1680,6 +1680,19 @@ pub const Namer = struct {
         std.mem.sort(Candidate, self.candidates.items, {}, candidateLessThan);
     }
 
+    /// Name the proof dummy `theorem_vars` binds `token` to, taken after
+    /// `collectTheoremVars` read the map.
+    pub fn addDummy(
+        self: *Namer,
+        theorem: *const TheoremContext,
+        theorem_vars: *const NameExprMap,
+        token: []const u8,
+    ) !void {
+        const var_id = theorem.parser_vars.get(theorem_vars.get(token) orelse return) orelse return;
+        try self.names.put(self.allocator, var_id.hashKey(), token);
+        try self.dummy_names.put(self.allocator, token, var_id.hashKey());
+    }
+
     fn candidateLessThan(_: void, lhs: Candidate, rhs: Candidate) bool {
         return std.mem.lessThan(u8, lhs.name, rhs.name);
     }

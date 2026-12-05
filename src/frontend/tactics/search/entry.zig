@@ -15,7 +15,6 @@ const ProofScript = @import("../../proof_script.zig");
 const RuleApplication = ProofScript.RuleApplication;
 const Ref = ProofScript.Ref;
 const CompilerContext = @import("../../compiler/context.zig").CompilerContext;
-const Check = @import("../../compiler/check.zig");
 const AutoRules = @import("./auto_rules.zig").AutoRules;
 const Goal = types.Goal;
 const Context = types.Context;
@@ -75,12 +74,6 @@ pub fn generateTopLevel(
     var work_theorem = try theorem.clone();
     defer work_theorem.deinit();
 
-    // The `@vars` pool tokens, named as dummies of the work theorem, from
-    // which the core's close-out names leftover eigenvariables and
-    // witnesses.
-    var vars_clone = try poolVarsClone(session, &work_theorem, theorem_vars);
-    defer if (vars_clone) |*clone| clone.deinit();
-
     // Bounded multi-layer forward saturation over the ref pool before the
     // core runs. Skipped entirely (no cost) when the theory declares no
     // `@auto forward` rules.
@@ -96,7 +89,7 @@ pub fn generateTopLevel(
         .compiler = compiler,
         .context = session.context,
         .theorem = &work_theorem,
-        .theorem_vars = if (vars_clone) |*clone| clone else theorem_vars,
+        .theorem_vars = theorem_vars,
         .pool_theorem = theorem,
         .pool = try session.getReferencePool(theorem, counters),
         .derived = if (derived_pool) |*dpool| dpool else null,
@@ -147,15 +140,13 @@ pub fn exactTopLevel(
     defer compiler.stack_base = saved_stack_base;
     var work_theorem = try theorem.clone();
     defer work_theorem.deinit();
-    var vars_clone = try poolVarsClone(session, &work_theorem, theorem_vars);
-    defer if (vars_clone) |*clone| clone.deinit();
     const counters = session.effectiveCounters(null);
     var found = std.ArrayListUnmanaged(RuleApplication).empty;
     _ = core.run(.{
         .compiler = compiler,
         .context = session.context,
         .theorem = &work_theorem,
-        .theorem_vars = if (vars_clone) |*clone| clone else theorem_vars,
+        .theorem_vars = theorem_vars,
         .pool_theorem = theorem,
         .pool = try session.getReferencePool(theorem, counters),
         .goal = goal,
@@ -194,42 +185,6 @@ pub fn exactTopLevel(
         }
     }.lessThan);
     return .{ .arena = arena, .applications = found.items };
-}
-
-/// A clone of `theorem_vars` naming each `@vars` pool token as a dummy of
-/// `work_theorem`, in sorted order so the dummy ids are deterministic; null
-/// when the theory declares no pools. A token that finds no dependency slot
-/// is left out: branches needing it fail cleanly.
-fn poolVarsClone(
-    session: *session_mod.SearchSession,
-    work_theorem: *TheoremContext,
-    theorem_vars: *const NameExprMap,
-) !?NameExprMap {
-    if (session.context.sort_vars.count() == 0) return null;
-    var vars = try Check.cloneNameExprMap(session.allocator, theorem_vars);
-    errdefer vars.deinit();
-    var tokens = std.ArrayListUnmanaged([]const u8).empty;
-    defer tokens.deinit(session.allocator);
-    var token_iter = session.context.sort_vars.tokens.keyIterator();
-    while (token_iter.next()) |token| {
-        try tokens.append(session.allocator, token.*);
-    }
-    std.mem.sort([]const u8, tokens.items, {}, stringLessThan);
-    for (tokens.items) |token| {
-        const decl = session.context.sort_vars.getTokenDecl(token) orelse
-            continue;
-        work_theorem.ensureNamedDummyParserVar(
-            session.context.parser.core.allocator,
-            &vars,
-            token,
-            decl.sort_name,
-            decl.sort_id,
-        ) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => {},
-        };
-    }
-    return vars;
 }
 
 /// The search core's run on `request.goal`, recording in the counters how
@@ -288,10 +243,6 @@ fn saturateForward(
         options.forward,
         session.effectiveCounters(null),
     );
-}
-
-fn stringLessThan(_: void, lhs: []const u8, rhs: []const u8) bool {
-    return std.mem.lessThan(u8, lhs, rhs);
 }
 
 /// Deep-copy a `RuleApplication` (recursively, through inline refs) into `arena`

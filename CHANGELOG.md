@@ -92,6 +92,12 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Fixed
 
+- `auto?` and `exact?` no longer lose proofs in a theory with a large
+  `@vars` pool. The search set aside a variable for every name in the pool
+  before it began, and with fifty or so names it ran out of the bound
+  variables it needs for its own work, so proofs it should have found were
+  missed with no reason given. A pool name now becomes a variable only
+  when a proof uses it.
 - A context member with a hole in it may repeat a member written out beside
   it, as `P _ , P i , A` may stand for `P i , A`. The line failed when the
   rest of the context left nothing over for that member.

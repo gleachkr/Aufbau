@@ -49,6 +49,7 @@ const prover_mod = @import("./prover.zig");
 const Prover = prover_mod.Prover;
 const Node = prover_mod.Node;
 const SurfaceExpr = @import("../../../surface_expr.zig");
+const cloneNameExprMap = @import("../../../compiler/check.zig").cloneNameExprMap;
 
 pub const Request = struct {
     compiler: *CompilerContext,
@@ -142,6 +143,10 @@ pub fn run(request: Request) !Result {
     defer keys.deinit();
     keys.fact_vars = try factVariables(&keys, facts, arena.allocator());
 
+    // The pool tokens close-out takes join this copy as dummies of the
+    // run's theorem (`Prover.poolVar`).
+    var names = try cloneNameExprMap(request.scratch, request.theorem_vars);
+    defer names.deinit();
     var close_out = CloseOut{ .request = request, .theorem = &theorem, .wvars = &wvars };
     var prover = Prover{
         .allocator = request.scratch,
@@ -151,7 +156,7 @@ pub fn run(request: Request) !Result {
         .terms = &terms,
         .wvars = &wvars,
         .keys = &keys,
-        .theorem_vars = request.theorem_vars,
+        .theorem_vars = &names,
         .catalog = &catalog,
         .facts = facts,
         .fact_index = &fact_index,
@@ -331,11 +336,11 @@ const CloseOut = struct {
         const request = self.request;
         var namer = forward.Namer.init(request.scratch);
         defer namer.deinit();
-        try namer.collectTheoremVars(self.theorem, request.theorem_vars);
+        try namer.collectTheoremVars(self.theorem, self.prover.theorem_vars);
         defer self.names.clearAndFree(request.scratch);
         const mark = self.wvars.mark();
         defer self.wvars.rollback(mark);
-        if (!try self.nameEigens(root)) return false;
+        if (!try self.nameEigens(&namer, root)) return false;
         const application = switch (root.step) {
             .rule => (try self.render(&namer, root)) orelse return false,
             .ref => |ref| ref.application,
@@ -384,7 +389,7 @@ const CloseOut = struct {
         const bindings = try request.out.alloc(ProofScript.ArgBinding, step.bindings.len);
         for (bindings, step.bindings, 0..) |*binding, value, idx| {
             const name = rule.arg_names[idx] orelse return null;
-            if (!try self.nameLeftovers(value)) return null;
+            if (!try self.nameLeftovers(namer, value)) return null;
             const resolved = try self.wvars.deref(value, &self.names);
             const text = (try namer.render(request.out, request.context, self.theorem, resolved)) orelse return null;
             binding.* = .{
@@ -418,7 +423,7 @@ const CloseOut = struct {
     /// bound binder it is (MM0's condition) mention. Two eigenvariables may
     /// share a name when what neither must stay out of mentions the other.
     /// False when one has no name.
-    fn nameEigens(self: *CloseOut, root: *const Node) prover_mod.Error!bool {
+    fn nameEigens(self: *CloseOut, namer: *forward.Namer, root: *const Node) prover_mod.Error!bool {
         const scratch = self.request.scratch;
         var leftovers = std.ArrayListUnmanaged(u32).empty;
         defer leftovers.deinit(scratch);
@@ -462,7 +467,8 @@ const CloseOut = struct {
             const wvar = wvars.vars.items[idx];
             for (list.items) |*expr| expr.* = try wvars.deref(expr.*, &self.names);
             const pool = try self.prover.pool(wvar.sort_name);
-            const name = outer: for (pool) |variable| {
+            const name = outer: for (pool) |candidate| {
+                const variable = (try self.poolVar(namer, wvar.sort_name, candidate)) orelse continue;
                 if (!wvars.isBound(variable)) continue;
                 if (wvars.eigens.contains(variable) and !shared.contains(variable)) continue;
                 for (list.items) |expr| {
@@ -534,12 +540,23 @@ const CloseOut = struct {
         for (node.children) |child| try self.collectLeftovers(child.?, out);
     }
 
+    /// `candidate` as a variable of the theorem (`Prover.poolVar`); a token
+    /// it takes now is named in `namer` too, which read the names before.
+    fn poolVar(self: *CloseOut, namer: *forward.Namer, sort_name: []const u8, candidate: Prover.PoolName) prover_mod.Error!?ExprId {
+        const variable = (try self.prover.poolVar(sort_name, candidate)) orelse return null;
+        switch (candidate) {
+            .variable => {},
+            .token => |token| try namer.addDummy(self.theorem, self.prover.theorem_vars, token),
+        }
+        return variable;
+    }
+
     /// Name each wvar `value` leaves unbound with the first variable of its
     /// sort's naming pool it admits (`WVars.admits`), unless an earlier
     /// binding already named it. False when one admits none. A hole's wvar
     /// of a bag's sort takes the bag's unit instead: no step fixed it, so
     /// any value does, and the unit is the least.
-    fn nameLeftovers(self: *CloseOut, value: ExprId) prover_mod.Error!bool {
+    fn nameLeftovers(self: *CloseOut, namer: *forward.Namer, value: ExprId) prover_mod.Error!bool {
         const scratch = self.request.scratch;
         var leftovers = std.ArrayListUnmanaged(u32).empty;
         defer leftovers.deinit(scratch);
@@ -551,7 +568,8 @@ const CloseOut = struct {
                 try self.names.put(scratch, idx, unit);
                 continue;
             };
-            const name = for (try self.prover.pool(sort_name)) |variable| {
+            const name = for (try self.prover.pool(sort_name)) |candidate| {
+                const variable = (try self.poolVar(namer, sort_name, candidate)) orelse continue;
                 if (self.wvars.admits(idx, variable)) break variable;
             } else return false;
             try self.names.put(scratch, idx, name);
