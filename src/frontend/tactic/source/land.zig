@@ -85,11 +85,10 @@ pub fn land(site: *Site, outcome: tactic.Outcome) !SourceSuggestions {
     if (site.line_goal == .holey and site.block.lines.len > 1) {
         result.items = try keptInProof(
             work,
+            site.point,
             site.mm0_src,
             site.proof_src,
             site.block,
-            site.options.known_bodies,
-            site.context.provider_states.registry,
             result.items,
         );
     }

@@ -1,12 +1,13 @@
 //! `abc search`: run every search marker of a proof unit in checking order.
 //!
 //! Each marker is searched like an editor code action
-//! (`suggestionsAtSourceOffset`) on a working copy of the proof text. A
-//! found proof replaces its marker in the working text, so later markers
-//! and lines see it proven; a missed marker stays as written, and the
-//! analysis admits it like `sorry!` when its assertion is concrete. A
-//! marker after a line of its block that does not check is not searched:
-//! there is no context to search in.
+//! (`suggestionsAtSourceOffset`) on a working copy of the proof text, in
+//! the theory one analysis walk of the unit reached its block in
+//! (`Analyze.visitBlocks`). A found proof replaces its marker in the
+//! working text, so later markers and lines see it proven; a missed marker
+//! stays as written, and the analysis admits it like `sorry!` when its
+//! assertion is concrete. A marker after a line of its block that does not
+//! check is not searched: there is no context to search in.
 //!
 //! With `Options.retries`, a missed `auto?` whose report advises larger
 //! limits is rewritten with them and searched again. The rewrite stays in
@@ -17,6 +18,7 @@ const ArenaAllocator = @import("./arena_allocator.zig").ArenaAllocator;
 const Search = @import("./tactic.zig");
 const ProofScript = @import("./proof_script.zig");
 const CompilerModule = @import("./compiler.zig");
+const Analyze = @import("./compiler/pipeline/analyze.zig");
 
 const Span = ProofScript.Span;
 
@@ -163,141 +165,349 @@ pub fn run(
     errdefer result_arena.deinit();
     const out = result_arena.allocator();
 
+    // The theory the walk builds, and what the run keeps per block, live
+    // until the run ends.
+    var walk_arena = ArenaAllocator.init(allocator);
+    defer walk_arena.deinit();
+    const keep = walk_arena.allocator();
+
+    var state: RunState = .{
+        .allocator = allocator,
+        .keep = keep,
+        .out = out,
+        .mm0_src = mm0_src,
+        .options = options,
+        .marker_options = search_options,
+        .fills_holes = std.mem.indexOf(u8, mm0_src, "@hole") != null,
+        .working = try allocator.dupe(u8, proof_src),
+    };
+    defer allocator.free(state.working);
     // A marker's own parameters are applied over these by the search.
-    var marker_options = search_options;
-    marker_options.param_defaults = options.params;
+    state.marker_options.param_defaults = options.params;
+
+    try state.findBlocks(proof_src);
+    state.markers = try keep.alloc(std.ArrayListUnmanaged(Marker), state.blocks.len);
+    @memset(state.markers, .empty);
+    if (state.blocks.len != 0) {
+        const blocks = try keep.alloc(ProofScript.TheoremBlock, state.blocks.len);
+        for (state.blocks, blocks) |target, *block| block.* = target.block;
+        // One walk serves every block: the theory a block is checked in
+        // does not depend on any proof, so the text it walks is the one
+        // the run was given.
+        try Analyze.visitBlocks(keep, mm0_src, proof_src, blocks, null, null, .{
+            .ctx = &state,
+            .visitFn = RunState.visit,
+        });
+    }
 
     var markers = std.ArrayListUnmanaged(Marker).empty;
-    // The found markers whose lines may have holes: where each proof went
-    // in the working text, and the growth before it.
-    var found_at = std.ArrayListUnmanaged(FoundAt).empty;
-    defer found_at.deinit(allocator);
-
-    var working = try allocator.dupe(u8, proof_src);
-    defer allocator.free(working);
-    // Every substitution lies before `cursor`, and the next marker after
-    // it, so the marker's offset in the original text is its working
-    // offset less the growth so far.
-    var cursor: usize = 0;
-    var growth: isize = 0;
-    while (true) {
-        var scan_arena = ArenaAllocator.init(allocator);
-        defer scan_arena.deinit();
-        const placeholders = try Search.searchPlaceholders(
-            scan_arena.allocator(),
-            working,
-            null,
-        );
-        const next = for (placeholders) |placeholder| {
-            if (placeholder.span.start >= cursor) break placeholder;
-        } else break;
-        cursor = next.span.start + 1;
-        if (options.only) |only| {
-            if (!only.selects(next)) continue;
-        }
-
-        const unsearched: Marker = .{
-            .tactic = try out.dupe(u8, next.marker),
-            .span = .{
-                .start = shift(next.span.start, growth),
-                .end = shift(next.span.end, growth),
-            },
-            .theorem = try out.dupe(u8, next.theorem),
-            .label = try out.dupe(u8, next.label),
-            .outcome = .missed,
-        };
-
-        // After a retry, the working text with the marker rewritten, and
-        // how much longer that made it.
-        var retried: ?[]u8 = null;
-        defer if (retried) |text| allocator.free(text);
-        var retry_growth: isize = 0;
-        var rounds = std.ArrayListUnmanaged(Round).empty;
-        var offset = next.span.start;
-        var marker = unsearched;
-        const proof_span = while (true) {
-            marker = unsearched;
-            const spans = try searchMarker(
-                allocator,
-                out,
-                mm0_src,
-                retried orelse working,
-                offset,
-                marker_options,
-                &marker,
-            );
-            const retry_span = spans.retry orelse break spans.proof;
-            if (rounds.items.len == options.retries) break spans.proof;
-            try rounds.append(out, .{
-                .outcome = marker.outcome,
-                .cost = marker.cost,
-                .retry = marker.retry.?,
-            });
-            const text = try splice(
-                allocator,
-                retried orelse working,
-                retry_span,
-                marker.retry.?,
-            );
-            if (retried) |old| allocator.free(old);
-            retried = text;
-            retry_growth += growthOf(retry_span, marker.retry.?);
-            offset = retry_span.start;
-        };
-        marker.rounds = try rounds.toOwnedSlice(out);
-
-        if (proof_span) |span| {
-            const proof = marker.suggestions[0];
-            // A retry rewrote the marker inside `span`, so the growth it
-            // made lies before the span's end but not its start.
-            marker.edit = .{
-                .span = .{
-                    .start = shift(span.start, growth),
-                    .end = shift(span.end, growth + retry_growth),
-                },
-                .text = proof,
-            };
-            // A proof that replaces more than its marker (`conversion?`
-            // puts a chain of lines in place of the whole line) would have
-            // `at` name the chain's first line; such a line's goal is
-            // concrete, though, so it has no holes to report.
-            if (span.start == offset) {
-                try found_at.append(allocator, .{
-                    .marker = markers.items.len,
-                    .at = span.start,
-                    .growth = growth,
-                });
-            }
-            const text = try splice(allocator, retried orelse working, span, proof);
-            allocator.free(working);
-            working = text;
-            growth += retry_growth + growthOf(span, proof);
-            cursor = span.start + proof.len;
-        }
-        try markers.append(out, marker);
-    }
-
-    if (found_at.items.len != 0 and
-        std.mem.indexOf(u8, mm0_src, "@hole") != null)
-    {
-        try fillHoleValues(
-            allocator,
-            out,
-            mm0_src,
-            working,
-            markers.items,
-            found_at.items,
-        );
-    }
-
+    for (state.markers) |block_markers| try markers.appendSlice(out, block_markers.items);
     // Copy the arena last: these allocations can add buffers to it.
     var result: Result = .{
         .arena = undefined,
         .markers = try markers.toOwnedSlice(out),
-        .text = try out.dupe(u8, working),
+        .text = try out.dupe(u8, state.working),
     };
     result.arena = result_arena;
     return result;
+}
+
+/// A block with markers to search, as the run was given it.
+const TargetBlock = struct {
+    block: ProofScript.ProofBlock,
+    /// Where a parse that finds the block starts: the end of the item
+    /// before it.
+    boundary: usize,
+};
+
+const RunState = struct {
+    allocator: std.mem.Allocator,
+    /// Lives as long as the run.
+    keep: std.mem.Allocator,
+    /// The result's.
+    out: std.mem.Allocator,
+    mm0_src: []const u8,
+    options: Options,
+    marker_options: Search.SourceSuggestionOptions,
+    /// Whether the theory has holes, whose values a found proof's line is
+    /// reported with.
+    fills_holes: bool,
+    /// The proof text with the proofs found so far in place.
+    working: []u8,
+    blocks: []const TargetBlock = &.{},
+    /// Each block's markers, in text order.
+    markers: []std.ArrayListUnmanaged(Marker) = &.{},
+    /// The proofs put in place, as edits of the text the run was given.
+    edits: std.ArrayListUnmanaged(Edit) = .empty,
+
+    /// The blocks of `proof_src` with a marker the run searches.
+    fn findBlocks(self: *RunState, proof_src: []const u8) !void {
+        var blocks = std.ArrayListUnmanaged(TargetBlock).empty;
+        var parse_arena = ArenaAllocator.init(self.allocator);
+        defer parse_arena.deinit();
+        var parser = ProofScript.Parser.initLenient(self.keep, proof_src);
+        while (true) {
+            const boundary = parser.pos;
+            const block = (try parser.nextBlockRecovering()) orelse break;
+            _ = parse_arena.reset(.retain_capacity);
+            const placeholders = try Search.blockPlaceholders(parse_arena.allocator(), block);
+            const searched = for (placeholders) |placeholder| {
+                if (self.selects(placeholder)) break true;
+            } else false;
+            if (searched) try blocks.append(self.keep, .{ .block = block, .boundary = boundary });
+        }
+        self.blocks = blocks.items;
+    }
+
+    fn selects(self: *const RunState, placeholder: Search.SearchPlaceholder) bool {
+        const only = self.options.only orelse return true;
+        return only.selects(placeholder);
+    }
+
+    fn visit(ctx: *anyopaque, index: usize, reached: anyerror!Analyze.BlockPoint) anyerror!void {
+        const self: *RunState = @ptrCast(@alignCast(ctx));
+        const point = reached catch |err| {
+            if (err == error.OutOfMemory) return err;
+            return self.failBlock(index, err);
+        };
+        try self.searchBlock(index, point);
+    }
+
+    /// Record each marker of a block the walk could not search in as
+    /// failed with `err`.
+    fn failBlock(self: *RunState, index: usize, err: anyerror) !void {
+        var parse_arena = ArenaAllocator.init(self.allocator);
+        defer parse_arena.deinit();
+        const placeholders = try Search.blockPlaceholders(
+            parse_arena.allocator(),
+            self.blocks[index].block,
+        );
+        for (placeholders) |placeholder| {
+            if (!self.selects(placeholder)) continue;
+            var marker = try self.unsearched(placeholder, 0);
+            marker.outcome = .failed;
+            marker.failure = err;
+            try self.markers[index].append(self.keep, marker);
+        }
+    }
+
+    /// `placeholder`, at its place in the working text, as a marker not
+    /// yet searched; `growth` is how much longer the working text is
+    /// before it.
+    fn unsearched(self: *RunState, placeholder: Search.SearchPlaceholder, growth: isize) !Marker {
+        return .{
+            .tactic = try self.out.dupe(u8, placeholder.marker),
+            .span = .{
+                .start = shift(placeholder.span.start, growth),
+                .end = shift(placeholder.span.end, growth),
+            },
+            .theorem = try self.out.dupe(u8, placeholder.theorem),
+            .label = try self.out.dupe(u8, placeholder.label),
+            .outcome = .missed,
+        };
+    }
+
+    /// How much longer the working text is than the given one before
+    /// `offset` of the given one, which lies in no edit.
+    fn growthBefore(self: *const RunState, offset: usize) isize {
+        var growth: isize = 0;
+        for (self.edits.items) |edit| {
+            if (edit.span.end <= offset) growth += growthOf(edit.span, edit.text);
+        }
+        return growth;
+    }
+
+    /// Search the markers of block `index` in turn, at `point`. A found
+    /// proof replaces its marker in the working text, so later markers and
+    /// lines see it proven.
+    fn searchBlock(self: *RunState, index: usize, point: Analyze.BlockPoint) !void {
+        const allocator = self.allocator;
+        const target = self.blocks[index];
+        const markers = &self.markers[index];
+        // Every edit so far lies in another block, and every edit this
+        // block makes lies before `cursor` and the next marker after it,
+        // so the marker's offset in the given text is its working offset
+        // less the growth so far.
+        var growth = self.growthBefore(target.boundary);
+        const boundary = shift(target.boundary, -growth);
+        var cursor = boundary;
+        // The found markers whose lines may have holes: where each proof
+        // went in the working text, and the growth before it.
+        var found_at = std.ArrayListUnmanaged(FoundAt).empty;
+        defer found_at.deinit(allocator);
+
+        while (true) {
+            var scan_arena = ArenaAllocator.init(allocator);
+            defer scan_arena.deinit();
+            const scan = scan_arena.allocator();
+            const block = (try blockAt(scan, self.working, boundary)) orelse break;
+            const next = for (try Search.blockPlaceholders(scan, block)) |placeholder| {
+                if (placeholder.span.start >= cursor) break placeholder;
+            } else break;
+            cursor = next.span.start + 1;
+            if (!self.selects(next)) continue;
+
+            const unsearched_marker = try self.unsearched(next, growth);
+            // After a retry, the working text with the marker rewritten,
+            // and how much longer that made it.
+            var retried: ?[]u8 = null;
+            defer if (retried) |text| allocator.free(text);
+            var retry_growth: isize = 0;
+            var rounds = std.ArrayListUnmanaged(Round).empty;
+            var offset = next.span.start;
+            var marker = unsearched_marker;
+            const proof_span = while (true) {
+                marker = unsearched_marker;
+                const text = retried orelse self.working;
+                var options = self.marker_options;
+                options.point = point;
+                options.block = if (retried == null)
+                    block
+                else
+                    (try blockAt(scan, text, boundary)) orelse break null;
+                const spans = try searchMarker(
+                    allocator,
+                    self.out,
+                    self.mm0_src,
+                    text,
+                    offset,
+                    options,
+                    &marker,
+                );
+                const retry_span = spans.retry orelse break spans.proof;
+                if (rounds.items.len == self.options.retries) break spans.proof;
+                try rounds.append(self.out, .{
+                    .outcome = marker.outcome,
+                    .cost = marker.cost,
+                    .retry = marker.retry.?,
+                });
+                const rewritten = try splice(allocator, text, retry_span, marker.retry.?);
+                if (retried) |old| allocator.free(old);
+                retried = rewritten;
+                retry_growth += growthOf(retry_span, marker.retry.?);
+                offset = retry_span.start;
+            };
+            marker.rounds = try rounds.toOwnedSlice(self.out);
+
+            if (proof_span) |span| {
+                const proof = marker.suggestions[0];
+                // A retry rewrote the marker inside `span`, so the growth
+                // it made lies before the span's end but not its start.
+                marker.edit = .{
+                    .span = .{
+                        .start = shift(span.start, growth),
+                        .end = shift(span.end, growth + retry_growth),
+                    },
+                    .text = proof,
+                };
+                try self.edits.append(self.keep, marker.edit.?);
+                // A proof that replaces more than its marker (`conversion?`
+                // puts a chain of lines in place of the whole line) would
+                // have `at` name the chain's first line; such a line's goal
+                // is concrete, though, so it has no holes to report.
+                if (span.start == offset) {
+                    try found_at.append(allocator, .{
+                        .marker = markers.items.len,
+                        .at = span.start,
+                        .growth = growth,
+                    });
+                }
+                const text = try splice(allocator, retried orelse self.working, span, proof);
+                allocator.free(self.working);
+                self.working = text;
+                growth += retry_growth + growthOf(span, proof);
+                cursor = span.start + proof.len;
+            }
+            try markers.append(self.keep, marker);
+        }
+
+        if (found_at.items.len != 0 and self.fills_holes) {
+            try self.fillHoleValues(point, boundary, markers.items, found_at.items);
+        }
+    }
+
+    /// Give each found marker of the block at `boundary` of the working
+    /// text the holes on its line and its filled assertion, read off one
+    /// check of the block as it now stands.
+    fn fillHoleValues(
+        self: *RunState,
+        point: Analyze.BlockPoint,
+        boundary: usize,
+        markers: []Marker,
+        found_at: []const FoundAt,
+    ) !void {
+        const out = self.out;
+        const text = self.working;
+        var check_arena = ArenaAllocator.init(self.allocator);
+        defer check_arena.deinit();
+        const arena = check_arena.allocator();
+        const block = (try blockAt(arena, text, boundary)) orelse return;
+
+        var sink = CompilerModule.HoleInferenceSink{ .allocator = self.allocator, .fills = true };
+        defer sink.deinit();
+        // The theory outlives the check; the proof's math is the check's.
+        const parser_allocator = point.theory.parser.swapAllocator(arena);
+        defer _ = point.theory.parser.swapAllocator(parser_allocator);
+        point.checkAlone(arena, self.mm0_src, text, block, .{
+            .holes = &sink,
+            .placeholders = true,
+            .past_failures = true,
+        }) catch |err| {
+            if (err == error.OutOfMemory) return err;
+        };
+        if (sink.items.items.len == 0) return;
+
+        // The line the last entry was on: entries come in text order, so
+        // the first on each line attaches its filled assertion, mapped
+        // back by the growth before it, which all lies before the line.
+        var filled_line: ?usize = null;
+        for (found_at) |entry| {
+            const line = for (block.lines) |line| {
+                if (entry.at >= line.span.start and entry.at < line.span.end) break line.span;
+            } else continue;
+            var holes = std.ArrayListUnmanaged(HoleValue).empty;
+            for (sink.items.items) |hole| {
+                if (hole.span.start < line.start or hole.span.end > line.end) {
+                    continue;
+                }
+                const name = text[hole.span.start..hole.span.end];
+                const seen = for (holes.items) |listed| {
+                    if (std.mem.eql(u8, listed.name, name)) break true;
+                } else false;
+                if (seen) continue;
+                try holes.append(out, .{
+                    .name = try out.dupe(u8, name),
+                    .value = try out.dupe(u8, hole.expression),
+                });
+            }
+            const marker = &markers[entry.marker];
+            marker.holes = try holes.toOwnedSlice(out);
+            if (filled_line == line.start) continue;
+            filled_line = line.start;
+            for (sink.assertions.items) |filled| {
+                if (filled.line.start != line.start) continue;
+                marker.filled_assertion = .{
+                    .span = .{
+                        .start = shift(filled.assertion.start, entry.growth),
+                        .end = shift(filled.assertion.end, entry.growth),
+                    },
+                    .text = try filled.replacement(out),
+                };
+                break;
+            }
+        }
+    }
+};
+
+/// The block whose parse starts at `boundary` of `text`.
+fn blockAt(
+    allocator: std.mem.Allocator,
+    text: []const u8,
+    boundary: usize,
+) !?ProofScript.ProofBlock {
+    var parser = ProofScript.Parser.initLenient(allocator, text);
+    parser.pos = boundary;
+    return parser.nextBlockRecovering();
 }
 
 /// Where a search's results go in the text it searched.
@@ -430,79 +640,4 @@ fn costOf(cost: Search.Cost) Cost {
         .depth = cost.depth,
         .untrimmed = cost.untrimmed,
     };
-}
-
-/// Give each found marker the holes on its line and its filled
-/// assertion, read off one analysis of the finished text.
-fn fillHoleValues(
-    allocator: std.mem.Allocator,
-    out: std.mem.Allocator,
-    mm0_src: []const u8,
-    text: []const u8,
-    markers: []Marker,
-    found_at: []const FoundAt,
-) !void {
-    var sink = CompilerModule.HoleInferenceSink{ .allocator = allocator, .fills = true };
-    defer sink.deinit();
-    var compiler = CompilerModule.Compiler.initWithProof(
-        allocator,
-        mm0_src,
-        text,
-    );
-    compiler.allow_search_placeholders = true;
-    compiler.hole_inference_sink = &sink;
-    compiler.analyze() catch |err| {
-        if (err == error.OutOfMemory) return err;
-    };
-    if (sink.items.items.len == 0) return;
-
-    var parse_arena = ArenaAllocator.init(allocator);
-    defer parse_arena.deinit();
-    var lines = std.ArrayListUnmanaged(Span).empty;
-    var parser = ProofScript.Parser.initLenient(parse_arena.allocator(), text);
-    while (try parser.nextBlockRecovering()) |block| {
-        for (block.lines) |line| {
-            try lines.append(parse_arena.allocator(), line.span);
-        }
-    }
-
-    // The line the last entry was on: entries come in text order, so the
-    // first on each line attaches its filled assertion, mapped back by the
-    // growth before it, which all lies before the line.
-    var filled_line: ?usize = null;
-    for (found_at) |entry| {
-        const line = for (lines.items) |span| {
-            if (entry.at >= span.start and entry.at < span.end) break span;
-        } else continue;
-        var holes = std.ArrayListUnmanaged(HoleValue).empty;
-        for (sink.items.items) |hole| {
-            if (hole.span.start < line.start or hole.span.end > line.end) {
-                continue;
-            }
-            const name = text[hole.span.start..hole.span.end];
-            const seen = for (holes.items) |listed| {
-                if (std.mem.eql(u8, listed.name, name)) break true;
-            } else false;
-            if (seen) continue;
-            try holes.append(out, .{
-                .name = try out.dupe(u8, name),
-                .value = try out.dupe(u8, hole.expression),
-            });
-        }
-        const marker = &markers[entry.marker];
-        marker.holes = try holes.toOwnedSlice(out);
-        if (filled_line == line.start) continue;
-        filled_line = line.start;
-        for (sink.assertions.items) |filled| {
-            if (filled.line.start != line.start) continue;
-            marker.filled_assertion = .{
-                .span = .{
-                    .start = shift(filled.assertion.start, entry.growth),
-                    .end = shift(filled.assertion.end, entry.growth),
-                },
-                .text = try filled.replacement(out),
-            };
-            break;
-        }
-    }
 }

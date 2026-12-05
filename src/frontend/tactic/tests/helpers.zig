@@ -105,13 +105,14 @@ fn fixtureForMm0(
     theorem_name: []const u8,
     include_trailing_rules: bool,
 ) !Fixture {
+    const theory = try allocator.create(TheoryState);
+    theory.* = try TheoryState.init(allocator, mm0_src, null);
     var fixture: Fixture = .{
-        .theory = try TheoryState.init(allocator, mm0_src, null),
+        .theory = theory,
         .assertion = undefined,
         .available_rule_count = 0,
     };
     var found_theorem = false;
-    const theory = &fixture.theory;
     while (try PipelineCommon.nextPublicStatement(
         null,
         &theory.parser,

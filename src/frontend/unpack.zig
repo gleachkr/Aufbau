@@ -66,12 +66,12 @@ pub fn unpackAtSourceOffset(
     defer work_arena.deinit();
     const work = work_arena.allocator();
 
-    var point = (try blockPoint(work, mm0_src, proof_src, block, known_bodies)) orelse return null;
+    const point = (try blockPoint(work, mm0_src, proof_src, block, known_bodies)) orelse return null;
 
     // Gate 1 + conclusion capture: the proof as written must check, with
     // the sink recording every inline application's elaborated conclusion.
     var sink = InlineConclusionSink{ .allocator = work };
-    if (!try checks(work, mm0_src, proof_src, &point, block, &sink)) return null;
+    if (!try checks(work, mm0_src, proof_src, point, block, &sink)) return null;
 
     // Aborted fallback/retry attempts roll their entries back (see
     // `InlineConclusionSink`), so every entry comes from the surviving
@@ -97,7 +97,7 @@ pub fn unpackAtSourceOffset(
     });
     var parser = ProofScript.Parser.init(work, rewritten_src);
     const rewritten = (try parser.nextBlockRecovering()) orelse return null;
-    if (!try checks(work, mm0_src, rewritten_src, &point, rewritten, null)) return null;
+    if (!try checks(work, mm0_src, rewritten_src, point, rewritten, null)) return null;
 
     const title = if (built.count == 1)
         try allocator.dupe(u8, "Unpack inline application")
@@ -180,7 +180,7 @@ fn checks(
     allocator: std.mem.Allocator,
     mm0_src: []const u8,
     proof_src: []const u8,
-    point: *Analyze.BlockPoint,
+    point: Analyze.BlockPoint,
     block: ProofBlock,
     sink: ?*InlineConclusionSink,
 ) std.mem.Allocator.Error!bool {

@@ -18,6 +18,7 @@ const SourceSuggestionOptions = types.SourceSuggestionOptions;
 const NameExprMap = types.NameExprMap;
 const applyWithSession = apply_mod.applyWithSession;
 const fixture_mod = @import("./fixture.zig");
+const Analyze = @import("../compiler/pipeline/analyze.zig");
 const fixtureForSourceTarget = fixture_mod.fixtureForSourceTarget;
 const parseGoal = fixture_mod.parseGoal;
 const inline_target_mod = @import("./source/inline_target.zig");
@@ -32,6 +33,7 @@ const land_mod = @import("./source/land.zig");
 pub const SourceSuggestions = types.SourceSuggestions;
 pub const SearchPlaceholder = placeholders_mod.SearchPlaceholder;
 pub const searchPlaceholders = placeholders_mod.searchPlaceholders;
+pub const blockPlaceholders = placeholders_mod.blockPlaceholders;
 pub const PlaceholderNotice = placeholders_mod.PlaceholderNotice;
 pub const placeholderNotices = placeholders_mod.placeholderNotices;
 
@@ -77,14 +79,21 @@ pub fn suggestionsAtSourceOffset(
         offset,
         options.apply_at_offset,
     ) orelse return no_target;
-    var fixture = try fixtureForSourceTarget(
-        work,
-        mm0_src,
-        proof_src,
-        target,
-        options.known_bodies,
-        options.tactics,
-    );
+    var fixture = if (options.point) |point|
+        fixture_mod.fixtureAt(point)
+    else
+        try fixtureForSourceTarget(
+            work,
+            mm0_src,
+            proof_src,
+            target,
+            options.known_bodies,
+            options.tactics,
+        );
+    // A theory the caller lends outlives the call; what the parser
+    // allocates meanwhile, the proof's math, is the call's own.
+    const parser_allocator = fixture.theory.parser.swapAllocator(work);
+    defer _ = fixture.theory.parser.swapAllocator(parser_allocator);
     var sink = DiagnosticSink.init(mm0_src, proof_src);
     var compiler = CompilerContext.init(mm0_src, proof_src, .none, &sink);
     // A result is checked in the whole line, where another placeholder may
@@ -114,7 +123,7 @@ pub fn suggestionsAtSourceOffset(
     var walk = try Check.LineWalk.init(
         &compiler,
         work,
-        &fixture.theory,
+        fixture.theory,
         fixture.assertion,
         target.block.lines,
         &theorem,
@@ -207,6 +216,7 @@ pub fn suggestionsAtSourceOffset(
             .mm0_src = mm0_src,
             .proof_src = proof_src,
             .options = options,
+            .point = .{ .theory = fixture.theory, .assertion = fixture.assertion },
             .params = try markerParams(work, options.param_defaults, target_application),
             .compiler = &compiler,
             .context = &context,
@@ -368,12 +378,15 @@ fn markerParams(
 
 /// The call a tactic runs in: the marker under the cursor, its goal, and
 /// the theory, theorem and proof block the framework built around it.
-/// Everything lives on `work`, which is freed when the call returns.
+/// Everything but the theory lives on `work`, which is freed when the call
+/// returns.
 pub const Site = struct {
     work: std.mem.Allocator,
     mm0_src: []const u8,
     proof_src: []const u8,
     options: SourceSuggestionOptions,
+    /// The theory the block is checked in, and the statement it proves.
+    point: Analyze.BlockPoint,
     /// The marker's parameters after the host's defaults for its tactic,
     /// so that a later entry wins. Not validated: a tactic skips those it
     /// does not accept (the placeholder notices report them).

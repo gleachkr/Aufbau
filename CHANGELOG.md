@@ -84,6 +84,11 @@ This file records notable user-facing changes to Aufbau. The project follows
   arrows only, as Mac Lane does, and proves Lambek's lemma: the structure
   map of an initial algebra is an isomorphism, and so monic. The earlier
   pullback theory had an axiom that made every arrow monic.
+- `abc search` reads the theory before the proofs once per run. It used to
+  read it from the top of the file twice for every marker, and to check
+  the whole file again at the end when the theory has holes. A run over
+  81 markers of a 150 KB Lean0 file takes 6.5 s instead of 25 s; the
+  results are the same.
 
 ### Fixed
 

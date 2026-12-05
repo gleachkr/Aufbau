@@ -318,7 +318,9 @@ Editor indexing and source rendering:
 - `statement_sink.zig` captures statements before compilation arenas die
 - `unpack.zig` expands inline applications into source proof lines
 - `search_driver.zig` runs every search placeholder of a unit in checking
-  order for `abc search`, putting each find in place for the ones after it
+  order for `abc search`, putting each find in place for the ones after it;
+  one walk of the analysis (`Analyze.visitBlocks`) gives every block with a
+  placeholder its theory, which each search there borrows
 
 ### Wiring: `src/lib.zig` and `src/bin/`
 
@@ -612,7 +614,12 @@ registries. A search prepares its theory with the analysis walk itself:
 `analyzeToBlock` runs it up to the target theorem's statement or the
 target lemma's block, skipping the proofs before it unchecked and keeping
 every declared theorem and lemma in scope (`tactic/fixture.zig`
-calls it). It reads no proof line, so its parser passes over every body the
+calls it). It is `visitBlocks` stopped at its one block: that walk goes
+through the whole unit and hands each block it is given its theory as it
+passes, so a caller with many blocks walks once (`abc search`). A search
+in a theory it is lent (`SourceSuggestionOptions.point`) has the parser
+allocate its proof math on the search's own memory meanwhile, as a
+compile's per-theorem arena does, and leaves the theory as it was. It reads no proof line, so its parser passes over every body the
 caller says it knows (`ProofScript.KnownBodies`; the editor passes its
 snapshot's). `unpack.zig` walks the same way, then checks only the target's
 proof, before and after its rewrite. A loop chooses only its error policy

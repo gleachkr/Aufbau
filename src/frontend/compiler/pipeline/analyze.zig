@@ -70,10 +70,9 @@ const AnalysisState = struct {
     invalid_terms: InvalidRuleSet,
     proof: ?ProofAnalysisState = null,
     last_stmt: ?MM0Stmt = null,
-    /// Set by `analyzeToBlock`: the walk ends there, and leaves the proofs
-    /// before it unchecked.
-    stop: ?TheoremBlock = null,
-    reached: ?AssertionStmt = null,
+    /// Set by `visitBlocks`: the walk checks no proof, and calls the
+    /// visitor at each of its blocks.
+    visit: ?Visit = null,
 
     fn init(
         allocator: std.mem.Allocator,
@@ -107,10 +106,10 @@ pub fn analyzeMm0(
     try analyzeInternal(self, allocator, null);
 }
 
-/// Where `analyzeToBlock` stops: the theory a block's proof is checked in,
-/// and the statement it proves.
+/// Where the walk reaches a block: the theory the block's proof is checked
+/// in, and the statement it proves.
 pub const BlockPoint = struct {
-    theory: TheoryState,
+    theory: *TheoryState,
     assertion: AssertionStmt,
 
     /// What a check of one proof alone collects and admits.
@@ -134,7 +133,7 @@ pub const BlockPoint = struct {
     /// own, whose diagnostics are dropped: no check depends on another
     /// proof, so this finds what a whole analysis finds here.
     pub fn checkAlone(
-        self: *BlockPoint,
+        self: BlockPoint,
         allocator: std.mem.Allocator,
         mm0_src: []const u8,
         proof_src: []const u8,
@@ -151,13 +150,92 @@ pub const BlockPoint = struct {
         // here, so no rule counts as invalid.
         const no_rules = std.StringHashMap(void).init(allocator);
         if (alone.past_failures) context.keep_checking = .{ .invalid_rules = &no_rules };
-        try analyzeBlock(&context, allocator, &self.theory, self.assertion, block);
+        try analyzeBlock(&context, allocator, self.theory, self.assertion, block);
     }
 };
 
-/// `analyzeToBlock` over `mm0_src` and `proof_src` in a context of its own,
-/// for a caller that checks or searches the one proof and reads no
-/// diagnostic of the walk. `tactics` is as for `TheoryState.init`.
+/// Called by `visitBlocks` once for each of its blocks.
+pub const BlockVisitor = struct {
+    ctx: *anyopaque,
+    /// `index` is the block's place in the list. `reached` is where the
+    /// walk reached it, a theory the walk goes on to extend once the call
+    /// returns; or why it did not:
+    /// `MissingTheorem` or `MissingProofBlock` when the walk never came to
+    /// it, `UnavailableDependency` when its theorem names a declaration the
+    /// walk dropped, or the error its lemma's statement failed with. An
+    /// error returned ends the walk with it.
+    visitFn: *const fn (
+        ctx: *anyopaque,
+        index: usize,
+        reached: anyerror!BlockPoint,
+    ) anyerror!void,
+
+    fn visit(self: BlockVisitor, index: usize, reached: anyerror!BlockPoint) !void {
+        return self.visitFn(self.ctx, index, reached);
+    }
+};
+
+/// The blocks a walk visits, found by theorem name or by lemma position.
+const Visit = struct {
+    blocks: []const TheoremBlock,
+    visitor: BlockVisitor,
+    theorems: std.StringHashMapUnmanaged(usize) = .empty,
+    lemmas: std.AutoHashMapUnmanaged(usize, usize) = .empty,
+    visited: []bool,
+
+    fn init(
+        allocator: std.mem.Allocator,
+        blocks: []const TheoremBlock,
+        visitor: BlockVisitor,
+    ) !Visit {
+        var self: Visit = .{
+            .blocks = blocks,
+            .visitor = visitor,
+            .visited = try allocator.alloc(bool, blocks.len),
+        };
+        @memset(self.visited, false);
+        for (blocks, 0..) |block, index| switch (block.kind) {
+            // A theorem's proof is its first block; a later one is extra,
+            // and the walk never reaches it.
+            .theorem => {
+                const entry = try self.theorems.getOrPut(allocator, block.name);
+                if (!entry.found_existing) entry.value_ptr.* = index;
+            },
+            .lemma => try self.lemmas.put(allocator, block.span.start, index),
+        };
+        return self;
+    }
+
+    fn reach(self: *Visit, index: usize, reached: anyerror!BlockPoint) !void {
+        self.visited[index] = true;
+        try self.visitor.visit(index, reached);
+    }
+};
+
+/// The analysis walk over `mm0_src` and `proof_src`, in a context of its
+/// own, calling `visitor` for each of `blocks`, blocks of `proof_src`: at a
+/// theorem's block before the statement of the theorem it names, at a
+/// lemma before the lemma itself. The walk recovers from broken statements
+/// and local items as an analysis does, but checks no proof: a theorem or
+/// lemma is in scope whatever its proof did. No line of a proof is read, so
+/// the bodies `known_bodies` knows are passed over unparsed. `tactics` is
+/// as for `TheoryState.init`. The theory lives on `allocator`.
+pub fn visitBlocks(
+    allocator: std.mem.Allocator,
+    mm0_src: []const u8,
+    proof_src: []const u8,
+    blocks: []const TheoremBlock,
+    known_bodies: ?ProofScript.KnownBodies,
+    tactics: ?*const tactic.Registry,
+    visitor: BlockVisitor,
+) !void {
+    var diagnostics = DiagnosticSink.init(mm0_src, proof_src);
+    var context = CompilerContext.init(mm0_src, proof_src, .none, &diagnostics);
+    context.tactics = tactics;
+    try walkToBlocks(&context, allocator, blocks, known_bodies, visitor);
+}
+
+/// `visitBlocks` for the one block `block`, which stops there.
 pub fn blockPoint(
     allocator: std.mem.Allocator,
     mm0_src: []const u8,
@@ -172,37 +250,62 @@ pub fn blockPoint(
     return analyzeToBlock(&context, allocator, block, known_bodies);
 }
 
-/// The analysis walk up to `block`, a block of the proof source: to before
-/// the statement of the theorem it names, or to the lemma itself. The walk
-/// recovers from broken statements and local items as an analysis does, but
-/// leaves the proofs before `block` unchecked: a theorem or lemma is in
-/// scope whatever its proof did. Fails with `MissingTheorem` or
-/// `MissingProofBlock` when the walk never reaches `block`, and with
-/// `UnavailableDependency` when its theorem names a declaration the walk
-/// dropped. No line of a proof is read, so the bodies `known_bodies` knows
-/// are passed over unparsed.
+/// The analysis walk up to `block`, as `visitBlocks` reaches it. Fails
+/// as the visitor would be told.
 pub fn analyzeToBlock(
     self: *CompilerContext,
     allocator: std.mem.Allocator,
     block: TheoremBlock,
     known_bodies: ?ProofScript.KnownBodies,
 ) !BlockPoint {
-    var state = try AnalysisState.init(
+    const Stop = struct {
+        point: ?BlockPoint = null,
+
+        fn visit(ctx: *anyopaque, _: usize, reached: anyerror!BlockPoint) anyerror!void {
+            const stop: *@This() = @ptrCast(@alignCast(ctx));
+            stop.point = try reached;
+            return error.BlockReached;
+        }
+    };
+    var stop: Stop = .{};
+    walkToBlocks(self, allocator, &.{block}, known_bodies, .{
+        .ctx = &stop,
+        .visitFn = Stop.visit,
+    }) catch |err| {
+        if (err != error.BlockReached) return err;
+        return stop.point.?;
+    };
+    // The visitor is called for every block, and fails or stops each time.
+    unreachable;
+}
+
+fn walkToBlocks(
+    self: *CompilerContext,
+    allocator: std.mem.Allocator,
+    blocks: []const TheoremBlock,
+    known_bodies: ?ProofScript.KnownBodies,
+    visitor: BlockVisitor,
+) !void {
+    // On the allocator, so that the theory outlives a walk the visitor
+    // stops.
+    const state = try allocator.create(AnalysisState);
+    state.* = try AnalysisState.init(
         allocator,
         self.source,
         self.proof_source,
         self.tactics,
     );
     if (state.proof) |*proof| proof.stream.parser.known_bodies = known_bodies;
-    state.stop = block;
-    walk(self, allocator, &state) catch |err| {
-        if (err != error.BlockReached) return err;
-        return .{ .theory = state.theory, .assertion = state.reached.? };
-    };
-    return switch (block.kind) {
-        .theorem => error.MissingTheorem,
-        .lemma => error.MissingProofBlock,
-    };
+    state.visit = try Visit.init(allocator, blocks, visitor);
+    try walk(self, allocator, state);
+    const visit = &state.visit.?;
+    for (blocks, visit.visited, 0..) |block, visited, index| {
+        if (visited) continue;
+        try visit.reach(index, switch (block.kind) {
+            .theorem => error.MissingTheorem,
+            .lemma => error.MissingProofBlock,
+        });
+    }
 }
 
 fn analyzeInternal(
@@ -271,7 +374,7 @@ fn walk(
         };
         const stmt = next_stmt orelse break;
         state.last_stmt = stmt;
-        try stopAtTheorem(state, stmt);
+        try visitTheorem(state, stmt);
 
         // Taken after the gap's obligations: dropped-annotation warnings
         // belong to the gap, not to the statement that follows, so a failing
@@ -354,33 +457,36 @@ fn walk(
     }
 }
 
-fn stopAtTheorem(state: *AnalysisState, stmt: MM0Stmt) !void {
-    const stop = state.stop orelse return;
-    if (stop.kind != .theorem or stmt != .assertion) return;
+fn visitTheorem(state: *AnalysisState, stmt: MM0Stmt) !void {
+    const visit = if (state.visit) |*found| found else return;
+    if (stmt != .assertion) return;
     const assertion = stmt.assertion;
-    if (!std.mem.eql(u8, assertion.name, stop.name)) return;
+    const index = visit.theorems.get(assertion.name) orelse return;
     if (!Common.assertionDependenciesAvailable(&state.theory.env, assertion)) {
-        return error.UnavailableDependency;
+        return visit.reach(index, error.UnavailableDependency);
     }
-    state.reached = assertion;
-    return error.BlockReached;
+    try visit.reach(index, BlockPoint{ .theory = &state.theory, .assertion = assertion });
 }
 
-fn stopAtLemma(
+fn visitLemma(
     self: *CompilerContext,
     allocator: std.mem.Allocator,
     state: *AnalysisState,
     block: TheoremBlock,
 ) !void {
-    const stop = state.stop orelse return;
-    if (stop.kind != .lemma or stop.span.start != block.span.start) return;
-    state.reached = try Common.parseLemmaAssertion(
+    const visit = if (state.visit) |*found| found else return;
+    if (block.kind != .lemma) return;
+    const index = visit.lemmas.get(block.span.start) orelse return;
+    const assertion = Common.parseLemmaAssertion(
         self,
         allocator,
         &state.theory.parser,
         block,
-    );
-    return error.BlockReached;
+    ) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        return visit.reach(index, err);
+    };
+    try visit.reach(index, BlockPoint{ .theory = &state.theory, .assertion = assertion });
 }
 
 /// The recovering form of `Common.drainAnchoredLocalProofItems`: a local
@@ -439,7 +545,7 @@ fn analyzeLocalProofItem(
 ) !void {
     switch (item) {
         .block => |block| {
-            try stopAtLemma(self, allocator, state, block);
+            try visitLemma(self, allocator, state, block);
             try analyzeLocalProofBlock(self, allocator, state, proof, block);
         },
         .def => |def| try analyzeLocalDefItem(
@@ -513,7 +619,7 @@ fn analyzeLocalProofBlock(
         warnings.restore(self);
         return dropLocalProofBlock(self, proof, block, err);
     };
-    if (state.stop == null) {
+    if (state.visit == null) {
         try analyzeProofBlock(self, allocator, theory, proof, assertion, block, block.header_span);
     }
     const snapshot = try AssertionRecoverySnapshot.capture(
@@ -812,7 +918,7 @@ fn analyzeAssertionStatement(
     }
 
     if (state.proof) |*proof| {
-        if (assertion.kind == .theorem and state.stop != null) {
+        if (assertion.kind == .theorem and state.visit != null) {
             skipTheoremProof(proof, assertion);
         } else if (assertion.kind == .theorem) {
             // A theorem stays in scope whatever its proof did: later proofs

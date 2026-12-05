@@ -203,6 +203,107 @@ test "search driver searches past a malformed block header" {
     try std.testing.expectEqualStrings("o", result.markers[1].holes[0].value);
 }
 
+test "search driver searches each block in the theory one walk reaches it in" {
+    try mm0.CompilerSupport.Tactics.require("search");
+    // The find in t1 makes the text longer before the lemma and t3, whose
+    // spans and filled assertion must still index the text as given; no
+    // statement names the last block.
+    const proof_src =
+        \\t1
+        \\---
+        \\l1: $ P $ by exact?
+        \\l2: $ R $ by both [l1, use [l1]]
+        \\
+        \\lemma lq: $ Q $
+        \\---
+        \\l1: $ Q $ by use [exact?]
+        \\
+        \\t2
+        \\---
+        \\l1: $ R $ by both [p [], lq]
+        \\
+        \\t3
+        \\---
+        \\l1: $ isty _A $ by auto?
+        \\l2: $ isty o $ by o_ty
+        \\
+        \\nosuch
+        \\---
+        \\l1: $ P $ by exact?
+        \\
+    ;
+    var result = try run(proof_src);
+    defer result.deinit();
+
+    try std.testing.expectEqual(@as(usize, 4), result.markers.len);
+    const expected = [_]struct { []const u8, @TypeOf(result.markers[0].outcome) }{
+        .{ "t1", .found },
+        .{ "lq", .found },
+        .{ "t3", .found },
+        .{ "nosuch", .failed },
+    };
+    for (result.markers, expected) |marker, want| {
+        try std.testing.expectEqualStrings(want[0], marker.theorem);
+        try std.testing.expectEqual(want[1], marker.outcome);
+        try std.testing.expect(std.mem.startsWith(
+            u8,
+            proof_src[marker.span.start..],
+            marker.tactic,
+        ));
+    }
+    try std.testing.expectEqual(error.MissingTheorem, result.markers[3].failure.?);
+    try std.testing.expectEqualStrings("o", result.markers[2].holes[0].value);
+
+    const filled = try applyEdits(proof_src, result.markers);
+    defer std.testing.allocator.free(filled);
+    try std.testing.expectEqualStrings(
+        \\t1
+        \\---
+        \\l1: $ P $ by p
+        \\l2: $ R $ by both [l1, use [l1]]
+        \\
+        \\lemma lq: $ Q $
+        \\---
+        \\l1: $ Q $ by use [p []]
+        \\
+        \\t2
+        \\---
+        \\l1: $ R $ by both [p [], lq]
+        \\
+        \\t3
+        \\---
+        \\l1: $ isty o $ by o_ty
+        \\l2: $ isty o $ by o_ty
+        \\
+        \\nosuch
+        \\---
+        \\l1: $ P $ by exact?
+        \\
+    , filled);
+}
+
+test "search driver searches a theorem's first block and fails a later one as extra" {
+    try mm0.CompilerSupport.Tactics.require("search");
+    const proof_src =
+        \\t1
+        \\---
+        \\l1: $ P $ by exact?
+        \\l2: $ R $ by both [l1, use [l1]]
+        \\
+        \\t1
+        \\---
+        \\l1: $ P $ by exact?
+        \\
+    ;
+    var result = try run(proof_src);
+    defer result.deinit();
+
+    try std.testing.expectEqual(@as(usize, 2), result.markers.len);
+    try std.testing.expectEqual(.found, result.markers[0].outcome);
+    try std.testing.expectEqual(.failed, result.markers[1].outcome);
+    try std.testing.expectEqual(error.MissingTheorem, result.markers[1].failure.?);
+}
+
 test "search driver reports the hole values a find gives its line" {
     try mm0.CompilerSupport.Tactics.require("search");
     const proof_src =

@@ -36,7 +36,7 @@ pub const SourceTarget = struct {
 };
 
 pub const Fixture = struct {
-    theory: TheoryState,
+    theory: *TheoryState,
     assertion: AssertionStmt,
     available_rule_count: usize,
 };
@@ -55,7 +55,11 @@ pub fn fixtureForSourceTarget(
     // checks no proof, so an unfinished one before the target is no trouble.
     // Its proof stream is lenient like the target's parse, so the target
     // lemma's span matches.
-    const point = try Analyze.blockPoint(allocator, mm0_src, proof_src, target.block, known_bodies, tactics);
+    return fixtureAt(try Analyze.blockPoint(allocator, mm0_src, proof_src, target.block, known_bodies, tactics));
+}
+
+/// The fixture of a search at the block the walk reached at `point`.
+pub fn fixtureAt(point: Analyze.BlockPoint) Fixture {
     return .{
         .theory = point.theory,
         .assertion = point.assertion,

@@ -22,6 +22,7 @@ const CheckedIr = @import("../checked_ir.zig");
 const CheckedLine = CheckedIr.CheckedLine;
 const Inference = @import("../compiler/inference.zig");
 const Check = @import("../compiler/check.zig");
+const Analyze = @import("../compiler/pipeline/analyze.zig");
 const CompilerVars = @import("../compiler/vars.zig");
 const ProviderStates = @import("./api.zig").States;
 
@@ -720,4 +721,8 @@ pub const SourceSuggestionOptions = struct {
     block: ?ProofScript.ProofBlock = null,
     /// Bodies of the proof source the walk to the target may pass over.
     known_bodies: ?ProofScript.KnownBodies = null,
+    /// Where the analysis walk reaches the block of the requested offset
+    /// (`Analyze.visitBlocks`), for a caller that walks to many; null
+    /// walks to it. The call uses the theory and leaves it as it was.
+    point: ?Analyze.BlockPoint = null,
 };

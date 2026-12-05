@@ -22,6 +22,7 @@ pub const ParamDefault = root.ParamDefault;
 pub const SearchStatus = root.SearchStatus;
 pub const SearchPlaceholder = root.SearchPlaceholder;
 pub const searchPlaceholders = root.searchPlaceholders;
+pub const blockPlaceholders = root.blockPlaceholders;
 pub const PlaceholderNotice = root.PlaceholderNotice;
 pub const placeholderNotices = root.placeholderNotices;
 pub const tunables = root.tunables;

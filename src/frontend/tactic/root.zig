@@ -22,6 +22,7 @@ pub const ParamDefault = types.ParamDefault;
 pub const SearchStatus = types.SearchStatus;
 pub const SearchPlaceholder = @import("./source.zig").SearchPlaceholder;
 pub const searchPlaceholders = @import("./source.zig").searchPlaceholders;
+pub const blockPlaceholders = @import("./source.zig").blockPlaceholders;
 pub const PlaceholderNotice = @import("./source.zig").PlaceholderNotice;
 pub const placeholderNotices = @import("./source.zig").placeholderNotices;
 pub const tunables = @import("./tunables.zig");

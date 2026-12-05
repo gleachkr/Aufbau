@@ -68,17 +68,37 @@ pub fn searchPlaceholders(
         parser.known_bodies = markerless.knownBodies();
     }
     while (try parser.nextBlockRecovering()) |block| {
-        for (block.lines) |line| {
-            try collectSearchPlaceholders(
-                allocator,
-                &out,
-                block.name,
-                line.label,
-                line.application,
-            );
-        }
+        try appendBlockPlaceholders(allocator, &out, block);
     }
     return try out.toOwnedSlice(allocator);
+}
+
+/// The search placeholders of `block` alone, as `searchPlaceholders`
+/// finds them.
+pub fn blockPlaceholders(
+    allocator: std.mem.Allocator,
+    block: ProofScript.ProofBlock,
+) ![]SearchPlaceholder {
+    var out = std.ArrayListUnmanaged(SearchPlaceholder).empty;
+    errdefer out.deinit(allocator);
+    try appendBlockPlaceholders(allocator, &out, block);
+    return try out.toOwnedSlice(allocator);
+}
+
+fn appendBlockPlaceholders(
+    allocator: std.mem.Allocator,
+    out: *std.ArrayListUnmanaged(SearchPlaceholder),
+    block: ProofScript.ProofBlock,
+) !void {
+    for (block.lines) |line| {
+        try collectSearchPlaceholders(
+            allocator,
+            out,
+            block.name,
+            line.label,
+            line.application,
+        );
+    }
 }
 
 /// The bodies of `known` that spell no placeholder name: a body passed over
