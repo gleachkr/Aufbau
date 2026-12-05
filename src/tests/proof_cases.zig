@@ -374,6 +374,9 @@ const proof_cases = [_]ProofCase{
     // the members the visible ones leave over.
     .{ .stem = "pass_hole_acui_frame", .outcome = .pass },
     .{ .stem = "pass_hole_acui_frame_multiset", .outcome = .pass },
+    // Under idempotence a member holding a hole may be another copy of a
+    // visible member, when nothing is left over for it.
+    .{ .stem = "pass_hole_acui_open_repeat", .outcome = .pass },
     // A context only a later line fixes, as a whole, while the line's own
     // rule leaves its members' split open; in either order of equations.
     .{ .stem = "pass_hole_forced_later_line", .outcome = .pass },

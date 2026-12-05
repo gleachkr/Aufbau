@@ -1,0 +1,55 @@
+-- Under idempotence a context member holding a hole may repeat a member the
+-- visible ones already account for. Here only the line's check can tell which
+-- member it is: the earlier pass leaves the hole open, since the rule's `H`
+-- is fixed only by what it may depend on.
+import "lib/iff.mm0";
+
+--| @hole _ctx
+sort ctx;
+term ctx_eq (g h: ctx): wff;
+term emp: ctx;
+--| @acui ctx_assoc ctx_comm emp ctx_idem
+term join (g h: ctx): ctx;
+infixl join: $,$ prec 5;
+
+--| @relation ctx ctx_eq ctx_refl ctx_trans ctx_sym _
+axiom ctx_refl (g: ctx): $ ctx_eq g g $;
+axiom ctx_trans (g h i: ctx):
+  $ ctx_eq g h $ > $ ctx_eq h i $ > $ ctx_eq g i $;
+axiom ctx_sym (g h: ctx): $ ctx_eq g h $ > $ ctx_eq h g $;
+axiom ctx_assoc (g h i: ctx):
+  $ ctx_eq ((g , h) , i) (g , (h , i)) $;
+axiom ctx_comm (g h: ctx): $ ctx_eq (g , h) (h , g) $;
+axiom ctx_idem (g: ctx): $ ctx_eq (g , g) g $;
+axiom ctx_unit (g: ctx): $ ctx_eq (emp , g) g $;
+
+--| @congr
+axiom join_congr (g1 g2 h1 h2: ctx):
+  $ ctx_eq g1 g2 $ > $ ctx_eq h1 h2 $ > $ ctx_eq (g1 , h1) (g2 , h2) $;
+
+--| @unknown ?O
+--| @hole _obj
+sort obj;
+term P (a: obj): ctx;
+term E (a b: obj): ctx;
+term mem (a: obj): wff;
+term pf (g: ctx) (c: wff): wff;
+
+--| @congr
+axiom pf_congr (g1 g2: ctx) (c1 c2: wff):
+  $ ctx_eq g1 g2 $ > $ c1 <-> c2 $ > $ pf g1 c1 <-> pf g2 c2 $;
+
+-- `G` may mention the rule's `i`, `H` may not.
+axiom below {i: obj} (G: ctx i) (H: ctx) (e: obj) (c: wff):
+  $ pf G (mem e) $ > $ pf (H , P i , E e i) c $ > $ pf (G , H) c $;
+
+theorem named_repeat {i j z w: obj} (A: ctx) (c: wff):
+  $ pf (A , P i , E z i) (mem w) $ >
+  $ pf (A , P i , E z i , P j , E w j) c $ >
+  $ pf A (mem z) $ >
+  $ pf A c $;
+theorem anonymous_repeat {i j z w: obj} (A: ctx) (c: wff):
+  $ pf (A , P i , E z i) (mem w) $ >
+  $ pf (A , P i , E z i , P j , E w j) c $ >
+  $ pf A (mem z) $ >
+  $ pf A c $;

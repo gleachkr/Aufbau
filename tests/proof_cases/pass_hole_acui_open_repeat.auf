@@ -1,0 +1,11 @@
+named_repeat
+------------
+-- l1 is `A , P i , E z i`: `P ?Oa` and `E z ?Oa` are second copies, with
+-- `?Oa` as `i`.
+l1: $ pf (P ?Oa , E z ?Oa , A , P i , E z i) c $ by below [#1, #2]
+l2: $ pf _ctx c $ by below [#3, l1]
+
+anonymous_repeat
+----------------
+l1: $ pf (P _obj , E z _obj , A , P i , E z i , _ctx) c $ by below [#1, #2]
+l2: $ pf _ctx c $ by below [#3, l1]

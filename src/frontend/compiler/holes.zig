@@ -945,8 +945,17 @@ const AcuiFill = struct {
             true,
         )) orelse return false;
         defer rest.deinit(allocator);
+        // Under idempotence an open member may also be another copy of a
+        // member a visible one took: those follow the rest, taken already.
+        const left_over = rest.items.len;
+        if (bag.combiner.law.isIdempotent()) for (visible.slice()) |value| {
+            if (std.mem.indexOfScalar(ExprId, rest.items, value) == null) {
+                try rest.append(allocator, value);
+            }
+        };
 
         var pairing: Pairing = .{
+            .left_over = left_over,
             .allocator = allocator,
             .bag = bag,
             .open = open.items,
@@ -957,7 +966,8 @@ const AcuiFill = struct {
             .taken = try allocator.alloc(usize, rest.items.len),
         };
         defer pairing.deinit();
-        @memset(pairing.taken, 0);
+        @memset(pairing.taken[0..left_over], 0);
+        @memset(pairing.taken[left_over..], 1);
         // Each open member against each item, its names filled on their
         // own: a pairing that fits with names fits here.
         var named = false;
@@ -991,7 +1001,11 @@ const AcuiFill = struct {
         allocator: std.mem.Allocator,
         bag: *Bag,
         open: []const usize,
+        /// The candidate's members the visible ones leave over, the first
+        /// `left_over`; under idempotence the visible ones' own follow,
+        /// which an open member may repeat but need not take.
         rest: []const ExprId,
+        left_over: usize,
         idempotent: bool,
         /// `fits[i * rest.len + j]`: open member `i` filled from item `j`,
         /// names filled on their own.
@@ -1013,8 +1027,9 @@ const AcuiFill = struct {
         /// A pairing of every open member, names ignored, into `chosen`.
         /// Without idempotence each member takes an item of its own, and
         /// without a bare hole they take every item. Under idempotence an
-        /// item may be shared; the most items are taken, so the bare hole
-        /// takes the fewest, and without one every item is taken.
+        /// item may be shared, and a member may repeat a visible one's; the
+        /// most items left over are taken, so the bare hole takes the
+        /// fewest, and without one every item left over is taken.
         fn match(self: *const Pairing, chosen: []usize) !bool {
             const open = self.open.len;
             const items = self.rest.len;
@@ -1029,14 +1044,15 @@ const AcuiFill = struct {
                 };
                 return true;
             }
-            const transposed = try self.allocator.alloc(bool, open * items);
+            const left_over = self.left_over;
+            const transposed = try self.allocator.alloc(bool, open * left_over);
             defer self.allocator.free(transposed);
-            for (0..open) |i| for (0..items) |j| {
+            for (0..open) |i| for (0..left_over) |j| {
                 transposed[j * open + i] = self.fitsItem(i, j);
             };
-            var matching = try AcuiBag.Matching.init(self.allocator, transposed, items, open);
+            var matching = try AcuiBag.Matching.init(self.allocator, transposed, left_over, open);
             defer matching.deinit(self.allocator);
-            if (matching.runMaximum() != items and self.bag.frame == null) return false;
+            if (matching.runMaximum() != left_over and self.bag.frame == null) return false;
             for (chosen, 0..) |*out, i| {
                 out.* = matching.owner[i] orelse for (0..items) |j| {
                     if (self.fitsItem(i, j)) break j;

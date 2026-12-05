@@ -92,6 +92,9 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Fixed
 
+- A context member with a hole in it may repeat a member written out beside
+  it, as `P _ , P i , A` may stand for `P i , A`. The line failed when the
+  rest of the context left nothing over for that member.
 - A context hole that only a later line fixes gets that line's value. When
   a line's own rule says only that the context holds some member (as
   `G , p ⊢ p` does), the rest of the context was left open, so the line
