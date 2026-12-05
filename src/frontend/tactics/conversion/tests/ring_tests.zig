@@ -263,3 +263,129 @@ test "ring conversion?: resolvent (destination rendering on a self-containing cl
     }
     try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
 }
+
+// The Cardano proof case keeps, above each proof, the `conversion?` line
+// that generated it. Put each line back in place of its proof and every
+// search must succeed again, and the filled file must compile and verify.
+// `halves` pins how a rule's variable may be read off the chain: the
+// variable `a` stands in the step `a / 2 = a * inv 2` while `a = a / 2 +
+// a / 2` is being proved, which needs nothing of that equation.
+test "ring conversion?: the Cardano proof case's conversion? lines find their proofs again" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const cwd = std.Io.Dir.cwd();
+    const mm0_src = try cwd.readFileAlloc(std.testing.io, "tests/proof_cases/cardano.mm0", allocator, .unlimited);
+    const auf = try cwd.readFileAlloc(std.testing.io, "tests/proof_cases/cardano.auf", allocator, .unlimited);
+
+    // Each block's pasted proof (its `goal_N` lines and final `goal`
+    // line) gives way to the line in the comment above the block.
+    var live: std.ArrayList(u8) = .empty;
+    var pending: ?[]const u8 = null;
+    var markers: usize = 0;
+    var lines = std.mem.splitScalar(u8, auf, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.startsWith(u8, line, "-- goal: ") and
+            std.mem.endsWith(u8, line, " by conversion?"))
+        {
+            pending = line["-- ".len..];
+            markers += 1;
+            continue;
+        }
+        if (pending) |marker| {
+            if (std.mem.startsWith(u8, line, "goal_") or
+                std.mem.startsWith(u8, line, "goal:")) continue;
+            if (line.len == 0) {
+                try live.print(allocator, "{s}\n", .{marker});
+                pending = null;
+            }
+        }
+        try live.print(allocator, "{s}\n", .{line});
+    }
+    if (pending) |marker| try live.print(allocator, "{s}\n", .{marker});
+    try std.testing.expectEqual(@as(usize, 4), markers);
+    const proof_src = live.items;
+
+    // Search every line, then splice the proofs in from the last up so
+    // the earlier spans stay valid.
+    var found: std.ArrayList(types.SourceSuggestion) = .empty;
+    var from: usize = 0;
+    while (std.mem.indexOfPos(u8, proof_src, from, "by conversion?")) |at| {
+        const offset = at + "by ".len;
+        from = offset;
+        var result = try helpers.source.suggestionsAtSourceOffset(
+            allocator,
+            mm0_src,
+            proof_src,
+            offset,
+            .{ .status_detail = true },
+        );
+        if (result.status != .found) {
+            std.debug.print("line at {d}: {s}\n{s}\n", .{
+                offset,
+                @tagName(result.status),
+                result.status_detail orelse "",
+            });
+            result.deinit();
+            return error.ConversionMiss;
+        }
+        try found.append(allocator, result.items[0]);
+    }
+    try std.testing.expectEqual(markers, found.items.len);
+    var spliced: []const u8 = proof_src;
+    var idx = found.items.len;
+    while (idx > 0) {
+        idx -= 1;
+        const item = found.items[idx];
+        spliced = try std.mem.concat(allocator, u8, &.{
+            spliced[0..item.replace_span.start],
+            item.replacement,
+            spliced[item.replace_span.end..],
+        });
+    }
+    const Compiler = @import("../../../compiler.zig").Compiler;
+    var compiler = Compiler.initWithProof(allocator, mm0_src, spliced);
+    // Not the arena: the kernel needs the MMB tables 8-byte aligned.
+    const mmb = try compiler.compileMmb(std.testing.allocator);
+    defer std.testing.allocator.free(mmb);
+    try @import("../../../../lib.zig").verifyPair(std.testing.allocator, mm0_src, mmb);
+}
+
+// The other side of the same rule: `neg_neg` writes its bare variable, so
+// the step's result is the variable's term and the chain goes on from the
+// node the firing wrote. The term the chain shows under `-(-□)` here is
+// that node only through the union being proved, and taking it for the
+// variable leaves the step unable to connect.
+test "ring conversion?: a rule's bare-variable side is the node it wrote" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const cardano = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "tests/proof_cases/cardano.mm0", arena.allocator(), .unlimited);
+    // The field theory without Cardano's theorems: everything before the
+    // paragraph that introduces the first one.
+    const first = std.mem.indexOf(u8, cardano, "\ntheorem ") orelse return error.TheoryShape;
+    const cut = std.mem.lastIndexOf(u8, cardano[0..first], "\n\n") orelse return error.TheoryShape;
+    const mm0_src = try std.mem.concat(arena.allocator(), u8, &.{
+        cardano[0 .. cut + 1],
+        \\theorem thm (a b c: R) (h1: $ b = ((a * a) * (c / a)) $):
+        \\  $ (- ((- a) * (1 * b))) = (a * (1 * (a * (a * (c * (inv a)))))) $;
+        \\
+    });
+    const proof_src =
+        \\thm
+        \\---
+        \\goal: $ (- ((- a) * (1 * b))) = (a * (1 * (a * (a * (c * (inv a)))))) $ by conversion?
+        \\
+    ;
+    var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{
+        .status_detail = true,
+    });
+    defer found.deinit();
+    if (found.status != .found) {
+        std.debug.print("status: {s}\n{s}\n", .{
+            @tagName(found.status),
+            found.status_detail orelse "",
+        });
+        return error.ConversionMiss;
+    }
+    try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
+}

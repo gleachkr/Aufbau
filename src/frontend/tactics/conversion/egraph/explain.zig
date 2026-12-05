@@ -2340,6 +2340,14 @@ pub const ExplainCtx = struct {
         // already rendered, mask-checked here, and denotes the same
         // class, so pinning it keeps the whole edge in lockstep with the
         // chain, exactly as node anchoring does for the endpoints.
+        //
+        // Where the binder sits inside the matched side, its seed is the
+        // chain's own subterm and costs nothing: the step's left side is
+        // then the term in hand. A written side that is the bare binder
+        // is different: the step's result is the seed itself, and the
+        // chain goes on from the node the firing wrote. The seed must be
+        // that node without a union under explanation, or the step
+        // cannot connect (see `in_flight`).
         if (seed) |term| {
             self.seedOverridesFromTerm(
                 pattern_in,
@@ -2348,6 +2356,16 @@ pub const ExplainCtx = struct {
                 binder_masks,
                 overrides,
             );
+            switch (pattern_out) {
+                .binder => |b| if (!has_extension) {
+                    if (overrides[b]) |pinned| {
+                        if (!self.knownJoined(pinned.node, after_node)) {
+                            overrides[b] = null;
+                        }
+                    }
+                },
+                .app => {},
+            }
         }
         const saved = self.rule_binder_terms;
         self.rule_binder_terms = overrides;
@@ -3083,9 +3101,6 @@ pub const ExplainCtx = struct {
                     self.eg.nodes.items[term.node].class,
                 );
                 if (self.eg.find(binding.class) != term_root) return;
-                // Nor one that is in the binding's class only through
-                // a union under explanation (see `bindingTerm`).
-                if (!self.knownIn(term.node, binding.class)) return;
                 const atoms = self.maskAtoms(binder_masks[b]);
                 if (!self.termAvoidsAtoms(term, atoms)) return;
                 overrides[b] = term;
