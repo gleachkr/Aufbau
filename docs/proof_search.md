@@ -434,6 +434,25 @@ proof needs more distinct variables than the pool has, declare more.
 how many pool references were in reach and reminds you that `auto?` can
 additionally synthesize sub-proofs.
 
+An `auto?` in a slot of a rule application can also miss without a full
+search, and its report says so:
+
+- **"nothing was searched: the goal holds a bound variable that a
+  definition hides …"**: the slot's goal comes from unfolding a
+  definition on its line, and mentions a variable bound inside it. The
+  variable has no name outside that unfolding, so the search does not
+  take the goal up. State the goal on a line of its own, with a name for
+  the variable, and put `auto?` there.
+- **"the rest of this slot's line leaves its goal open, and the line
+  could not be searched as a whole, so only proofs of one step were
+  tried …"**: the rule's other arguments do not fix the slot's goal, and
+  the line holds something a search of the whole line does not follow,
+  such as an `exact?` or a `?` beside the slot. State the goal on a line
+  of its own to search for it in full.
+- **"nothing was searched: the goal is outside what the search reads"**
+  and **"this slot's line fixes no goal for it"** are the rare remaining
+  cases.
+
 ## Tuning a single search (per-call parameters)
 
 `auto?` accepts per-call parameters in its parenthesized argument list,

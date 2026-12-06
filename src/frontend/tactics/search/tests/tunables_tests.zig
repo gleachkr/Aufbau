@@ -243,6 +243,74 @@ test "exact? miss detail reports pool coverage and suggests auto?" {
     try std.testing.expectEqual(@as(?types.SourceSuggestion, null), miss.retry);
 }
 
+const unsearched_mm0 =
+    \\delimiter $ ( ) $;
+    \\provable sort wff;
+    \\sort obj;
+    \\term im: wff > wff > wff;
+    \\infixr im: $->$ prec 25;
+    \\term all {x: obj} (p: wff x): wff;
+    \\prefix all: $A.$ prec 30;
+    \\term P (a b: obj): wff;
+    \\term Q: wff;
+    \\term R: wff;
+    \\def every {.y: obj} (a: obj): wff = $ A. y (P a y) $;
+    \\axiom all_intro {x: obj} (p: wff x): $ p $ > $ A. x p $;
+    \\axiom px (a b: obj): $ P a b $;
+    \\axiom rq: $ R -> Q $;
+    \\axiom mp (a b: wff): $ a -> b $ > $ a $ > $ b $;
+    \\theorem hidden (a: obj): $ every a $;
+    \\theorem open: $ Q $;
+;
+
+fn unsearchedDetail(arena: *std.heap.ArenaAllocator, proof_src: []const u8, counters: *types.SearchCounters) ![]const u8 {
+    var missed = try search_tactic.suggestionsTuned(
+        arena.allocator(),
+        unsearched_mm0,
+        proof_src,
+        std.mem.indexOf(u8, proof_src, "auto?") orelse return error.MissingNeedle,
+        .{ .generate = .{ .enabled = true }, .status_detail = true, .counters = counters },
+    );
+    defer missed.deinit();
+    try std.testing.expectEqual(types.SearchStatus.miss, missed.status);
+    try std.testing.expectEqual(@as(?types.SourceSuggestion, null), missed.retry);
+    return try arena.allocator().dupe(u8, missed.status_detail orelse return error.MissingStatusDetail);
+}
+
+test "auto? says when a slot's goal holds a variable a definition hides" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    // The slot's goal is `P a y`, with the `y` that `every a` hides.
+    var counters = types.SearchCounters{};
+    const detail = try unsearchedDetail(&arena,
+        \\hidden
+        \\------
+        \\l1: $ every a $ by all_intro [auto?]
+    , &counters);
+    try std.testing.expectEqual(@as(?types.CoreDeclined, .hidden_variable), counters.core_declined);
+    try std.testing.expect(std.mem.indexOf(u8, detail, "nothing was searched") != null);
+    try std.testing.expect(std.mem.indexOf(u8, detail, "a definition hides") != null);
+}
+
+test "auto? says when it searched an open slot by one step only" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    // The slot's goal is `?a`, and with an `exact?` beside it the line is
+    // not searched whole.
+    var counters = types.SearchCounters{};
+    const detail = try unsearchedDetail(&arena,
+        \\open
+        \\----
+        \\l1: $ Q $ by mp [exact?, auto?]
+    , &counters);
+    try std.testing.expectEqual(@as(?types.CoreDeclined, null), counters.core_declined);
+    try std.testing.expect(counters.open_slot_alone);
+    try std.testing.expect(std.mem.indexOf(u8, detail, "only proofs of one step were tried") != null);
+    try std.testing.expect(std.mem.indexOf(u8, detail, "auto? can additionally") == null);
+}
+
 test "only a search with no budget gets a default depth limit in the core" {
     try std.testing.expectEqual(@as(?usize, null), (search_tactic.GenerateOptions{}).coreDepth());
     try std.testing.expectEqual(@as(?usize, 3), (search_tactic.GenerateOptions{ .max_depth = 3 }).coreDepth());

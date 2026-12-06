@@ -106,6 +106,11 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Fixed
 
+- A missed `auto?` that searched nothing, or only for proofs of one
+  step, says so and why. It used to report "0 candidate rules
+  considered" in every such case: a slot whose goal holds a bound
+  variable that a definition hides, and a slot the rest of its line
+  leaves open on a line that could not be searched as a whole.
 - `auto?` and `exact?` no longer lose proofs in a theory with a large
   `@vars` pool. The search set aside a variable for every name in the pool
   before it began, and with fifty or so names it ran out of the bound

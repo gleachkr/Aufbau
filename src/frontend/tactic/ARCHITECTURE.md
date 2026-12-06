@@ -174,7 +174,9 @@ validates against the line as written, holes and all.
    core's transient state (`cloneApplication`).
 
 `core.run` (`tactics/search/core/root.zig`) works in a further clone, discarded at the end.
-It abstains on a goal outside what it searches (`Result.abstained`), builds
+It abstains on a goal outside what it searches (`Result.abstained`, with the
+reason, `types.CoreDeclined`, which the miss report gives through
+`SearchCounters.core_declined`), builds
 the rule catalog (`tactics/search/core/catalog.zig`) and the facts (pool refs, plus the
 derived facts that have sources and hold no universal meta, each standing
 for its recipe), then:

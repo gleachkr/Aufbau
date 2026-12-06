@@ -122,7 +122,7 @@ pub const Request = struct {
 
 pub const Result = union(enum) {
     /// The goal is outside what the core searches.
-    abstained,
+    abstained: types.CoreDeclined,
     /// No proof: either none within `max_depth`, every depth up to it
     /// searched, or none at any depth (`exhausted`, `types.CoreEnd`).
     missed: struct { exhausted: bool },
@@ -147,23 +147,28 @@ pub fn run(request: Request) !Result {
         .concrete => |expr| expr,
         .holey => |surface| (SurfaceExpr.internHoley(&theorem, request.context.env, surface, &wvars, mintHole) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            else => return .abstained,
-        }) orelse return .abstained,
+            else => return .{ .abstained = .unread },
+        }) orelse return .{ .abstained = .unread },
         // An inline slot's goal, with an unknown where the enclosing rule
         // leaves a binder open.
         .implicit_whole_conclusion => |hint| blk: {
             var memo = std.AutoHashMapUnmanaged(ExprId, ExprId).empty;
             defer memo.deinit(request.scratch);
-            break :blk try holesForUnknowns(&theorem, &wvars, hint orelse return .abstained, &memo, request.scratch);
+            break :blk try holesForUnknowns(&theorem, &wvars, hint orelse return .{ .abstained = .no_goal }, &memo, request.scratch);
         },
     };
-    const goal = (try canonicalOf(&terms, goal_expr)) orelse return .abstained;
+    const goal = (try canonicalOf(&terms, goal_expr)) orelse {
+        var seen = std.AutoHashMapUnmanaged(ExprId, void).empty;
+        defer seen.deinit(request.scratch);
+        const hidden = try holdsHiddenVariable(&theorem, &wvars, goal_expr, &seen, request.scratch);
+        return .{ .abstained = if (hidden) .hidden_variable else .unread };
+    };
 
     var catalog = try catalog_mod.build(request.scratch, request.context, &terms);
     defer catalog.deinit();
     var root_plan: ?prover_mod.Plan = null;
     if (request.outline) |outline| {
-        root_plan = (try plan(request, &terms, &catalog, outline, arena.allocator())) orelse return .abstained;
+        root_plan = (try plan(request, &terms, &catalog, outline, arena.allocator())) orelse return .{ .abstained = .unread };
     }
     const facts = try poolFacts(request, &theorem, &terms, arena.allocator());
     var fact_index = try TermIndex.init(request.scratch, facts.len);
@@ -288,6 +293,29 @@ fn canonicalOf(terms: *Terms, expr: ExprId) !?ExprId {
         error.Unsupported => null,
         else => |e| return e,
     };
+}
+
+/// Whether `expr` holds a variable a definition hides, as the checker
+/// leaves it where a line unfolds the definition: a placeholder that is
+/// neither a wvar nor an unknown.
+fn holdsHiddenVariable(
+    theorem: *const TheoremContext,
+    wvars: *const WVars,
+    expr: ExprId,
+    seen: *std.AutoHashMapUnmanaged(ExprId, void),
+    scratch: std.mem.Allocator,
+) !bool {
+    if ((try seen.getOrPut(scratch, expr)).found_existing) return false;
+    switch (theorem.interner.node(expr).*) {
+        .variable => return false,
+        .placeholder => |pid| return wvars.of(expr) == null and theorem.placeholderKind(pid) == .dummy,
+        .app => |app| {
+            for (app.args) |arg| {
+                if (try holdsHiddenVariable(theorem, wvars, arg, seen, scratch)) return true;
+            }
+            return false;
+        },
+    }
 }
 
 /// `expr` with a hole's wvar for each unknown it holds (a search meta), one

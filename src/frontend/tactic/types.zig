@@ -214,6 +214,20 @@ pub const CoreEnd = enum {
     stack,
 };
 
+/// Why the search core left a goal unsearched
+/// (`SearchCounters.core_declined`).
+pub const CoreDeclined = enum {
+    /// The goal holds a bound variable that a definition hides: a slot's
+    /// goal, read off a line that unfolds the definition, where alone the
+    /// variable has a name.
+    hidden_variable,
+    /// The goal, or the outline its line gives, holds something else the
+    /// core does not read (`core/terms.zig` `supported`).
+    unread,
+    /// A slot whose line fixes no goal for it.
+    no_goal,
+};
+
 /// Search statistics: a value-only observation sink. Every field is a plain
 /// count, flag, or duration; nothing the search DOES depends on this block,
 /// and it holds no pointers, so
@@ -261,6 +275,13 @@ pub const SearchCounters = struct {
     /// How the search core's run ended without a proof; null when it did
     /// not run, abstained, or found one. Read by `miss.MissReport`.
     core_end: ?CoreEnd = null,
+    /// Why the search core left the call's goal unsearched; null when it
+    /// searched it. Read by the miss report.
+    core_declined: ?CoreDeclined = null,
+    /// An `auto?` in a slot whose goal the rest of its line leaves open was
+    /// searched alone, for proofs of one step: the core could not search
+    /// its line whole.
+    open_slot_alone: bool = false,
     rule_index_build_ns: u64 = 0,
     ref_index_build_ns: u64 = 0,
     shape_emission_ns: u64 = 0,

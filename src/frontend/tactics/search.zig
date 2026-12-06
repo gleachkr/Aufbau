@@ -202,6 +202,7 @@ pub fn runCoreSearch(
                 call.generate.stack_guard_bytes,
                 budget.get(),
             );
+        counters.core_declined = found.declined;
         try appendApplications(work, &fragments, found.applications);
     }
 
@@ -305,7 +306,7 @@ fn inlineFragments(
                 call.generate,
                 budget.get(),
             );
-            if (!found.abstained) {
+            if (found.declined == null) {
                 for (found.applications) |application| {
                     try fragments.append(site.work, .{ .by = .{ .application = application }, .whole_line = true });
                 }
@@ -314,7 +315,10 @@ fn inlineFragments(
         }
     }
     // Alone, an inline marker is searched only with its slot's expectation.
-    const expected = site.inline_expectation orelse return;
+    const expected = site.inline_expectation orelse {
+        call.counters.core_declined = .no_goal;
+        return;
+    };
     const max_results = site.maxResults();
     try appendDirectRefs(site, session, budget, call.counters, expected, max_results, fragments);
     if (fragments.items.len >= max_results) return;
@@ -345,6 +349,8 @@ fn inlineFragments(
             call.generate.stack_guard_bytes,
             budget.get(),
         );
+    call.counters.core_declined = found.declined;
+    call.counters.open_slot_alone = is_auto and call.generate.enabled and expected.has_placeholder;
     try appendApplications(site.work, fragments, found.applications);
 }
 

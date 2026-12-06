@@ -29,9 +29,10 @@ const GenerateOptions = @import("./options.zig").GenerateOptions;
 pub const GeneratedResults = struct {
     arena: ArenaAllocator,
     applications: []const RuleApplication,
-    /// Nothing was looked for: the goal, or its line's outline, is
-    /// outside what the core searches, or the depth allowed is none.
-    abstained: bool = false,
+    /// Why nothing was looked for, when nothing was: the goal, or its
+    /// line's outline, is outside what the core searches, or the depth
+    /// allowed is none.
+    declined: ?types.CoreDeclined = null,
 
     pub fn deinit(self: *GeneratedResults) void {
         self.arena.deinit();
@@ -74,10 +75,10 @@ pub fn generateTopLevel(
 
     switch (goal) {
         .concrete, .holey => {},
-        .implicit_whole_conclusion => return .{ .arena = arena, .applications = &.{}, .abstained = true },
+        .implicit_whole_conclusion => return .{ .arena = arena, .applications = &.{}, .declined = .unread },
     }
     if (options.max_depth == 0) {
-        return .{ .arena = arena, .applications = &.{}, .abstained = true };
+        return .{ .arena = arena, .applications = &.{}, .declined = .unread };
     }
 
     var work_theorem = try theorem.clone();
@@ -94,7 +95,7 @@ pub fn generateTopLevel(
 
     const counters = session.effectiveCounters(null);
     var applications = std.ArrayListUnmanaged(RuleApplication).empty;
-    const searched = try runCore(.{
+    const declined = try runCore(.{
         .compiler = compiler,
         .context = session.context,
         .theorem = &work_theorem,
@@ -128,7 +129,7 @@ pub fn generateTopLevel(
         c.gen_walk_ticks = expr_mod.work_ticks_walk -% walk_ticks_start;
     }
 
-    return .{ .arena = arena, .applications = applications.items, .abstained = !searched };
+    return .{ .arena = arena, .applications = applications.items, .declined = declined };
 }
 
 /// `exact?`: a proof of `goal` in one step by the search core, a rule
@@ -154,7 +155,7 @@ pub fn exactTopLevel(
     defer work_theorem.deinit();
     const counters = session.effectiveCounters(null);
     var found = std.ArrayListUnmanaged(RuleApplication).empty;
-    _ = core.run(.{
+    const declined: ?types.CoreDeclined = if (core.run(.{
         .compiler = compiler,
         .context = session.context,
         .theorem = &work_theorem,
@@ -171,9 +172,12 @@ pub fn exactTopLevel(
         .counters = counters,
         .out = arena.allocator(),
         .scratch = session.allocator,
-    }) catch |err| switch (err) {
+    })) |result| switch (result) {
+        .abstained => |why| why,
+        .missed, .found => null,
+    } else |err| switch (err) {
         // Out of budget or stack: what the search found so far.
-        error.SearchBudgetExhausted, error.SearchStackExhausted => {},
+        error.SearchBudgetExhausted, error.SearchStackExhausted => null,
         else => |e| return e,
     };
     // Those citing only references first, then as the rules are declared,
@@ -197,29 +201,29 @@ pub fn exactTopLevel(
             return count;
         }
     }.lessThan);
-    return .{ .arena = arena, .applications = found.items };
+    return .{ .arena = arena, .applications = found.items, .declined = declined };
 }
 
 /// The search core's run on `request.goal`, recording in the counters how
-/// it ended. A proof it finds is appended to `applications`. False when
-/// the core abstained.
+/// it ended. A proof it finds is appended to `applications`. Why the core
+/// abstained, when it did.
 fn runCore(
     request: core.Request,
     applications: *std.ArrayListUnmanaged(RuleApplication),
-) !bool {
+) !?types.CoreDeclined {
     const result = core.run(request) catch |err| switch (err) {
         error.SearchBudgetExhausted => {
             endCore(request.counters, .budget);
-            return true;
+            return null;
         },
         error.SearchStackExhausted => {
             endCore(request.counters, .stack);
-            return true;
+            return null;
         },
         else => |e| return e,
     };
     switch (result) {
-        .abstained => return false,
+        .abstained => |why| return why,
         .missed => |missed| endCore(request.counters, if (missed.exhausted) .exhausted else .depth_limit),
         .found => |found| {
             if (request.counters) |c| {
@@ -231,7 +235,7 @@ fn runCore(
             try applications.append(request.out, try cloneApplication(request.out, found.application));
         },
     }
-    return true;
+    return null;
 }
 
 /// Record how the core's run ended without a proof, for the miss report.

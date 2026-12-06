@@ -81,24 +81,45 @@ fn writeStatusDetail(
                     );
                 }
                 if (retry) |r| try writeRetryAdvice(w, keyword, r, false);
-            } else if (std.mem.eql(u8, keyword, "exact?")) {
+            } else if (counters.core_declined) |why| {
+                try w.writeAll(switch (why) {
+                    .hidden_variable => "nothing was searched: the goal " ++
+                        "holds a bound variable that a definition hides, " ++
+                        "which has a name only where this line unfolds the " ++
+                        "definition. State the goal on a line of its own, " ++
+                        "with a name for the variable, and search for it " ++
+                        "there.",
+                    .unread => "nothing was searched: the goal is outside " ++
+                        "what the search reads.",
+                    .no_goal => "nothing was searched: this slot's line " ++
+                        "fixes no goal for it.",
+                });
+            } else {
+                // A search of one step: an `exact?`, or an `auto?` that
+                // could do no more.
+                if (counters.open_slot_alone) {
+                    try w.writeAll(
+                        "the rest of this slot's line leaves its goal " ++
+                            "open, and the line could not be searched as a " ++
+                            "whole, so only proofs of one step were tried: ",
+                    );
+                }
                 try w.print(
                     "no rule application closes this goal in one step, " ++
                         "its premises proved by the {d} references in reach " ++
-                        "or by rules with no premises. auto? can " ++
-                        "additionally synthesize sub-proofs.",
+                        "or by rules with no premises.",
                     .{counters.ref_pool_size},
                 );
-            } else {
-                try w.print(
-                    "no rule application closes this goal from existing " ++
-                        "references ({d} candidate rules considered " ++
-                        "against a pool of {d} references).",
-                    .{
-                        counters.candidate_rules_before_conclusion_validation,
-                        counters.ref_pool_size,
-                    },
-                );
+                if (counters.open_slot_alone) {
+                    try w.writeAll(
+                        " State the goal on a line of its own to search " ++
+                            "for it in full.",
+                    );
+                } else if (!is_auto) {
+                    try w.writeAll(
+                        " auto? can additionally synthesize sub-proofs.",
+                    );
+                }
             }
         },
         .budget_exhausted => {
