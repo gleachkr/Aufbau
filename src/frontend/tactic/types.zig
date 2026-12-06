@@ -210,8 +210,44 @@ pub const CoreEnd = enum {
     /// limits on a passed cut: no limit hid a proof from it.
     exhausted,
     budget,
-    /// The call-stack guard stopped one branch, and with it the run.
-    stack,
+    /// One branch nested deeper than the nesting guard, or than the checker
+    /// could check, which stopped the run (`SearchGuards.nesting`).
+    nesting,
+    /// The run held more than the memory guard, which stopped it
+    /// (`SearchGuards.memory`).
+    memory,
+};
+
+/// The search core's safety bounds (`GenerateOptions.guards`). A run that
+/// passes one stops with an honest report. They are no search parameters:
+/// no call raises them, and they are overridable only for tests.
+pub const SearchGuards = struct {
+    /// How many goals deep one branch of a proof may nest (a goal's
+    /// premises are one deeper than the goal). The logical bound
+    /// (`max_depth`) does not bound the nesting, since safe steps are
+    /// depth-exempt and a call with a budget deepens until the budget runs
+    /// out. The search keeps what a branch has open on the heap
+    /// (`core/prover.zig` `Choice`), but what it does with the goals above
+    /// a goal and the proof beneath it grows with the nesting: the path
+    /// each goal is checked against for a repeat, the proofs it remembers,
+    /// each with its whole subproof, and the recursive walks of the proof
+    /// record. On wasm a recursion too deep is a trap that kills the
+    /// instance. A proof the run takes from memory counts with the depth
+    /// of its record. The checker checks a nested application recursively
+    /// too and has a limit of its own, which natively comes first, at some
+    /// hundreds of steps: a proof it refuses for its nesting stops the run
+    /// the same way. Sized far above what real proofs reach: the deepest
+    /// branch of the Pelletier battery's searches nests 27 goals.
+    nesting: usize = 512,
+    /// How many bytes the run may hold in the records of the branch it is
+    /// on and in what it remembers (`Prover.records`, `Prover.arena`). A
+    /// branch keeps each goal it has entered, with the steps left to try
+    /// for it, until the run goes back past the goal: about 2 KB a goal.
+    /// And the run copies each proof it remembers, with its whole subproof.
+    /// The budget bounds neither to what a browser tab has: a failing
+    /// search of a wide proof held 4.6 GB within the default budget. The
+    /// goals of the Pelletier battery's searches hold some hundreds of KB.
+    memory: usize = 256 * 1024 * 1024,
 };
 
 /// Why the search core left a goal unsearched
@@ -639,9 +675,9 @@ pub const SearchStatus = enum {
     /// The search ran its candidate set to completion without a result: no
     /// proof exists within the configured search space.
     miss,
-    /// A budget (the per-call global budget, the stack guard, or a forward-
-    /// saturation bound) truncated the search before it completed — an empty
-    /// result is inconclusive, a proof may still exist.
+    /// A budget (the per-call global budget, a guard of the search core, or a
+    /// forward-saturation bound) truncated the search before it completed —
+    /// an empty result is inconclusive, a proof may still exist.
     budget_exhausted,
 };
 

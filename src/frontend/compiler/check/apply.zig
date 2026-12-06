@@ -300,9 +300,9 @@ pub fn applyRuleApplication(
 /// `applyRuleApplication` once per nested inline application. A level costs
 /// tens of KiB of native stack (several times that in Debug), so nesting the
 /// parser accepts (`ProofScript.max_inline_depth`) can still overflow the
-/// runtime stack; on wasm that silently corrupts linear memory. Sized like
-/// the search's guard: below the 8 MiB stack the wasm executables link with,
-/// leaving room for one level and the non-recursive work under it.
+/// runtime stack; on wasm that silently corrupts linear memory. Sized below
+/// the 8 MiB stack the wasm executables link with, leaving room for one
+/// level and the non-recursive work under it.
 const check_stack_guard_bytes = 6 * 1024 * 1024;
 
 /// Fail the application once the stack below `CompilerContext.stack_base`

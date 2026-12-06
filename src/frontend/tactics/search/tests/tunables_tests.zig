@@ -401,11 +401,13 @@ test "auto? budget truncation past every core depth suggests more depth" {
 
 test "miss retry is null when no parameter can help" {
     const gen = search_tactic.GenerateOptions{};
-    // The stack guard protects the process stack; no parameter raises it.
-    try std.testing.expectEqual(@as(?miss_mod.Retry, null), miss_mod.retryFor(
-        miss_mod.MissReport.of(&.{ .core_ran = true, .core_end = .stack }),
-        gen,
-    ));
+    // The guards are safety bounds; no parameter raises them.
+    for ([_]types.CoreEnd{ .nesting, .memory }) |end| {
+        try std.testing.expectEqual(@as(?miss_mod.Retry, null), miss_mod.retryFor(
+            miss_mod.MissReport.of(&.{ .core_ran = true, .core_end = end }),
+            gen,
+        ));
+    }
     // The search core never ran (an exact?-style miss).
     try std.testing.expectEqual(@as(?miss_mod.Retry, null), miss_mod.retryFor(
         miss_mod.MissReport.of(&.{ .work_budget_exhausted = true }),
@@ -482,26 +484,114 @@ test "a search core miss at the call's depth limit suggests more depth" {
     try std.testing.expectEqualStrings("auto? (depth: 3, budget: 6)", retry.replacement);
 }
 
-test "the search core's stack guard is reported, with no retry" {
+test "the search core's nesting guard is reported, with no retry" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    // A 1-byte guard trips at the core's first check.
+    // A guard of no nesting trips at the first premise.
     var counters = types.SearchCounters{};
     var stopped = try tunableChainSuggestions(&arena,
         \\t
         \\----
         \\l1: $ R $ by auto?
     , .{
-        .generate = .{ .enabled = true, .stack_guard_bytes = 1 },
+        .generate = .{ .enabled = true, .guards = .{ .nesting = 0 } },
         .status_detail = true,
         .counters = &counters,
     });
     defer stopped.deinit();
     try std.testing.expectEqual(types.SearchStatus.budget_exhausted, stopped.status);
-    try std.testing.expectEqual(@as(?types.CoreEnd, .stack), counters.core_end);
+    try std.testing.expectEqual(@as(?types.CoreEnd, .nesting), counters.core_end);
     const detail = stopped.status_detail orelse return error.MissingStatusDetail;
-    try std.testing.expect(std.mem.indexOf(u8, detail, "stopped by the call-stack guard at depth 1:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, detail, "stopped by the nesting guard at depth 1:") != null);
+    try std.testing.expectEqual(@as(?types.SourceSuggestion, null), stopped.retry);
+}
+
+/// A chain of rules from `c7` down to `c0`, each a safe step.
+const staged_chain_mm0 =
+    \\delimiter $ ( ) $;
+    \\provable sort wff;
+    \\term F: wff;
+    \\term an (a b: wff): wff;
+    \\infixr an: $∧$ prec 35;
+    \\term c0: wff;
+    \\term c1: wff;
+    \\term c2: wff;
+    \\term c3: wff;
+    \\term c4: wff;
+    \\term c5: wff;
+    \\term c6: wff;
+    \\term c7: wff;
+    \\--| @auto eager
+    \\axiom ani (a b: wff): $ a $ > $ b $ > $ a ∧ b $;
+    \\--| @auto eager
+    \\axiom s0: $ c1 $ > $ c0 $;
+    \\--| @auto eager
+    \\axiom s1: $ c2 $ > $ c1 $;
+    \\--| @auto eager
+    \\axiom s2: $ c3 $ > $ c2 $;
+    \\--| @auto eager
+    \\axiom s3: $ c4 $ > $ c3 $;
+    \\--| @auto eager
+    \\axiom s4: $ c5 $ > $ c4 $;
+    \\--| @auto eager
+    \\axiom s5: $ c6 $ > $ c5 $;
+    \\--| @auto eager
+    \\axiom s6: $ c7 $ > $ c6 $;
+    \\--| @auto eager
+    \\axiom last: $ F $ > $ c7 $;
+    \\theorem staged: $ F $ > $ c4 ∧ c0 $;
+;
+
+test "a proof taken from memory counts toward the nesting guard" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const proof_src =
+        \\staged
+        \\----
+        \\l1: $ c4 ∧ c0 $ by auto?
+    ;
+    const offset = std.mem.indexOf(u8, proof_src, "auto?").?;
+
+    // The search of `c4` nests 5 goals deep and that of `c0` as far as
+    // `c4`, 5 deep too, where it takes the proof of `c4` it remembers: the
+    // proof of `c0` nests 9 deep.
+    var counters = types.SearchCounters{};
+    var stopped = try search_tactic.suggestionsTuned(arena.allocator(), staged_chain_mm0, proof_src, offset, .{
+        .generate = .{ .enabled = true, .guards = .{ .nesting = 5 } },
+        .counters = &counters,
+    });
+    defer stopped.deinit();
+    try std.testing.expectEqual(types.SearchStatus.budget_exhausted, stopped.status);
+    try std.testing.expectEqual(@as(?types.CoreEnd, .nesting), counters.core_end);
+
+    var found = try search_tactic.suggestionsTuned(arena.allocator(), staged_chain_mm0, proof_src, offset, .{
+        .generate = .{ .enabled = true, .guards = .{ .nesting = 9 } },
+    });
+    defer found.deinit();
+    try std.testing.expectEqual(types.SearchStatus.found, found.status);
+}
+
+test "the search core's memory guard is reported, with no retry" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    // A guard of no memory trips at the first goal.
+    var counters = types.SearchCounters{};
+    var stopped = try tunableChainSuggestions(&arena,
+        \\t
+        \\----
+        \\l1: $ R $ by auto?
+    , .{
+        .generate = .{ .enabled = true, .guards = .{ .memory = 0 } },
+        .status_detail = true,
+        .counters = &counters,
+    });
+    defer stopped.deinit();
+    try std.testing.expectEqual(types.SearchStatus.budget_exhausted, stopped.status);
+    try std.testing.expectEqual(@as(?types.CoreEnd, .memory), counters.core_end);
+    const detail = stopped.status_detail orelse return error.MissingStatusDetail;
+    try std.testing.expect(std.mem.indexOf(u8, detail, "stopped by the memory guard at depth 1:") != null);
     try std.testing.expectEqual(@as(?types.SourceSuggestion, null), stopped.retry);
 }
 

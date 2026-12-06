@@ -1050,8 +1050,7 @@ pub const Invented = struct { wvar: u32, next: ?*const Invented };
 /// list: the arguments of an application from position `at` on (template
 /// against goal, or two terms unified), and the next member of a bag in
 /// progress. One cell stands for all of an application's remaining
-/// arguments, since a unifier whose sink runs the rest of the proof
-/// (`Prover.Continuer`) stays on the stack until that is done.
+/// arguments.
 const Pending = struct {
     step: union(enum) {
         /// Positions count over the rigid arguments, then the bags.

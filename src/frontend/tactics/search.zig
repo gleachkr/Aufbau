@@ -199,7 +199,7 @@ pub fn runCoreSearch(
                 fits.accept(false),
                 site.theorem,
                 site.theorem_vars,
-                call.generate.stack_guard_bytes,
+                call.generate.guards,
                 budget.get(),
             );
         counters.core_declined = found.declined;
@@ -328,7 +328,7 @@ fn inlineFragments(
             fits.accept(false),
             site.theorem,
             site.theorem_vars,
-            call.generate.stack_guard_bytes,
+            call.generate.guards,
             budget.get(),
         );
     // A goal that holds a variable a definition hides has no statement

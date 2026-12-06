@@ -22,6 +22,8 @@ pub const ArenaAllocator = struct {
     /// Most recent chunk first; allocation bumps `end_index` in it.
     chunks: ?*Chunk = null,
     end_index: usize = 0,
+    /// The bytes of the chunks under the most recent one (`extent`).
+    settled: usize = 0,
     /// Chunks a `rewind` emptied, smallest first, for the next ones needed.
     spare: ?*Chunk = null,
 
@@ -75,10 +77,17 @@ pub const ArenaAllocator = struct {
         while (self.chunks != to.chunk) {
             const chunk = self.chunks.?;
             self.chunks = chunk.next;
+            if (chunk.next) |under| self.settled -= under.len;
             chunk.next = self.spare;
             self.spare = chunk;
         }
         self.end_index = to.end_index;
+    }
+
+    /// How many bytes the arena holds: the chunks under the most recent
+    /// one whole, and what is allocated of that one.
+    pub fn extent(self: *const ArenaAllocator) usize {
+        return self.settled + self.end_index;
     }
 
     pub fn allocator(self: *ArenaAllocator) Allocator {
@@ -113,6 +122,7 @@ pub const ArenaAllocator = struct {
         if (keep) |chunk| chunk.next = null;
         self.chunks = keep;
         self.end_index = 0;
+        self.settled = 0;
         return true;
     }
 
@@ -123,6 +133,7 @@ pub const ArenaAllocator = struct {
         while (self.spare) |chunk| {
             self.spare = chunk.next;
             if (chunk.buffer().len >= minimum) {
+                if (self.chunks) |under| self.settled += under.len;
                 chunk.next = self.chunks;
                 self.chunks = chunk;
                 self.end_index = 0;
@@ -135,6 +146,7 @@ pub const ArenaAllocator = struct {
         const ptr = self.child_allocator.rawAlloc(len, chunk_alignment, @returnAddress()) orelse
             return null;
         const chunk: *Chunk = @ptrCast(@alignCast(ptr));
+        if (self.chunks) |under| self.settled += under.len;
         chunk.* = .{ .next = self.chunks, .len = len };
         self.chunks = chunk;
         self.end_index = 0;
@@ -244,6 +256,7 @@ test "arena rewinds to a mark and reuses the chunks it emptied" {
     const kept = try a.alloc(u8, 16);
     @memset(kept, 7);
     const outer = arena.mark();
+    const held = arena.extent();
     var round: usize = 0;
     var first: ?[*]u8 = null;
     while (round < 3) : (round += 1) {
@@ -253,9 +266,11 @@ test "arena rewinds to a mark and reuses the chunks it emptied" {
         // Enough to need new chunks, which the next round takes again.
         var total: usize = 0;
         while (total < 50_000) : (total += 500) @memset(try a.alloc(u8, 500), 1);
+        try std.testing.expect(arena.extent() >= held + 50_000);
         arena.rewind(inner);
         try std.testing.expectEqual(inner.end_index, arena.end_index);
         arena.rewind(outer);
+        try std.testing.expectEqual(held, arena.extent());
     }
     for (kept) |byte| try std.testing.expectEqual(7, byte);
     // A request larger than every spare chunk frees them or grows in place.

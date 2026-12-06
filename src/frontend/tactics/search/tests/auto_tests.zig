@@ -1073,7 +1073,7 @@ test "the @auto eager cut still tries an eager rule that splits the context" {
     try expectOffered(suggestions.items, &.{"mix [#1, ror [#2]]"});
 }
 
-test "auto finds the chain without tripping the stack guard" {
+test "auto finds the chain without tripping a guard" {
     const proof_src =
         \\t
         \\----
@@ -1092,7 +1092,7 @@ test "auto finds the chain without tripping the stack guard" {
     defer suggestions.deinit();
 
     try expectOffered(suggestions.items, &.{"qr [pq [p []]]"});
-    // The default call-stack guard is generous; a normal proof never trips
+    // The default nesting guard is generous; a normal proof never trips
     // it.
     try std.testing.expect(counters.core_end == null);
     try std.testing.expectEqual(types.SearchStatus.found, suggestions.status);

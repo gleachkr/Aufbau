@@ -193,8 +193,10 @@ for its recipe), then:
   once more from depth 1 without the limits on passed cuts
   (`Prover.relaxed`), and only then reports the goal exhausted.
 
-The prover (`tactics/search/core/prover.zig`) keeps one agenda of open goals in
-continuation-passing style and one proof record. A goal is tried with the
+The prover (`tactics/search/core/prover.zig`) keeps one agenda of open goals,
+one stack of the choices it can go back to and one proof record. The search
+is a loop over them (`Prover.search`), so what a long proof has open is on
+the heap, not on the call stack. A goal is tried with the
 facts that state it and the closers, then the safe rules, and only when no
 safe rule applies, the unsafe rules one depth lower. A goal with an
 `@rewrite` normal form is tried in that form too, and one headed by a
@@ -246,7 +248,7 @@ must hold for the whole run or say why it does not.
 `miss.MissReport` reads a failed search's counters once; `source/report.zig`'s
 status and detail, the retry code action, and the bench's miss causes all use
 it. A miss is *truncated* when a limit cut it short: the global budget, the
-stack guard (`CoreEnd.stack`), or forward saturation stopping at its bounds
+nesting or memory guard (`CoreEnd.nesting`, `CoreEnd.memory`), or forward saturation stopping at its bounds
 (`SearchCounters.forward_saturation_exhausted`). A truncated miss reports
 `budget_exhausted` status; only an untruncated one reads as a miss.
 
@@ -255,7 +257,7 @@ core stopped at its depth limit, one less otherwise. When the call set a
 `depth:` and the core searched every depth below it
 (`searchedBelowDepthLimit`), or nothing cut the miss short, `miss.retryFor`
 raises depth by 2. It doubles every limit that was hit and the budget with
-them, and returns null when nothing can help: the stack guard stopped it, the
+them, and returns null when nothing can help: a guard stopped it, the
 core never ran (`exact?`, or an `auto?` the core abstained on), the core
 exhausted its space (`CoreEnd.exhausted`), or every hit limit is already at
 its maximum.
@@ -437,7 +439,7 @@ admissible in the theory.
 
 The core gives a bridge its own role (`catalog.Role.bridge`): it is
 tried with the closers, at no depth, and its premise goals carry the
-bridge's goal (`Goal.bridged`): `Prover.expand` tries the facts, skipping
+bridge's goal (`Goal.bridged`): `Prover.nextWay` tries the facts, skipping
 one that states the bridge's goal (it closed that goal directly), and
 stops; a premise no fact closes is not memoized as failed, and
 `Prover.prepare` does not take a bridge step whose premise no fact might
@@ -642,7 +644,7 @@ Notes:
 | `tactics/search/core/wvars.zig` | witness variables (σ, one undo log) and eigenvariables, named only when a binding or the close-out needs one: level, capture and occurs checks at binding; the W5 signature of a goal's effect on older witnesses |
 | `tactics/search/core/keys.zig` | failure-memo keys for goals holding witness variables, up to renaming them |
 | `tactics/search/core/term_index.zig` | path index over the core's facts and rule conclusions |
-| `tactics/search/core/prover.zig` | the agenda in continuation-passing style, the proof record, γ/δ steps, splits, the W5 prune and dedupe, the relaxed run, the failure/success memos, and goals proved to a plan |
+| `tactics/search/core/prover.zig` | the agenda, the choice stack and the search loop, the proof record, γ/δ steps, splits, the W5 prune and dedupe, the relaxed run, the failure/success memos, and goals proved to a plan |
 | `meta_store.zig` | the meta store forward saturation's universal metas live in (`DerivedPool.store`); the leaf kinds live in `../inference/open_terms.zig` |
 | `tactics/search/forward.zig` | forward saturation (`@auto forward`), recipe materialization, the binding `Namer` |
 | `tunables.zig` | per-call parameters: validation against a tactic's specs (`validateSearchParams`) |

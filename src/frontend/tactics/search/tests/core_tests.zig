@@ -108,6 +108,43 @@ test "the search core proves a propositional sequent the checker accepts" {
     try std.testing.expectEqual(@as(usize, 0), counters.core_rejects);
 }
 
+// A conjunction of `2^depth` distinct atoms `f n`, `n` in binary.
+fn conjunction(comptime depth: usize, comptime n: []const u8) []const u8 {
+    if (depth == 0) return "f (" ++ n ++ ")";
+    return "(" ++ conjunction(depth - 1, "b0 (" ++ n ++ ")") ++ " ∧ " ++ conjunction(depth - 1, "b1 (" ++ n ++ ")") ++ ")";
+}
+
+test "the search core finds a proof of a thousand steps" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // Every goal the proof closes stays open to another proof until the
+    // last one is closed: 1023 of them, none remembered from another.
+    @setEvalBranchQuota(100_000);
+    const goal = comptime conjunction(9, "z");
+    var suggestions = try suggestionsAtNeedle(&arena,
+        \\delimiter $ ( ) $;
+        \\provable sort wff;
+        \\sort num;
+        \\term z: num;
+        \\term b0 (n: num): num;
+        \\term b1 (n: num): num;
+        \\term f (n: num): wff;
+        \\term an (a b: wff): wff;
+        \\infixr an: $∧$ prec 35;
+        \\axiom fi (n: num): $ f n $;
+        \\--| @auto eager
+        \\axiom ani (a b: wff): $ a $ > $ b $ > $ a ∧ b $;
+        \\
+    ++ "theorem long: $ " ++ goal ++ " $;\n",
+        \\long
+        \\----
+        \\
+    ++ "l1: $ " ++ goal ++ " $ by auto?\n", "auto?", .{ .generate = .{ .enabled = true } });
+    defer suggestions.deinit();
+
+    try std.testing.expectEqual(types.SearchStatus.found, suggestions.status);
+}
+
 test "the search core closes a goal with a hypothesis that states it" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

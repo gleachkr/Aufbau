@@ -38,27 +38,9 @@ pub const GenerateOptions = struct {
     /// more and need a raised `budget:`, which the miss report suggests.
     /// Null disables the cap.
     global_budget: ?u64 = default_work_budget,
-    /// Call-stack guard for the recursive descent: the deepest point (in
-    /// stack bytes below the driver's entry frame, measured via
-    /// `@frameAddress`) the search may recurse to before the branch is
-    /// abandoned with an honest exhaustion report. A safety bound, not a
-    /// search parameter: the logical bound (`max_depth`) does not
-    /// bound *native* call depth — `@auto eager` steps are depth-exempt and
-    /// each logical level costs many machine frames — and on wasm a stack
-    /// overflow is not a crash but silent linear-memory corruption that
-    /// poisons the allocator for the rest of the session (the instance is
-    /// dead until page reload). Sized far above anything real proofs reach
-    /// (the tait depth corpus — the deepest known workload — peaks at
-    /// ~430 KiB of native stack, measured below the driver's entry frame at
-    /// the guard's check points) and comfortably under the 8 MiB
-    /// stack the wasm executables link with (`build.zig` `stack_size`),
-    /// leaving headroom for the frames between two check points (one level
-    /// of the core's descent plus expression walks). On wasm the engine's own
-    /// call stack (984 KiB in V8) runs out first, with a trap that kills the
-    /// instance, and these bytes count only the part of a frame kept in linear
-    /// memory: a chain of rules traps between 1 and 1.5 MiB of them, and
-    /// Pelletier 34 between 1.5 and 2 MiB. Overridable only for tests.
-    stack_guard_bytes: usize = if (@import("builtin").target.cpu.arch.isWasm()) 768 * 1024 else 4 * 1024 * 1024,
+    /// The search core's safety bounds: how deep one branch may nest and
+    /// how much memory a run may hold (`types.SearchGuards`).
+    guards: types.SearchGuards = .{},
 
     /// The depth limit of a call that sets none and has no budget.
     pub const default_depth: usize = 6;

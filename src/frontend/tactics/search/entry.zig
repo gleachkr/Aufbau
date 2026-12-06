@@ -67,8 +67,8 @@ pub fn generateTopLevel(
     const sym_ticks_start = expr_mod.work_ticks_sym;
     const core_ticks_start = expr_mod.work_ticks_core;
     const walk_ticks_start = expr_mod.work_ticks_walk;
-    // Candidate checks run deep in the descent; the checker's stack guard
-    // measures from here so it counts the descent's frames too.
+    // The checker's stack guard measures from here, for the candidate
+    // checks the search makes.
     const saved_stack_base = compiler.stack_base;
     if (saved_stack_base == null) compiler.stack_base = @frameAddress();
     defer compiler.stack_base = saved_stack_base;
@@ -107,7 +107,7 @@ pub fn generateTopLevel(
         .outline = outline,
         .accept = accept,
         .max_depth = options.coreDepth(),
-        .stack_guard_bytes = options.stack_guard_bytes,
+        .guards = options.guards,
         .budget = budget_ptr,
         .counters = counters,
         .out = arena.allocator(),
@@ -143,7 +143,7 @@ pub fn exactTopLevel(
     accept: ?core.Accept,
     theorem: *const TheoremContext,
     theorem_vars: *const NameExprMap,
-    stack_guard_bytes: usize,
+    guards: types.SearchGuards,
     budget: ?*types.GlobalBudget,
 ) !GeneratedResults {
     var arena = ArenaAllocator.init(session.allocator);
@@ -167,7 +167,7 @@ pub fn exactTopLevel(
         .max_depth = 1,
         .one_step = true,
         .collect = &found,
-        .stack_guard_bytes = stack_guard_bytes,
+        .guards = guards,
         .budget = budget,
         .counters = counters,
         .out = arena.allocator(),
@@ -176,8 +176,8 @@ pub fn exactTopLevel(
         .abstained => |why| why,
         .missed, .found => null,
     } else |err| switch (err) {
-        // Out of budget or stack: what the search found so far.
-        error.SearchBudgetExhausted, error.SearchStackExhausted => null,
+        // Out of budget or past a guard: what the search found so far.
+        error.SearchBudgetExhausted, error.SearchNestingExhausted, error.SearchMemoryExhausted => null,
         else => |e| return e,
     };
     // Those citing only references first, then as the rules are declared,
@@ -216,8 +216,12 @@ fn runCore(
             endCore(request.counters, .budget);
             return null;
         },
-        error.SearchStackExhausted => {
-            endCore(request.counters, .stack);
+        error.SearchNestingExhausted => {
+            endCore(request.counters, .nesting);
+            return null;
+        },
+        error.SearchMemoryExhausted => {
+            endCore(request.counters, .memory);
             return null;
         },
         else => |e| return e,

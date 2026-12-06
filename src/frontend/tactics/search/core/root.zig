@@ -102,7 +102,7 @@ pub const Request = struct {
     /// Null deepens until the budget runs out or a pass cuts nothing, so it
     /// needs a budget (`GenerateOptions.coreDepth`).
     max_depth: ?usize,
-    stack_guard_bytes: usize,
+    guards: types.SearchGuards,
     /// Search only for proofs of one step, which every run tries first: a
     /// rule whose premises facts and closers close (`Prover.one_step`).
     one_step: bool = false,
@@ -193,6 +193,7 @@ pub fn run(request: Request) !Result {
     var prover = Prover{
         .allocator = request.scratch,
         .arena = arena.allocator(),
+        .kept = &arena,
         .records = ArenaAllocator.init(request.scratch),
         .context = request.context,
         .terms = &terms,
@@ -205,8 +206,7 @@ pub fn run(request: Request) !Result {
         .fact_scratch = fact_scratch,
         .budget = request.budget,
         .close_out = .{ .ctx = &close_out, .tryFn = CloseOut.tryRoot },
-        .stack_base = @frameAddress(),
-        .stack_guard_bytes = request.stack_guard_bytes,
+        .guards = request.guards,
         .plan = if (root_plan) |*made| made else null,
     };
     defer prover.deinit();
@@ -480,6 +480,9 @@ const CloseOut = struct {
             .{ .counters = request.counters },
         ) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
+            // The proof nests too deep for the checker: the run stops as
+            // at its own nesting guard (`types.SearchGuards.nesting`).
+            error.CheckStackExhausted => return error.SearchNestingExhausted,
             else => return false,
         };
         attempt.deinit();

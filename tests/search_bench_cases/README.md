@@ -76,7 +76,8 @@ and takes minutes.
 
   | Cause | Meaning |
   |-------|---------|
-  | `stack` | The call-stack guard tripped. |
+  | `nesting` | The nesting guard tripped. |
+  | `memory` | The memory guard tripped. |
   | `budget-deep` | The per-call budget ran out after the search core had searched every depth below the limit, so the proof may need more depth. |
   | `budget-shallow` | The per-call budget ran out before that. |
   | `forward` | Forward saturation stopped before a fixpoint. |

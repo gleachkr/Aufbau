@@ -1,6 +1,6 @@
 //! The search core's prover (`docs/design_notes/shared_witness.md` D1, D4):
-//! one agenda of open goals, solved most recent first in
-//! continuation-passing style, and one proof record.
+//! one agenda of open goals, solved most recent first, one stack of the
+//! choices the run can go back to (`Choice`), and one proof record.
 //!
 //! A goal is tried with the facts that state it and the closers, then
 //! the safe rules, and only when no safe rule applies, the unsafe rules one
@@ -184,7 +184,8 @@ const ArenaAllocator = @import("../../../arena_allocator.zig").ArenaAllocator;
 
 pub const Error = terms_mod.Error || error{
     SearchBudgetExhausted,
-    SearchStackExhausted,
+    SearchNestingExhausted,
+    SearchMemoryExhausted,
 };
 const ProveError = Error;
 
@@ -282,21 +283,19 @@ const PathCell = struct {
 const Frame = struct {
     id: u32,
     goal: Goal,
-    /// The goal is remembered under its key rather than itself (`prove`).
+    /// The goal is remembered under its key rather than itself (`enter`).
     keyed: bool,
     /// The wvar log length, wvar count and eigenvariable count at entry.
     mark: usize,
     wvars: u32,
     eigens: u32,
-    /// The cut wvars the goal holds unbound; owned by the caller of
-    /// `expand`.
+    /// The cut wvars the goal holds unbound; on `records`.
     cuts: []const u32 = &.{},
     reached: bool = false,
     /// Signatures (`WVars.signature`) of the proofs of the goal whose
     /// continuation failed; owned by the prover's allocator.
     seen: std.StringHashMapUnmanaged(void) = .empty,
-    /// For a keyed goal, its key and its wvars in key order; owned by the
-    /// prover's allocator.
+    /// For a keyed goal, its key and its wvars in key order; on `records`.
     key: []const u8 = &.{},
     order: []const u32 = &.{},
     /// The proofs of the goal reached so far, while each has only bound
@@ -310,14 +309,16 @@ const Frame = struct {
 };
 
 /// One proof of a goal holding wvars: its record with every binding
-/// resolved, and the value each of the goal's wvars took, in key order
-/// (null for one it left unbound), over the wvars it left unbound.
+/// resolved, how many steps deep the record nests, and the value each of
+/// the goal's wvars took, in key order (null for one it left unbound), over
+/// the wvars it left unbound.
 const Answer = struct {
     node: *const Node,
+    height: usize,
     values: []const ?ExprId,
 };
 
-/// Answer values compared by content (`Prover.replay`).
+/// Answer values compared by content (`Replay.failed`).
 const ValuesContext = struct {
     pub fn hash(_: ValuesContext, values: []const ?ExprId) u64 {
         var hasher = std.hash.Wyhash.init(0);
@@ -361,10 +362,10 @@ const Agenda = struct {
     };
 };
 
-/// A step set up as the proof of its goal (`Prover.prepare`), for
-/// `Prover.attempt` to run: its premises, the order to prove them in, and
-/// what the agenda holds after them, down to the goal's close marker.
-/// On `records`.
+/// A step set up as the proof of its goal (`Prover.prepare`), for the run
+/// to go on with (`Prover.tryNext`): its premises, the order to prove them
+/// in, and what the agenda holds after them, down to the goal's close
+/// marker. On `records`.
 const Attempt = struct {
     /// The premises, instantiated, one per premise of the step's rule.
     exprs: []const ExprId,
@@ -381,7 +382,7 @@ const Attempt = struct {
 /// The shares of one rule application (`catalog.Rule.shares`), which split
 /// the members of a goal bag between the premises. A share is a wvar that
 /// a fact may bind to a part of the bag; a goal that still holds one when
-/// rules come to it binds it first (`expand`).
+/// rules come to it binds it first (`Prover.nextWay`).
 const Split = struct {
     shares: []const u32,
     bag: terms_mod.SplitBag,
@@ -447,21 +448,229 @@ const Ready = struct {
     rest: []const ExprId,
 };
 
-/// How a run ended: the whole proof was accepted, this branch failed, or
-/// the continuation of the goal of frame `cut` failed after the goal was
-/// proved, so the goal's remaining alternatives are skipped.
-const Outcome = union(enum) {
-    proved,
+/// What the run does next: take the first cell of an agenda, go back to
+/// the innermost choice because the branch failed, or stop with the proof
+/// accepted.
+const Move = union(enum) {
+    on: ?*const Agenda,
     failed,
-    cut: u32,
+    proved,
+};
+
+/// A point the run goes back to when what followed it failed: a goal it
+/// entered (`Solving`), a goal's close marker it passed, or a unifier it
+/// took. The choices make a stack, innermost first, which stands where the
+/// call stack of a recursive search would: it is as deep as the branch has
+/// goals, and it is on the heap. Each choice is on `records`, below
+/// everything recorded after it.
+const Choice = struct {
+    below: ?*Choice,
+    /// What going back restores: the wvar log's length, the extent of
+    /// `records` and the innermost split, as they were when the run last
+    /// went on from here (`Prover.hold`); and the close-outs rejected by
+    /// then.
+    mark: usize = undefined,
+    records: ArenaAllocator.Mark = undefined,
+    splits: ?*const Split = undefined,
+    rejects: usize = undefined,
+    what: What,
+
+    const What = union(enum) {
+        goal: *Solving,
+        close: Closed,
+        unifier: Unifier,
+    };
+};
+
+/// A goal the run has entered, and what is left to try for it.
+const Solving = struct {
+    choice: Choice,
+    /// The goal, resolved as it stood when entered.
+    goal: Goal,
+    /// The agenda after the goal.
+    next: ?*const Agenda,
+    /// The goal is remembered under its key rather than itself.
+    keyed: bool = false,
+    /// The goal can fail for reasons outside it: the shares it holds take
+    /// their values from the rest of their split.
+    shared: bool = false,
+    /// The cut wvars the goal holds unbound, and for a keyed goal its key
+    /// and its wvars in key order; on `records`.
+    cuts: []const u32 = &.{},
+    key: []const u8 = &.{},
+    order: []const u32 = &.{},
+    /// The key a keyed goal is remembered under when it fails or runs out
+    /// of proofs: a shared goal's adds the splits whose shares it holds
+    /// (`sharedKey`), and is null when that cannot be told.
+    memo_key: ?[]const u8 = null,
+    /// Rules may close the goal. One only facts may close has not run out
+    /// of proofs as the same goal closed by rules would.
+    full: bool = false,
+    /// `Prover.prune_floor` when the goal was entered, which the goal's
+    /// own is merged into when the run leaves it.
+    outer_floor: usize,
+    stage: union(enum) {
+        /// Nothing is tried yet.
+        entered,
+        /// The run went on with a remembered proof of the goal (W9).
+        reused,
+        replayed: Replay,
+        expanded: Expansion,
+    } = .entered,
+};
+
+/// The proofs a goal takes from its table in turn (`Prover.replayNext`).
+const Replay = struct {
+    table: Answers,
+    /// The next answer to try.
+    at: usize = 0,
+    /// The table's wvars as the goal's, and the terms renamed so far;
+    /// owned by the prover's allocator, as `failed` is.
+    map: std.AutoHashMapUnmanaged(u32, ExprId) = .empty,
+    memo: std.AutoHashMapUnmanaged(ExprId, ExprId) = .empty,
+    /// The values of the answers whose continuation failed.
+    failed: std.HashMapUnmanaged([]const ?ExprId, void, ValuesContext, std.hash_map.default_max_load_percentage) = .empty,
+};
+
+/// How far the ways of closing a goal are tried (`Prover.nextWay`): the
+/// facts for the goal and its normal form, then its rules, when it holds
+/// shares once for each value they are bound to. What it lists is on
+/// `records`.
+const Expansion = struct {
+    frame: Frame,
+    /// The goal's close marker, which ends the agenda of every step for it.
+    close: Agenda,
+    /// The goal on the path of the goals below it.
+    path: PathCell,
+    at: enum { start, cited, facts, gates, rules, shares } = .start,
+    /// The goal and its normal form, which the facts meet, and the one of
+    /// them the facts are being tried on.
+    targets: [2]ExprId = undefined,
+    target_count: usize = 0,
+    target: usize = 0,
+    /// The step a goal to plan takes.
+    planned: ?*const Planned = null,
+    /// The facts that might close the target, and the target's screen;
+    /// null until the target's query is made.
+    picks: ?term_index.Picks = null,
+    screen: terms_mod.Screen = undefined,
+    scratch: []u64 = &.{},
+    shares: Shares = undefined,
+    rules: RuleWalk = undefined,
+    /// The way being tried, while `trying`: a fact or rule, what its
+    /// target is matched against, and where the wvar log and `records`
+    /// stood before the match in force.
+    trying: bool = false,
+    applier: Prover.Applier = undefined,
+    against: Prover.Against = undefined,
+    start: usize = undefined,
+    records: ArenaAllocator.Mark = undefined,
+    /// The next of the step's `Attempt.firsts` to put first.
+    first: usize = 0,
+};
+
+/// The values the shares a goal holds are bound to in turn, for its rules
+/// to see it with (`Prover.nextWay`).
+const Shares = struct {
+    held: []const u32,
+    /// What the other shares leave of the bag, then the whole bag.
+    values: [2]?ExprId,
+    at: usize = 0,
+    /// The wvar log's length before the shares took the value being
+    /// tried.
+    bound: ?usize = null,
+};
+
+/// How far the rules for a goal, or for the goal with its shares bound,
+/// are tried (`Prover.nextRule`).
+const RuleWalk = struct {
+    /// The goal, its normal form and the unfoldings of the last.
+    targets: []const ExprId,
+    sort: ?[]const u8,
+    any_safe: bool = false,
+    /// The unsafe alternatives, which are tried after the closers and safe
+    /// rules, those whose premises the facts might close first.
+    alts: std.ArrayListUnmanaged(Prover.Alt) = .empty,
+    /// The target whose rules are being tried, its rule lists once made,
+    /// and the list in turn.
+    target: usize = 0,
+    lists: ?[]Prover.Picked = null,
+    list: usize = 0,
+    /// `alts` are in order, and the next of them to try.
+    sorted: bool = false,
+    alt: usize = 0,
+};
+
+/// A goal's close marker the run went on from (`Prover.close`).
+const Closed = struct {
+    frame: *Frame,
+    /// The signature of the proof when it constrained older wvars, on
+    /// `records`; null for one that did not.
+    sig: ?[]const u8,
+};
+
+/// A unifier the run went on with, where there may be others.
+const Unifier = struct {
+    of: Of,
+    /// The agenda after it.
+    next: ?*const Agenda,
+    /// The unifiers tried so far.
+    tried: usize = 0,
+
+    const Of = union(enum) {
+        /// A binder value of a step to plan with the value its line writes.
+        pin: *const Pin,
+        /// A postponed conclusion node with its goal node (`Prover.check`).
+        check: *const Check,
+        /// The members of a split's shares that are no members of its bag
+        /// as they stand, each with one (`Prover.placeStrays`).
+        strays: struct { split: *const Split, list: []const ExprId },
+    };
+};
+
+/// One enumeration by the matcher that the run can take up again where it
+/// stopped: the matcher runs again from the start, and the matches it
+/// reported before, `skip` of them, are passed over. So no match stays on
+/// the call stack while the rest of the proof runs. Matching again costs
+/// time but no ticks: the search is charged for each match once.
+const Tally = struct {
+    /// The matches reported so far.
+    seen: usize = 0,
+    skip: usize,
+    /// The work counters when the enumeration began.
+    began: types.Ticks,
+
+    pub const Error = ProveError;
+
+    fn after(skip: usize) Tally {
+        return .{ .skip = skip, .began = .now() };
+    }
+
+    /// Count a match; true for one an earlier enumeration reported.
+    fn passes(self: *Tally) bool {
+        const at = self.seen;
+        self.seen += 1;
+        if (at >= self.skip) return false;
+        // The matches up to here were found, and charged, before.
+        if (at + 1 == self.skip) self.began.restore();
+        return true;
+    }
+
+    /// The tally as a unifier's sink: it stops at the first unifier not
+    /// reported before.
+    pub fn match(self: *Tally, _: []const ?ExprId) ProveError!bool {
+        return !self.passes();
+    }
 };
 
 /// A remembered proof (W9): `node` with its bindings resolved, holding the
 /// wvars of the goal it proved (`positions`, in key order) and those the
-/// proof itself minted or introduced (`internals`, oldest first).
+/// proof itself minted or introduced (`internals`, oldest first). The
+/// record nests `height` steps deep.
 const Proved = struct {
     depth: usize,
     node: *const Node,
+    height: usize,
     positions: []const u32,
     internals: []const Internal,
 };
@@ -482,11 +691,14 @@ pub const Prover = struct {
     /// Owns what the run remembers: the memos, the answer tables and the
     /// naming pools.
     arena: std.mem.Allocator,
-    /// Owns the records of the steps being tried. Each try of a step
-    /// (`tryMatches`), and of a remembered or tabled proof, rewinds it as
-    /// it returns, so it holds only the records of the proof the run is
-    /// on. What outlives that is copied: a remembered proof to `arena`, an
-    /// answer to its frame's `store`.
+    /// The arena `arena` allocates from, for its extent
+    /// (`types.SearchGuards.memory`).
+    kept: *const ArenaAllocator,
+    /// Owns the records of the steps being tried and the choices the run
+    /// can go back to. Going back to a choice rewinds it to where the run
+    /// went on from there (`retry`), so it holds only what the branch the
+    /// run is on recorded. What outlives that is copied: a remembered
+    /// proof to `arena`, an answer to its frame's `store`.
     records: ArenaAllocator,
     context: *const Context,
     terms: *Terms,
@@ -503,8 +715,9 @@ pub const Prover = struct {
     fact_scratch: []u64,
     budget: ?*GlobalBudget,
     close_out: CloseOut,
-    stack_base: usize,
-    stack_guard_bytes: usize,
+    /// How deep one branch may nest and how much the run may hold before
+    /// it stops (`GenerateOptions.guards`).
+    guards: types.SearchGuards,
     /// The pass stopped a goal at depth 0 short of an unsafe rule. A pass that
     /// did not has searched all there is, and a deeper one would find nothing.
     /// A memo hit hides nothing here: a goal's deepest route through a pass is
@@ -534,6 +747,8 @@ pub const Prover = struct {
     pools: std.StringHashMapUnmanaged([]const PoolName) = .empty,
     /// The innermost split whose premises are being proved.
     splits: ?*const Split = null,
+    /// The innermost choice the run can go back to (`search`).
+    choices: ?*Choice = null,
     next_frame: u32 = 0,
     /// The root goal's slot during `solve`.
     root: ?*const ?*const Node = null,
@@ -586,14 +801,17 @@ pub const Prover = struct {
         self.root = &root;
         self.depth_cut = false;
         defer self.root = null;
-        const outcome = try self.prove(.{
-            .expr = goal,
-            .depth = depth,
-            .slot = &root,
-            .path = null,
-            .plan = planOf(self.plan),
-        }, null);
-        return outcome == .proved;
+        const agenda = Agenda{
+            .item = .{ .goal = .{
+                .expr = goal,
+                .depth = depth,
+                .slot = &root,
+                .path = null,
+                .plan = planOf(self.plan),
+            } },
+            .next = null,
+        };
+        return self.search(&agenda);
     }
 
     /// `plan` as a goal carries it.
@@ -602,207 +820,314 @@ pub const Prover = struct {
         return if (at.* == .hole) null else at;
     }
 
-    fn charge(self: *Prover) Error!void {
-        if (self.budget) |budget| try budget.check();
-        if (self.stack_base -| @frameAddress() > self.stack_guard_bytes) return error.SearchStackExhausted;
+    /// Run `agenda` until the close-out accepts a proof or no choice is
+    /// left. The run takes one cell after another (`advance`). A cell that
+    /// can go on in several ways leaves a choice (`Choice`), and a branch
+    /// that fails goes back to the innermost one, which undoes what
+    /// followed it and goes on in its next way (`retry`). So the search is
+    /// a loop, and what a branch has open is on the heap.
+    fn search(self: *Prover, agenda: *const Agenda) Error!bool {
+        std.debug.assert(self.choices == null);
+        const start = self.wvars.mark();
+        const records = self.records.mark();
+        const splits = self.splits;
+        defer {
+            while (self.choices != null) self.pop();
+            self.wvars.rollback(start);
+            self.records.rewind(records);
+            self.splits = splits;
+        }
+        var move: Move = .{ .on = agenda };
+        while (true) move = switch (move) {
+            .on => |cells| try self.advance(cells),
+            .failed => try self.retry(self.choices orelse return false),
+            .proved => return true,
+        };
     }
 
-    fn run(self: *Prover, agenda: ?*const Agenda) Error!Outcome {
+    /// Take the first cell of `agenda`. What a cell binds stays in force
+    /// for the cells after it; going back to a choice undoes it.
+    fn advance(self: *Prover, agenda: ?*const Agenda) Error!Move {
         const cell = agenda orelse return self.finish();
-        switch (cell.item) {
-            .goal => |goal| return self.prove(goal, cell.next),
+        const held = switch (cell.item) {
+            .goal => |goal| return self.enter(goal, cell.next),
             .settle => |split| return self.settle(split, cell.next),
-            .check => |check_cell| return self.check(check_cell, cell.next),
-            .abstract => |made| return self.abstractTarget(made, cell.next),
-            .recover => |reads| return self.readBack(reads, cell.next),
-            .free => |frees| return self.keptFree(frees, cell.next),
-            .ready => |ready| {
-                const made = ready.abstract;
-                if (!try self.inputsFixed(made.abstraction.decl, made.values, ready.rest)) return .failed;
-                return self.run(cell.next);
-            },
-            .pin => |pin| {
-                const start = self.wvars.mark();
-                defer self.wvars.rollback(start);
-                var continuer = Continuer{ .prover = self, .next = cell.next };
-                _ = try self.terms.unify(pin.value, pin.written, Continuer, &continuer);
-                return continuer.outcome;
-            },
-            .close => |frame| {
-                frame.reached = true;
-                // Nothing is remembered of a goal proved to plan.
-                if (frame.goal.plan != null) return self.run(cell.next);
-                // Bars do not count: a proof that only barred older
-                // eigenvariables is reused with its bars (`reuse`).
-                const constrained = self.wvars.constrainedOlderSince(frame.mark, frame.wvars);
-                // Such a proof is reused whole, and cuts the goal's others.
-                if (!constrained) frame.tabulable = false;
-                if (!constrained) try self.remember(frame);
-                // A proof that left the older wvars as an earlier one did,
-                // whose continuation failed, fails the same way (W5 dedupe).
-                // Its goal's table keeps it all the same (`replay`).
-                var sig: ?[]u8 = null;
-                defer if (sig) |bytes| self.allocator.free(bytes);
-                if (constrained) {
-                    var bytes = std.ArrayListUnmanaged(u8).empty;
-                    errdefer bytes.deinit(self.allocator);
-                    try self.wvars.signature(self.allocator, frame.mark, frame.wvars, frame.eigens, &bytes);
-                    sig = try bytes.toOwnedSlice(self.allocator);
-                    if (frame.tabulable) try self.noteAnswer(frame);
-                    if (frame.seen.contains(sig.?)) return .failed;
-                }
-                const rejects = self.stats.rejects;
-                const outcome = try self.run(cell.next);
-                if (outcome != .failed) return outcome;
-                // A rejected close-out may hinge on more than bindings (how
-                // many eigenvariables need names), so it neither cuts nor
-                // counts as seen.
-                if (self.stats.rejects != rejects) return .failed;
-                if (!constrained) return .{ .cut = frame.id };
-                try frame.seen.put(self.allocator, sig.?, {});
-                sig = null;
-                return .failed;
-            },
-        }
+            .check => |made| return self.unifyFirst(.{ .check = made }, cell.next),
+            .pin => |pin| return self.unifyFirst(.{ .pin = pin }, cell.next),
+            .close => |frame| return self.close(frame, cell.next),
+            .abstract => |made| try self.abstractTarget(made),
+            .recover => |reads| try self.readBack(reads),
+            .free => |frees| try self.keptFree(frees),
+            .ready => |ready| try self.inputsFixed(ready.abstract.abstraction.decl, ready.abstract.values, ready.rest),
+        };
+        return if (held) .{ .on = cell.next } else .failed;
     }
 
     /// The agenda is empty: every goal is proved.
-    fn finish(self: *Prover) Error!Outcome {
+    fn finish(self: *Prover) Error!Move {
         if (try self.close_out.tryFn(self.close_out.ctx, self.root.?.*.?)) return .proved;
         self.stats.rejects += 1;
         return .failed;
     }
 
-    fn prove(self: *Prover, raw: Goal, next: ?*const Agenda) Error!Outcome {
-        try self.charge();
-        if (raw.plan != null) return self.provePlanned(raw, next);
-        const outer_floor = self.prune_floor;
-        self.prune_floor = no_prune;
-        defer self.prune_floor = @min(outer_floor, self.prune_floor);
-        var goal = raw;
+    /// What followed `choice`, the innermost, failed: undo it and go on
+    /// in the choice's next way, or fail the choice in turn.
+    fn retry(self: *Prover, choice: *Choice) Error!Move {
+        self.wvars.rollback(choice.mark);
+        self.records.rewind(choice.records);
+        self.splits = choice.splits;
+        switch (choice.what) {
+            .goal => |solving| switch (solving.stage) {
+                .entered => unreachable,
+                // As for the W5 prune: the proof bound nothing older, so no
+                // other proof can help the continuation.
+                .reused => return if (self.stats.rejects == choice.rejects) self.fail() else self.begin(solving),
+                .replayed => |*replay| {
+                    // As the search did (W5 dedupe): an answer binding as
+                    // an earlier one did whose continuation failed fails
+                    // the same way.
+                    if (self.stats.rejects == choice.rejects) {
+                        try replay.failed.put(self.allocator, replay.table.answers[replay.at - 1].values, {});
+                    }
+                    return self.replayNext(solving);
+                },
+                .expanded => return self.tryNext(solving),
+            },
+            .close => |closed| {
+                self.pop();
+                // A rejected close-out may hinge on more than bindings (how
+                // many eigenvariables need names), so it neither cuts nor
+                // counts as seen.
+                if (self.stats.rejects != choice.rejects) return .failed;
+                const sig = closed.sig orelse return self.cutTo(closed.frame.id);
+                const owned = try self.allocator.dupe(u8, sig);
+                errdefer self.allocator.free(owned);
+                try closed.frame.seen.put(self.allocator, owned, {});
+                return .failed;
+            },
+            .unifier => return self.unifyNext(choice),
+        }
+    }
+
+    /// Leave a choice for the run to go back to, innermost.
+    fn push(self: *Prover, what: Choice.What) Error!*Choice {
+        const choice = try self.records.allocator().create(Choice);
+        choice.* = .{ .below = self.choices, .what = what };
+        self.hold(choice);
+        self.choices = choice;
+        return choice;
+    }
+
+    /// The run goes on from `choice`: going back to it restores what
+    /// stands now. A choice is held each time the run takes a new way from
+    /// it, and has nothing to restore before the first: so what is
+    /// recorded for the choice itself is never rewound with what follows
+    /// it.
+    fn hold(self: *Prover, choice: *Choice) void {
+        choice.mark = self.wvars.mark();
+        choice.records = self.records.mark();
+        choice.splits = self.splits;
+        choice.rejects = self.stats.rejects;
+    }
+
+    /// Drop the innermost choice. What the run bound and recorded since
+    /// is left for the choice it goes back to, which undoes it.
+    fn pop(self: *Prover) void {
+        const top = self.choices.?;
+        self.choices = top.below;
+        const solving = switch (top.what) {
+            .goal => |solving| solving,
+            .close, .unifier => return,
+        };
+        switch (solving.stage) {
+            .entered, .reused => {},
+            .replayed => |*replay| {
+                replay.map.deinit(self.allocator);
+                replay.memo.deinit(self.allocator);
+                replay.failed.deinit(self.allocator);
+            },
+            .expanded => |*expansion| {
+                const frame = &expansion.frame;
+                var it = frame.seen.keyIterator();
+                while (it.next()) |sig| self.allocator.free(sig.*);
+                frame.seen.deinit(self.allocator);
+                frame.answers.deinit(self.allocator);
+                if (frame.store) |store| self.dropStore(store);
+            },
+        }
+        self.prune_floor = @min(solving.outer_floor, self.prune_floor);
+    }
+
+    /// The innermost choice has no way left.
+    fn fail(self: *Prover) Move {
+        self.pop();
+        return .failed;
+    }
+
+    /// The continuation of the goal of frame `id` failed after a proof of
+    /// it that bound nothing older (the W5 prune): its other alternatives
+    /// are skipped, with every choice made since it was entered. A goal
+    /// cut short has not run out of proofs, so nothing is remembered of it
+    /// or of the goals entered under it.
+    fn cutTo(self: *Prover, id: u32) Move {
+        while (true) {
+            const found = switch (self.choices.?.what) {
+                .goal => |solving| solving.stage == .expanded and solving.stage.expanded.frame.id == id,
+                .close, .unifier => false,
+            };
+            self.pop();
+            if (found) return .failed;
+        }
+    }
+
+    /// Enter the goal `raw`, with `next` the agenda after it: fail it from
+    /// memory, go on with a proof the run remembers (W9), or start on its
+    /// proofs (`begin`). A goal to plan is proved as its line says
+    /// (`Goal.plan`): no memo is read or written.
+    fn enter(self: *Prover, raw: Goal, next: ?*const Agenda) Error!Move {
+        if (self.budget) |budget| try budget.check();
+        if (levelBelow(raw.path) > self.guards.nesting) return error.SearchNestingExhausted;
+        if (self.records.extent() + self.kept.extent() > self.guards.memory) return error.SearchMemoryExhausted;
+        const allocator = self.records.allocator();
+        const solving = try allocator.create(Solving);
+        solving.* = .{
+            .choice = .{ .below = self.choices, .what = .{ .goal = solving } },
+            .goal = raw,
+            .next = next,
+            .outer_floor = if (raw.plan == null) self.prune_floor else no_prune,
+        };
+        if (raw.plan == null) self.prune_floor = no_prune;
+        self.choices = &solving.choice;
+        const goal = &solving.goal;
         goal.expr = try self.terms.resolveGoal(raw.expr);
+        if (goal.plan != null) return self.expand(solving);
         const holds = try self.wvars.holdsWVar(goal.expr);
-        const keyed = holds or try self.keys.seesTaken(goal.expr);
-        var cuts = std.ArrayListUnmanaged(u32).empty;
-        defer cuts.deinit(self.allocator);
-        // Whether the goal can fail for reasons outside it: the shares it
-        // holds take their values from the rest of their split.
-        var shared = false;
+        solving.keyed = holds or try self.keys.seesTaken(goal.expr);
         if (holds) {
-            try self.wvars.collectUnbound(self.allocator, goal.expr, &cuts);
+            var cuts = std.ArrayListUnmanaged(u32).empty;
+            try self.wvars.collectUnbound(allocator, goal.expr, &cuts);
             var kept: usize = 0;
             for (cuts.items) |idx| {
-                if (try self.splitOf(idx) != null) shared = true;
+                if (try self.splitOf(idx) != null) solving.shared = true;
                 if (!self.wvars.vars.items[idx].cut) continue;
                 cuts.items[kept] = idx;
                 kept += 1;
             }
-            cuts.shrinkRetainingCapacity(kept);
+            solving.cuts = cuts.items[0..kept];
         }
-        var key: []const u8 = &.{};
-        var order: []const u32 = &.{};
-        // The key a keyed goal is remembered under when it fails
-        // or runs out of proofs: a shared goal's adds the splits whose
-        // shares it holds (`sharedKey`), and is null when that cannot be
-        // told.
-        var memo_key: ?[]const u8 = null;
-        defer if (shared) if (memo_key) |owned| self.allocator.free(owned);
-        defer self.allocator.free(key);
-        defer self.allocator.free(order);
-        const failures = if (shared) &self.failed_shared else &self.failed_open;
-        const tables = if (shared) &self.answers_shared else &self.answers_open;
-        const known = if (!keyed) blk: {
+        const known = if (!solving.keyed) known: {
             if (self.failed.get(goal.expr)) |failed_at| {
-                if (failed_at >= goal.depth) return .failed;
+                if (failed_at >= goal.depth) return self.fail();
             }
-            break :blk self.proved.get(goal.expr);
-        } else blk: {
-            key = try self.allocator.dupe(u8, try self.keys.key(goal.expr));
-            order = try self.allocator.dupe(u32, self.keys.order.items);
-            memo_key = if (shared) try self.sharedKey(key, order) else key;
-            if (memo_key) |at| if (failures.get(at)) |failed_at| {
-                if (failed_at >= goal.depth) return .failed;
+            break :known self.proved.get(goal.expr);
+        } else known: {
+            solving.key = try allocator.dupe(u8, try self.keys.key(goal.expr));
+            solving.order = try allocator.dupe(u32, self.keys.order.items);
+            solving.memo_key = if (solving.shared) try self.sharedKey(solving.key, solving.order) else solving.key;
+            const failures = if (solving.shared) &self.failed_shared else &self.failed_open;
+            if (solving.memo_key) |at| if (failures.get(at)) |failed_at| {
+                if (failed_at >= goal.depth) return self.fail();
             };
-            break :blk self.proved_open.get(key);
+            break :known self.proved_open.get(solving.key);
         };
-        if (known) |proof| if (proof.depth <= goal.depth) reused: {
-            const rejects = self.stats.rejects;
-            const mark = self.wvars.mark();
-            defer self.wvars.rollback(mark);
-            const records = self.records.mark();
-            defer self.records.rewind(records);
-            goal.slot.* = (try self.reuse(proof, order)) orelse break :reused;
-            const outcome = try self.run(next);
-            // As for the W5 prune: the proof bound nothing older, so no
-            // other proof can help the continuation.
-            if (outcome != .failed or self.stats.rejects == rejects) return outcome;
+        if (known) |proof| if (proof.depth <= goal.depth) {
+            // The proof nests as deep here as its search would.
+            if (levelBelow(goal.path) + proof.height - 1 > self.guards.nesting) return error.SearchNestingExhausted;
+            const choice = &solving.choice;
+            self.hold(choice);
+            if (try self.reuse(proof, solving.order)) |node| {
+                goal.slot.* = node;
+                solving.stage = .reused;
+                return .{ .on = next };
+            }
+            self.wvars.rollback(choice.mark);
+            self.records.rewind(choice.records);
         };
-        if (self.repeats(goal.path, goal.expr)) return .failed;
-        // A goal only facts may close has not run out of proofs as the
-        // same goal closed by rules would.
-        const full = goal.bridged == null and goal.pass.len == 0 and goal.read.len == 0 and !self.closersOnly(goal);
-        if (memo_key) |at| if (full) if (tables.get(at)) |table| if (table.depth == goal.depth) {
-            return self.replay(table, goal, order, next);
-        };
-        self.stats.nodes += 1;
+        return self.begin(solving);
+    }
 
-        var frame = Frame{
-            .id = self.next_frame,
-            .goal = goal,
-            .keyed = keyed,
-            .mark = self.wvars.mark(),
-            .wvars = self.wvars.count(),
-            .eigens = self.wvars.eigen_count,
-            .cuts = cuts.items,
-            .key = key,
-            .order = order,
+    /// Start on the proofs of `solving`'s goal: those its table holds
+    /// (`Answers`), or a search for them.
+    fn begin(self: *Prover, solving: *Solving) Error!Move {
+        const goal = solving.goal;
+        if (self.repeats(goal.path, goal.expr)) return self.fail();
+        solving.full = goal.bridged == null and goal.pass.len == 0 and goal.read.len == 0 and !self.closersOnly(goal);
+        const tables = if (solving.shared) &self.answers_shared else &self.answers_open;
+        if (solving.memo_key) |at| if (solving.full) if (tables.get(at)) |table| if (table.depth == goal.depth) {
+            solving.stage = .{ .replayed = .{ .table = table } };
+            const replay = &solving.stage.replayed;
+            for (table.positions, solving.order) |old, new| {
+                try replay.map.put(self.allocator, old, self.wvars.vars.items[new].expr);
+            }
+            return self.replayNext(solving);
         };
-        defer {
-            var it = frame.seen.keyIterator();
-            while (it.next()) |sig| self.allocator.free(sig.*);
-            frame.seen.deinit(self.allocator);
-            frame.answers.deinit(self.allocator);
-            // Out of line, as in `tryMatches`: inlined, it grows this frame,
-            // which each goal of a proof adds to the stack (`charge`).
-            if (frame.store) |store| @call(.never_inline, dropStore, .{ self, store });
-        }
+        return self.expand(solving);
+    }
+
+    /// Start on the ways of closing `solving`'s goal (`tryNext`).
+    fn expand(self: *Prover, solving: *Solving) Error!Move {
+        const goal = solving.goal;
+        self.stats.nodes += 1;
+        solving.stage = .{ .expanded = .{
+            .frame = .{
+                .id = self.next_frame,
+                .goal = goal,
+                .keyed = solving.keyed,
+                .mark = self.wvars.mark(),
+                .wvars = self.wvars.count(),
+                .eigens = self.wvars.eigen_count,
+                .cuts = solving.cuts,
+                .key = solving.key,
+                .order = solving.order,
+            },
+            .close = undefined,
+            .path = .{
+                .expr = goal.expr,
+                .level = levelBelow(goal.path),
+                .next = goal.path,
+            },
+        } };
         self.next_frame += 1;
-        const close = Agenda{ .item = .{ .close = &frame }, .next = next };
-        const level = if (goal.path) |above| above.level + 1 else 0;
-        var path = PathCell{ .expr = goal.expr, .level = level, .next = goal.path };
-        var cut_off = false;
-        switch (try self.expand(&frame, &close, &path)) {
-            .proved => return .proved,
-            .failed => {},
-            .cut => |id| if (id == frame.id) {
-                cut_off = true;
-            } else return .{ .cut = id },
-        }
-        if (!full or self.prune_floor < level) return .failed;
+        const expansion = &solving.stage.expanded;
+        expansion.close = .{ .item = .{ .close = &expansion.frame }, .next = solving.next };
+        return self.tryNext(solving);
+    }
+
+    /// No way of closing `solving`'s goal is left: remember what that
+    /// says of the goal, and fail it.
+    fn giveUp(self: *Prover, solving: *Solving) Error!Move {
+        const goal = solving.goal;
+        const expansion = &solving.stage.expanded;
+        const frame = &expansion.frame;
+        // Nothing is remembered of a goal proved to plan, and a repeat of
+        // a goal above made the failure depend on the path (`prune_floor`).
+        if (goal.plan != null or !solving.full or self.prune_floor < expansion.path.level) return self.fail();
         if (frame.reached) {
             // The goal ran out of proofs after all of them: they are all it
             // has at its depth.
-            const at = memo_key orelse return .failed;
-            if (!frame.tabulable or cut_off) return .failed;
+            const at = solving.memo_key orelse return self.fail();
+            if (!frame.tabulable) return self.fail();
+            const tables = if (solving.shared) &self.answers_shared else &self.answers_open;
             const gop = try tables.getOrPut(self.allocator, at);
-            if (gop.found_existing and gop.value_ptr.depth == goal.depth) return .failed;
+            if (gop.found_existing and gop.value_ptr.depth == goal.depth) return self.fail();
             if (!gop.found_existing) gop.key_ptr.* = try self.arena.dupe(u8, at);
             gop.value_ptr.* = .{
                 .depth = goal.depth,
-                .positions = try self.arena.dupe(u32, order),
+                .positions = try self.arena.dupe(u32, solving.order),
                 .answers = try self.keepAnswers(frame.answers.items),
             };
-            return .failed;
+            return self.fail();
         }
-        if (!keyed or memo_key != null) {
+        if (!solving.keyed or solving.memo_key != null) {
             // Every binding made below is undone, so the key is the
             // entry's again.
-            const failed_at = if (!keyed) blk: {
+            const failed_at = if (!solving.keyed) blk: {
                 const gop = try self.failed.getOrPut(self.allocator, goal.expr);
                 if (!gop.found_existing) gop.value_ptr.* = 0;
                 break :blk gop.value_ptr;
             } else blk: {
-                const gop = try failures.getOrPut(self.allocator, memo_key.?);
+                const failures = if (solving.shared) &self.failed_shared else &self.failed_open;
+                const gop = try failures.getOrPut(self.allocator, solving.memo_key.?);
                 if (!gop.found_existing) {
                     gop.key_ptr.* = try self.arena.dupe(u8, gop.key_ptr.*);
                     gop.value_ptr.* = 0;
@@ -811,63 +1136,65 @@ pub const Prover = struct {
             };
             failed_at.* = @max(failed_at.*, goal.depth);
         }
-        return .failed;
+        return self.fail();
     }
 
-    /// Prove `raw` as its line says (`Goal.plan`): no memo is read or
-    /// written.
-    fn provePlanned(self: *Prover, raw: Goal, next: ?*const Agenda) Error!Outcome {
-        var goal = raw;
-        goal.expr = try self.terms.resolveGoal(raw.expr);
-        self.stats.nodes += 1;
-        var frame = Frame{
-            .id = self.next_frame,
-            .goal = goal,
-            .keyed = false,
-            .mark = self.wvars.mark(),
-            .wvars = self.wvars.count(),
-            .eigens = self.wvars.eigen_count,
-        };
-        self.next_frame += 1;
-        const close = Agenda{ .item = .{ .close = &frame }, .next = next };
-        const level = if (goal.path) |above| above.level + 1 else 0;
-        var path = PathCell{ .expr = goal.expr, .level = level, .next = goal.path };
-        return self.expand(&frame, &close, &path);
-    }
-
-    /// Try `goal`, whose wvars in key order are `order`, with each of the
-    /// proofs `table` holds in turn, as its search would: each binds the
-    /// goal's wvars as it bound the original's, then the rest of the agenda
-    /// runs.
-    fn replay(self: *Prover, table: Answers, goal: Goal, order: []const u32, next: ?*const Agenda) Error!Outcome {
-        var map = std.AutoHashMapUnmanaged(u32, ExprId).empty;
-        defer map.deinit(self.allocator);
-        for (table.positions, order) |old, new| try map.put(self.allocator, old, self.wvars.vars.items[new].expr);
-        var memo = std.AutoHashMapUnmanaged(ExprId, ExprId).empty;
-        defer memo.deinit(self.allocator);
-        // As the search did (W5 dedupe): an answer binding as an earlier one
-        // did whose continuation failed fails the same way.
-        var failed = std.HashMapUnmanaged([]const ?ExprId, void, ValuesContext, std.hash_map.default_max_load_percentage).empty;
-        defer failed.deinit(self.allocator);
-        for (table.answers) |answer| {
-            if (failed.contains(answer.values)) continue;
-            const rejects = self.stats.rejects;
-            const mark = self.wvars.mark();
-            defer self.wvars.rollback(mark);
-            const records = self.records.mark();
-            defer self.records.rewind(records);
-            const bound = for (answer.values, order) |value, idx| {
+    /// Go on with the next proof `solving`'s goal takes from its table, as
+    /// its search would: the proof binds the goal's wvars as it bound the
+    /// original's, then the rest of the agenda runs.
+    fn replayNext(self: *Prover, solving: *Solving) Error!Move {
+        const replay = &solving.stage.replayed;
+        const choice = &solving.choice;
+        while (replay.at < replay.table.answers.len) {
+            const answer = replay.table.answers[replay.at];
+            replay.at += 1;
+            if (replay.failed.contains(answer.values)) continue;
+            // The proof nests as deep here as its search would.
+            if (levelBelow(solving.goal.path) + answer.height - 1 > self.guards.nesting) return error.SearchNestingExhausted;
+            self.hold(choice);
+            const bound = for (answer.values, solving.order) |value, idx| {
                 const made = value orelse continue;
                 if (self.wvars.vars.items[idx].value != null) break false;
-                if (!try self.wvars.bind(idx, try self.rename(made, &map, &memo))) break false;
+                if (!try self.wvars.bind(idx, try self.rename(made, &replay.map, &replay.memo))) break false;
             } else true;
-            if (!bound) continue;
-            goal.slot.* = try self.renameNode(answer.node, &map, &memo);
-            const outcome = try self.run(next);
-            if (outcome != .failed) return outcome;
-            if (self.stats.rejects == rejects) try failed.put(self.allocator, answer.values, {});
+            if (!bound) {
+                self.wvars.rollback(choice.mark);
+                self.records.rewind(choice.records);
+                continue;
+            }
+            solving.goal.slot.* = try self.renameNode(answer.node, &replay.map, &replay.memo);
+            return .{ .on = solving.next };
         }
-        return .failed;
+        return self.fail();
+    }
+
+    /// The run has reached the close marker of `frame`'s goal: the goal is
+    /// proved, and the run goes on with `next`, unless the proof leaves
+    /// the older wvars as an earlier one did whose continuation failed.
+    fn close(self: *Prover, frame: *Frame, next: ?*const Agenda) Error!Move {
+        frame.reached = true;
+        // Nothing is remembered of a goal proved to plan.
+        if (frame.goal.plan != null) return .{ .on = next };
+        // Bars do not count: a proof that only barred older
+        // eigenvariables is reused with its bars (`reuse`).
+        const constrained = self.wvars.constrainedOlderSince(frame.mark, frame.wvars);
+        // Such a proof is reused whole, and cuts the goal's others.
+        if (!constrained) frame.tabulable = false;
+        if (!constrained) try self.remember(frame);
+        // A proof that left the older wvars as an earlier one did,
+        // whose continuation failed, fails the same way (W5 dedupe).
+        // Its goal's table keeps it all the same (`replayNext`).
+        var sig: ?[]const u8 = null;
+        if (constrained) {
+            var bytes = std.ArrayListUnmanaged(u8).empty;
+            defer bytes.deinit(self.allocator);
+            try self.wvars.signature(self.allocator, frame.mark, frame.wvars, frame.eigens, &bytes);
+            if (frame.tabulable) try self.noteAnswer(frame);
+            if (frame.seen.contains(bytes.items)) return .failed;
+            sig = try self.records.allocator().dupe(u8, bytes.items);
+        }
+        _ = try self.push(.{ .close = .{ .frame = frame, .sig = sig } });
+        return .{ .on = next };
     }
 
     /// Add the proof of `frame`'s goal just reached to its answers, or mark
@@ -900,11 +1227,12 @@ pub const Prover = struct {
             out.* = try self.wvars.deref(value, null);
             try self.wvars.collectUnbound(self.allocator, out.*.?, &held);
         }
-        const node = try self.resolveNode(store, frame.goal.slot.*.?, &held);
+        var height: usize = 0;
+        const node = try self.resolveNode(store, frame.goal.slot.*.?, &held, &height);
         for (held.items) |idx| {
             if (std.mem.indexOfScalar(u32, frame.order, idx) == null) return;
         }
-        try frame.answers.append(self.allocator, .{ .node = node, .values = values });
+        try frame.answers.append(self.allocator, .{ .node = node, .height = height, .values = values });
         frame.tabulable = true;
     }
 
@@ -918,7 +1246,8 @@ pub const Prover = struct {
 
         var leftovers = std.ArrayListUnmanaged(u32).empty;
         defer leftovers.deinit(self.allocator);
-        const node = try self.resolveNode(self.arena, frame.goal.slot.*.?, &leftovers);
+        var height: usize = 0;
+        const node = try self.resolveNode(self.arena, frame.goal.slot.*.?, &leftovers, &height);
         std.mem.sort(u32, leftovers.items, {}, std.sort.asc(u32));
         var internals = std.ArrayListUnmanaged(Internal).empty;
         for (leftovers.items) |idx| {
@@ -944,6 +1273,7 @@ pub const Prover = struct {
         const proof = Proved{
             .depth = depth,
             .node = node,
+            .height = height,
             .positions = try self.arena.dupe(u32, frame.order),
             .internals = internals.items,
         };
@@ -957,16 +1287,24 @@ pub const Prover = struct {
     }
 
     /// A copy of `node` on `allocator` with every binding resolved; the
-    /// unbound wvars it holds go to `leftovers`.
+    /// unbound wvars it holds go to `leftovers`, and how many steps deep it
+    /// nests to `height`.
     fn resolveNode(
         self: *Prover,
         allocator: std.mem.Allocator,
         node: *const Node,
         leftovers: *std.ArrayListUnmanaged(u32),
+        height: *usize,
     ) Error!*const Node {
         const copy = try allocator.create(Node);
         const children = try allocator.alloc(?*const Node, node.children.len);
-        for (children, node.children) |*out, child| out.* = try self.resolveNode(allocator, child.?, leftovers);
+        var below: usize = 0;
+        for (children, node.children) |*out, child| {
+            var under: usize = 0;
+            out.* = try self.resolveNode(allocator, child.?, leftovers, &under);
+            below = @max(below, under);
+        }
+        height.* = below + 1;
         copy.* = .{ .step = node.step, .children = children };
         switch (node.step) {
             .ref => {},
@@ -992,6 +1330,7 @@ pub const Prover = struct {
         const kept = try self.arena.alloc(Answer, answers.len);
         for (kept, answers) |*out, answer| out.* = .{
             .node = try copyNode(self.arena, answer.node),
+            .height = answer.height,
             .values = try self.arena.dupe(?ExprId, answer.values),
         };
         return kept;
@@ -1131,6 +1470,11 @@ pub const Prover = struct {
         return self.one_step and goal.path != null;
     }
 
+    /// The level of a goal reached through `path`.
+    fn levelBelow(path: ?*const PathCell) usize {
+        return if (path) |above| above.level + 1 else 0;
+    }
+
     /// Whether `expr` is a goal on `path`, which prunes it (`prune_floor`).
     fn repeats(self: *Prover, path: ?*const PathCell, expr: ExprId) bool {
         var on_path = path;
@@ -1143,104 +1487,150 @@ pub const Prover = struct {
         return false;
     }
 
-    /// Try every alternative for `frame`'s goal until one leads to a proof
-    /// or a cut.
-    fn expand(self: *Prover, frame: *Frame, close: *const Agenda, path: *PathCell) Error!Outcome {
+    /// Find the next way of closing `solving`'s goal, for `tryNext` to
+    /// match (`Expansion.applier`, `Expansion.against`); false when none is
+    /// left.
+    fn nextWay(self: *Prover, solving: *Solving) Error!bool {
+        const expansion = &solving.stage.expanded;
+        const frame = &expansion.frame;
         const goal = frame.goal;
-        // Facts meet the goal and its normal form, and unification unfolds
-        // definitions itself.
-        var targets = std.ArrayListUnmanaged(ExprId).empty;
-        defer targets.deinit(self.allocator);
-        try targets.append(self.allocator, goal.expr);
-        if (try self.terms.normalForm(goal.expr)) |normal| try targets.append(self.allocator, normal);
-        // A goal to plan is closed as its line says: by the fact it cites,
-        // or by its rule alone, whatever the goals above it are.
-        const planned: ?*const Planned = if (goal.plan) |plan| switch (plan.*) {
-            .hole => unreachable,
-            .fact => |fact| {
-                for (targets.items) |target| {
-                    var applier = Applier{
+        const allocator = self.records.allocator();
+        while (true) switch (expansion.at) {
+            .start => {
+                // Facts meet the goal and its normal form, and unification
+                // unfolds definitions itself.
+                expansion.targets[0] = goal.expr;
+                expansion.target_count = 1;
+                if (try self.terms.normalForm(goal.expr)) |normal| {
+                    expansion.targets[1] = normal;
+                    expansion.target_count = 2;
+                }
+                // A goal to plan is closed as its line says: by the fact it
+                // cites, or by its rule alone, whatever the goals above it
+                // are.
+                if (goal.plan) |plan| switch (plan.*) {
+                    .hole => unreachable,
+                    .fact => expansion.at = .cited,
+                    .step => |*step| {
+                        expansion.planned = step;
+                        expansion.at = .gates;
+                    },
+                } else {
+                    expansion.scratch = try allocator.alloc(u64, self.fact_index.scratchLen());
+                    expansion.at = .facts;
+                }
+            },
+            .cited => {
+                if (expansion.target == expansion.target_count) return false;
+                const fact = goal.plan.?.fact;
+                expansion.applier = .{
+                    .prover = self,
+                    .frame = frame,
+                    .target = expansion.targets[expansion.target],
+                    .how = .{ .ref = fact.ref },
+                    .close = &expansion.close,
+                    .path = goal.path,
+                };
+                expansion.against = .{ .fact = fact.expr };
+                expansion.target += 1;
+                return true;
+            },
+            .facts => {
+                if (expansion.target == expansion.target_count) {
+                    expansion.at = .gates;
+                    continue;
+                }
+                const target = expansion.targets[expansion.target];
+                if (expansion.picks == null) {
+                    expansion.screen = try self.terms.screen(target);
+                    expansion.picks = self.fact_index.query(self.terms, target, expansion.scratch);
+                }
+                while (expansion.picks.?.next()) |n| {
+                    const fact = self.facts[n];
+                    if (try self.terms.excludes(expansion.screen, fact.expr, fact.shape)) continue;
+                    // Except at the root, whose close by a fact is no proof
+                    // line (`CloseOut.tryRoot`).
+                    if (goal.bridged) |bridged| if (goal.path.?.level != 0 and try self.states(fact.expr, bridged)) continue;
+                    expansion.applier = .{
                         .prover = self,
                         .frame = frame,
                         .target = target,
                         .how = .{ .ref = fact.ref },
-                        .close = close,
-                        .path = goal.path,
+                        .close = &expansion.close,
+                        .path = &expansion.path,
                     };
-                    const outcome = try self.tryMatches(&applier, .{ .fact = fact.expr });
-                    if (outcome != .failed) return outcome;
+                    expansion.against = .{ .screened = fact.expr };
+                    return true;
                 }
-                return .failed;
+                expansion.picks = null;
+                expansion.target += 1;
             },
-            .step => |*step| step,
-        } else null;
-        const below: ?*const PathCell = if (planned != null) goal.path else path;
-        const scratch = try self.allocator.alloc(u64, if (planned == null) self.fact_index.scratchLen() else 0);
-        defer self.allocator.free(scratch);
-        if (planned == null) for (targets.items) |target| {
-            const screen = try self.terms.screen(target);
-            var picks = self.fact_index.query(self.terms, target, scratch);
-            while (picks.next()) |n| {
-                const fact = self.facts[n];
-                if (try self.terms.excludes(screen, fact.expr, fact.shape)) continue;
-                // Except at the root, whose close by a fact is no proof
-                // line (`CloseOut.tryRoot`).
-                if (goal.bridged) |bridged| if (goal.path.?.level != 0 and try self.states(fact.expr, bridged)) continue;
-                var applier = Applier{
-                    .prover = self,
-                    .frame = frame,
-                    .target = target,
-                    .how = .{ .ref = fact.ref },
-                    .close = close,
-                    .path = path,
+            .gates => {
+                if (goal.bridged != null) return false;
+                if (goal.read.len != 0 and try self.holdsOpen(goal.expr, goal.read)) return false;
+                // While it holds a cut its step passed on, only a fact
+                // closes it, until the search relaxes.
+                if (expansion.planned == null and goal.pass.len != 0 and !self.relaxed) {
+                    if (try self.holdsOpen(goal.expr, goal.pass)) return false;
+                }
+                var held = std.ArrayListUnmanaged(u32).empty;
+                defer held.deinit(self.allocator);
+                const split = try self.heldShares(goal.expr, &held) orelse {
+                    try self.startRules(expansion, goal.expr);
+                    expansion.at = .rules;
+                    continue;
                 };
-                const outcome = try self.tryMatches(&applier, .{ .screened = fact.expr });
-                if (outcome != .failed) return outcome;
-            }
-        };
-        if (goal.bridged != null) return .failed;
-        if (goal.read.len != 0 and try self.holdsOpen(goal.expr, goal.read)) return .failed;
-        // While it holds a cut its step passed on, only a fact closes it,
-        // until the search relaxes.
-        if (planned == null and goal.pass.len != 0 and !self.relaxed) {
-            if (try self.holdsOpen(goal.expr, goal.pass)) return .failed;
-        }
-        var held = std.ArrayListUnmanaged(u32).empty;
-        defer held.deinit(self.allocator);
-        const split = try self.heldShares(goal.expr, &held) orelse return self.expandRules(frame, goal.expr, close, below, planned);
-        // Without a set law, while another share of the split is open,
-        // binding the goal's now would guess how the bag divides: a rule's
-        // conclusion takes what it names of the bag instead, and its rest
-        // binder becomes a part too (`openParts`). Under a set law a
-        // share may take the whole bag, as below, which the others may
-        // hold too.
-        if (!split.bag.combiner.law.isIdempotent() and try self.othersOpen(split, held.items)) {
-            return self.expandRules(frame, goal.expr, close, below, planned);
-        }
-        // The rules see the goal with its shares bound: to what the other
-        // shares leave of the bag, or to the whole bag.
-        const rest = try self.remainder(split);
-        const whole = try split.bag.combiner.build(self.terms.theorem, split.bag.members);
-        for ([_]?ExprId{ rest, if (whole == rest) null else whole }) |candidate| {
-            const value = candidate orelse continue;
-            const start = self.wvars.mark();
-            defer self.wvars.rollback(start);
-            for (held.items) |idx| {
-                if (!try self.wvars.bind(idx, value)) break;
-            } else {
+                // Without a set law, while another share of the split is
+                // open, binding the goal's now would guess how the bag
+                // divides: a rule's conclusion takes what it names of the
+                // bag instead, and its rest binder becomes a part too
+                // (`openParts`). Under a set law a share may take the
+                // whole bag, as below, which the others may hold too.
+                if (!split.bag.combiner.law.isIdempotent() and try self.othersOpen(split, held.items)) {
+                    try self.startRules(expansion, goal.expr);
+                    expansion.at = .rules;
+                    continue;
+                }
+                // The rules see the goal with its shares bound: to what
+                // the other shares leave of the bag, or to the whole bag.
+                const rest = try self.remainder(split);
+                const whole = try split.bag.combiner.build(self.terms.theorem, split.bag.members);
+                expansion.shares = .{
+                    .held = try allocator.dupe(u32, held.items),
+                    .values = .{ rest, if (whole == rest) null else whole },
+                };
+                expansion.at = .shares;
+            },
+            .rules => return self.nextRule(expansion),
+            .shares => {
+                const shares = &expansion.shares;
+                if (shares.bound) |start| {
+                    if (try self.nextRule(expansion)) return true;
+                    expansion.path.expr = goal.expr;
+                    self.wvars.rollback(start);
+                    shares.bound = null;
+                }
+                if (shares.at == shares.values.len) return false;
+                shares.at += 1;
+                const value = shares.values[shares.at - 1] orelse continue;
+                const start = self.wvars.mark();
+                const fits = for (shares.held) |idx| {
+                    if (!try self.wvars.bind(idx, value)) break false;
+                } else true;
                 // With its shares bound, the goal may be one it was reached
                 // through, and the goals below it repeat it in this form:
                 // under an idempotent law a share may take the whole bag, so
                 // a safe rule could otherwise grow a goal without end.
-                const bound = try self.terms.resolveGoal(goal.expr);
-                if (planned == null and self.repeats(path, bound)) continue;
-                path.expr = bound;
-                defer path.expr = goal.expr;
-                const outcome = try self.expandRules(frame, bound, close, below, planned);
-                if (outcome != .failed) return outcome;
-            }
-        }
-        return .failed;
+                const bound = if (fits) try self.terms.resolveGoal(goal.expr) else goal.expr;
+                if (!fits or (expansion.planned == null and self.repeats(&expansion.path, bound))) {
+                    self.wvars.rollback(start);
+                    continue;
+                }
+                expansion.path.expr = bound;
+                shares.bound = start;
+                try self.startRules(expansion, bound);
+            },
+        };
     }
 
     /// Whether `expr` holds one of the wvars `list` unbound.
@@ -1292,133 +1682,139 @@ pub const Prover = struct {
         }
     };
 
-    /// Try the rules for `expr`, `frame`'s goal or the goal with its shares
-    /// bound, until one leads to a proof or a cut. The goal, its normal
-    /// form and the unfoldings of the last are each tried with the rules
-    /// for its head: each is a conversion, which the checker makes. A
-    /// goal to plan takes only the rule `planned`, whatever its role, at
-    /// no depth.
-    fn expandRules(
-        self: *Prover,
-        frame: *Frame,
-        expr: ExprId,
-        close: *const Agenda,
-        path: ?*const PathCell,
-        planned: ?*const Planned,
-    ) Error!Outcome {
-        const goal = frame.goal;
+    /// Start on the rules for `expr`, the goal or the goal with its shares
+    /// bound (`nextRule`). The goal, its normal form and the unfoldings of
+    /// the last are each tried with the rules for its head: each is a
+    /// conversion, which the checker makes.
+    fn startRules(self: *Prover, expansion: *Expansion, expr: ExprId) Error!void {
+        const allocator = self.records.allocator();
         var targets = std.ArrayListUnmanaged(ExprId).empty;
-        defer targets.deinit(self.allocator);
-        try targets.append(self.allocator, expr);
-        if (try self.terms.normalForm(expr)) |normal| try targets.append(self.allocator, normal);
-        while (try self.terms.unfold(targets.getLast())) |unfolded| try targets.append(self.allocator, unfolded);
-        const goal_sort = self.wvars.sortOf(expr);
-        var any_safe = false;
-        // Unsafe alternatives are tried after the closers and safe rules,
-        // those whose premises the facts might close first.
-        var alts = std.ArrayListUnmanaged(Alt).empty;
-        defer {
-            for (alts.items) |alt| if (alt.bindings) |bindings| self.allocator.free(bindings);
-            alts.deinit(self.allocator);
-        }
-        for (targets.items, 0..) |target, at| {
-            const head = self.terms.headOf(target);
-            const index = if (head) |id| self.catalog.indexes.getPtr(id) else null;
-            const scratch = try self.allocator.alloc(u64, if (index) |found| found.scratchLen() else 0);
-            defer self.allocator.free(scratch);
-            const by_head = Picked{
-                .rules = if (head) |id| self.catalog.forHead(id) else &.{},
-                .picks = if (index) |found| found.query(self.terms, target, scratch) else null,
+        try targets.append(allocator, expr);
+        if (try self.terms.normalForm(expr)) |normal| try targets.append(allocator, normal);
+        while (try self.terms.unfold(targets.getLast())) |unfolded| try targets.append(allocator, unfolded);
+        expansion.rules = .{ .targets = targets.items, .sort = self.wvars.sortOf(expr) };
+    }
+
+    /// Find the next rule to try on the goal, as `nextWay` does; false
+    /// when none is left. An unsafe rule's matches are only listed as they
+    /// come up (`Scorer`), and tried in their order once the closers and
+    /// safe rules are through, unless a safe rule applied. A goal to plan
+    /// takes only the rule `Expansion.planned`, whatever its role, at no
+    /// depth.
+    fn nextRule(self: *Prover, expansion: *Expansion) Error!bool {
+        const rules = &expansion.rules;
+        const frame = &expansion.frame;
+        const goal = frame.goal;
+        const planned = expansion.planned;
+        // A goal to plan is no goal of the path.
+        const path: ?*const PathCell = if (planned != null) goal.path else &expansion.path;
+        const allocator = self.records.allocator();
+        while (!rules.sorted) {
+            if (rules.target == rules.targets.len) {
+                if (rules.any_safe) return false;
+                std.mem.sort(Alt, rules.alts.items, {}, Alt.lessThan);
+                rules.sorted = true;
+                break;
+            }
+            const target = rules.targets[rules.target];
+            const lists = rules.lists orelse lists: {
+                const head = self.terms.headOf(target);
+                const index = if (head) |id| self.catalog.indexes.getPtr(id) else null;
+                const scratch = try allocator.alloc(u64, if (index) |found| found.scratchLen() else 0);
+                // A bare-binder or rewritten-head conclusion matches the
+                // goal as it stands; one headed by a definition that
+                // unfolds to the goal's head matches it unfolded.
+                var made = std.ArrayListUnmanaged(Picked).empty;
+                try made.append(allocator, .{
+                    .rules = if (head) |id| self.catalog.forHead(id) else &.{},
+                    .picks = if (index) |found| found.query(self.terms, target, scratch) else null,
+                });
+                try made.append(allocator, .{ .rules = if (rules.target == 0) self.catalog.forHead(catalog_mod.bare_head) else &.{} });
+                // Not where an earlier target, which this one unfolds, has
+                // that head: its rules were tried there.
+                if (head) |id| folds: for (self.catalog.foldsInto(id)) |def| {
+                    for (rules.targets[0..rules.target]) |earlier| if (self.terms.headOf(earlier) == def) continue :folds;
+                    try made.append(allocator, .{ .rules = self.catalog.forHead(def) });
+                };
+                rules.lists = made.items;
+                rules.list = 0;
+                break :lists made.items;
             };
-            // A bare-binder or rewritten-head conclusion matches the goal as
-            // it stands; one headed by a definition that unfolds to the
-            // goal's head matches it unfolded.
-            var lists = std.ArrayListUnmanaged(Picked).empty;
-            defer lists.deinit(self.allocator);
-            try lists.append(self.allocator, by_head);
-            try lists.append(self.allocator, .{ .rules = if (at == 0) self.catalog.forHead(catalog_mod.bare_head) else &.{} });
-            // Not where an earlier target, which this one unfolds, has that
-            // head: its rules were tried there.
-            if (head) |id| folds: for (self.catalog.foldsInto(id)) |def| {
-                for (targets.items[0..at]) |earlier| if (self.terms.headOf(earlier) == def) continue :folds;
-                try lists.append(self.allocator, .{ .rules = self.catalog.forHead(def) });
+            if (rules.list == lists.len) {
+                rules.lists = null;
+                rules.target += 1;
+                continue;
+            }
+            const from_bare = rules.list == 1;
+            const entry = lists[rules.list].next() orelse {
+                rules.list += 1;
+                continue;
             };
-            for (lists.items, 0..) |picked, list_idx| {
-                const from_bare = list_idx == 1;
-                var rules = picked;
-                while (rules.next()) |entry| {
-                    if (planned) |step| {
-                        if (entry != step.entry) continue;
-                    } else {
-                        if (entry.written_only) continue;
-                        if (self.closersOnly(goal) and entry.role != .closer) continue;
-                        switch (entry.role) {
-                            .closer, .bridge => {},
-                            .safe => {},
-                            .unsafe => {
-                                if (any_safe) break;
-                                if (goal.depth == 0) {
-                                    self.depth_cut = true;
-                                    break;
-                                }
-                            },
-                        }
-                    }
-                    const rule = entry.statement(self.context);
-                    // Such a conclusion matches only goals of its sort.
-                    switch (rule.concl) {
-                        .app => |app| if (from_bare and !std.mem.eql(u8, self.context.env.terms.items[app.term_id].ret_sort_name, goal_sort orelse break)) continue,
-                        .binder => |idx| if (!std.mem.eql(u8, rule.args[idx].sort_name, goal_sort orelse break)) continue,
-                    }
-                    if (planned == null and entry.role == .unsafe) {
-                        var scorer = Scorer{
-                            .prover = self,
-                            .entry = entry,
-                            .target = target,
-                            .alts = &alts,
-                            .mark = self.wvars.mark(),
-                        };
-                        _ = try self.terms.matchConclusion(rule, target, Scorer, &scorer);
-                        continue;
-                    }
-                    var applier = Applier{
-                        .prover = self,
-                        .frame = frame,
-                        .target = target,
-                        .how = .{ .rule = entry },
-                        .premise_depth = goal.depth,
-                        .close = close,
-                        .path = path,
-                        .plan = planned,
-                    };
-                    const outcome = try self.tryMatches(&applier, .{ .rule = rule });
-                    // One step leaves the premises to facts, so a safe
-                    // rule that matched says nothing of the others.
-                    if (planned == null and applier.matched and entry.role == .safe and !self.one_step) any_safe = true;
-                    if (outcome != .failed) return outcome;
+            if (planned) |step| {
+                if (entry != step.entry) continue;
+            } else {
+                if (entry.written_only) continue;
+                if (self.closersOnly(goal) and entry.role != .closer) continue;
+                // The rest of the list waits with it.
+                if (entry.role == .unsafe and (rules.any_safe or goal.depth == 0)) {
+                    if (!rules.any_safe) self.depth_cut = true;
+                    rules.list += 1;
+                    continue;
                 }
             }
-        }
-        if (any_safe) return .failed;
-        std.mem.sort(Alt, alts.items, {}, Alt.lessThan);
-        for (alts.items) |alt| {
-            var applier = Applier{
+            const rule = entry.statement(self.context);
+            // A bare-binder or rewritten-head conclusion matches only goals
+            // of its sort.
+            const sort: ?[]const u8 = switch (rule.concl) {
+                .app => |app| if (from_bare) self.context.env.terms.items[app.term_id].ret_sort_name else null,
+                .binder => |idx| rule.args[idx].sort_name,
+            };
+            if (sort) |name| {
+                const goal_sort = rules.sort orelse {
+                    rules.list += 1;
+                    continue;
+                };
+                if (!std.mem.eql(u8, name, goal_sort)) continue;
+            }
+            if (planned == null and entry.role == .unsafe) {
+                var scorer = Scorer{
+                    .prover = self,
+                    .entry = entry,
+                    .target = target,
+                    .alts = &rules.alts,
+                    .mark = self.wvars.mark(),
+                };
+                _ = try self.terms.matchConclusion(rule, target, Scorer, &scorer);
+                continue;
+            }
+            expansion.applier = .{
                 .prover = self,
                 .frame = frame,
-                .target = alt.target,
-                .how = .{ .rule = alt.entry },
-                .premise_depth = goal.depth - 1,
-                .close = close,
+                .target = target,
+                .how = .{ .rule = entry },
+                .premise_depth = goal.depth,
+                .close = &expansion.close,
                 .path = path,
-                .only = alt.index,
+                .plan = planned,
             };
-            const outcome = if (alt.bindings) |bindings|
-                try self.tryKept(&applier, bindings)
-            else
-                try self.tryMatches(&applier, .{ .rule = alt.entry.statement(self.context) });
-            if (outcome != .failed) return outcome;
+            expansion.against = .{ .rule = rule };
+            return true;
         }
-        return .failed;
+        if (rules.alt == rules.alts.items.len) return false;
+        const alt = rules.alts.items[rules.alt];
+        rules.alt += 1;
+        expansion.applier = .{
+            .prover = self,
+            .frame = frame,
+            .target = alt.target,
+            .how = .{ .rule = alt.entry },
+            .premise_depth = goal.depth - 1,
+            .close = &expansion.close,
+            .path = path,
+            .only = if (alt.bindings == null) alt.index else null,
+        };
+        expansion.against = if (alt.bindings) |bindings| .{ .kept = bindings } else .{ .rule = alt.entry.statement(self.context) };
+        return true;
     }
 
     /// One way an unsafe rule's conclusion matches a goal: the `index`th
@@ -1432,7 +1828,7 @@ pub const Prover = struct {
         index: usize,
         open: usize,
         /// The match's bindings when making it bound no wvar, so it
-        /// needs no redoing; owned by the prover's allocator.
+        /// needs no redoing; on `records`.
         bindings: ?[]const ?ExprId,
 
         fn lessThan(_: void, lhs: Alt, rhs: Alt) bool {
@@ -1494,11 +1890,10 @@ pub const Prover = struct {
             // So is one with postponed nodes, which it reports only then too.
             const kept = if (prover.wvars.mark() == self.mark and self.entry.shares.len == 0 and
                 prover.terms.postponed == null)
-                try prover.allocator.dupe(?ExprId, bindings)
+                try prover.records.allocator().dupe(?ExprId, bindings)
             else
                 null;
-            errdefer if (kept) |slice| prover.allocator.free(slice);
-            try self.alts.append(prover.allocator, .{
+            try self.alts.append(prover.records.allocator(), .{
                 .entry = self.entry,
                 .target = self.target,
                 .index = self.index,
@@ -1512,7 +1907,7 @@ pub const Prover = struct {
 
     /// The matcher's sink: sets up each way of closing a goal while its
     /// witness bindings hold, and stops at the first that applies, for
-    /// `tryMatches` to run once the matcher has returned.
+    /// the run to go on with once the matcher has returned (`matchNext`).
     const Applier = struct {
         prover: *Prover,
         frame: *Frame,
@@ -1529,15 +1924,13 @@ pub const Prover = struct {
         matched: bool = false,
         /// The match that stopped the enumeration, set up.
         made: ?*const Attempt = null,
-        /// The matches reported so far, and those of them tried in an
-        /// earlier enumeration, which this one passes over.
-        seen: usize = 0,
-        skip: usize = 0,
+        /// The enumeration in progress, and the matches tried before it,
+        /// which it passes over.
+        tally: Tally = undefined,
+        tried: usize = 0,
         /// The one match to apply, by its place in the enumeration
         /// (`Alt.index`); null for every match.
         only: ?usize = null,
-        /// The work counters when the enumeration began.
-        began: types.Ticks = undefined,
         /// The cut wvars the step leaves open: the goal's, when the match
         /// left them unbound, and the ones it invented.
         pass: []const u32 = &.{},
@@ -1574,20 +1967,14 @@ pub const Prover = struct {
         }
 
         pub fn match(self: *Applier, bindings: []const ?ExprId) ProveError!bool {
-            const at = self.seen;
-            self.seen += 1;
-            if (at < self.skip) {
-                // The matches up to here were found, and charged, before.
-                if (at + 1 == self.skip) self.began.restore();
-                return false;
-            }
-            if (self.only) |index| if (at != index) return false;
+            if (self.tally.passes()) return false;
+            if (self.only) |index| if (self.tally.seen - 1 != index) return false;
             self.made = (try self.prover.prepare(self, bindings)) orelse return false;
             return true;
         }
     };
 
-    /// What `tryMatches` matches an applier's target against.
+    /// What an applier's target is matched against.
     const Against = union(enum) {
         /// A fact (`Terms.unify`).
         fact: ExprId,
@@ -1595,48 +1982,92 @@ pub const Prover = struct {
         screened: ExprId,
         /// A rule's conclusion (`Terms.matchConclusion`).
         rule: *const RuleDecl,
+        /// Nothing: the bindings of a match of its rule made already
+        /// (`Alt.bindings`), its only one to try.
+        kept: []const ?ExprId,
     };
 
-    /// Try each way `against` fits `applier`'s target until one leads to a
-    /// proof or a cut. A match is set up while the matcher reports it and
-    /// run once the matcher has returned, so no match stays on the stack
-    /// for the rest of the proof. The next match is found by matching
-    /// again and passing over those tried, which costs time but no ticks:
-    /// the search is charged for each match once.
-    fn tryMatches(self: *Prover, applier: *Applier, against: Against) Error!Outcome {
+    /// Go on with the next way of proving `solving`'s goal: the premises
+    /// of the step being tried in another order (`Attempt.firsts`), the
+    /// next match of its rule or fact that sets up, or the first of the
+    /// next rule or fact; when none is left the goal fails (`giveUp`).
+    fn tryNext(self: *Prover, solving: *Solving) Error!Move {
+        const expansion = &solving.stage.expanded;
+        const applier = &expansion.applier;
         while (true) {
-            const start = self.wvars.mark();
-            defer self.wvars.rollback(start);
-            const records = self.records.mark();
-            // Out of line: inlined, it grows this frame, which each step
-            // of a proof adds to the stack (`charge`).
-            defer @call(.never_inline, ArenaAllocator.rewind, .{ &self.records, records });
-            applier.seen = 0;
-            applier.began = .now();
-            const stopped = switch (against) {
-                .fact => |fact| try self.terms.unify(fact, applier.target, Applier, applier),
-                .screened => |fact| try self.terms.unifyScreened(fact, applier.target, Applier, applier),
-                .rule => |rule| try self.terms.matchConclusion(rule, applier.target, Applier, applier),
-            };
-            std.debug.assert(applier.seen >= applier.skip);
-            if (!stopped) return .failed;
-            applier.skip = applier.seen;
-            const outcome = try self.attempt(applier, applier.made.?);
-            if (outcome != .failed) return outcome;
+            if (expansion.trying) {
+                if (applier.made) |made| {
+                    // Another premise holding a cut of the first may be the
+                    // one whose fact fixes it: `le_trans_ax`'s `y` in
+                    // `suc a ≤ y` and `y ≤ c` is `suc b` when `suc b ≤ c`
+                    // is a fact and `suc a ≤ b` is the only one for the
+                    // first. Or whose rule does: `eqmp`'s `P` in `P ⇔ Q`
+                    // and `P` is `a = a` by `bineq1` when the fact `a = b`
+                    // that `P` guessed fails.
+                    if (expansion.first < made.firsts.len) {
+                        const first = made.firsts[expansion.first];
+                        expansion.first += 1;
+                        const order = try self.records.allocator().alloc(usize, made.order.len);
+                        order[0] = first;
+                        var at: usize = 1;
+                        for (made.order) |idx| {
+                            if (idx == first) continue;
+                            order[at] = idx;
+                            at += 1;
+                        }
+                        return .{ .on = try self.premiseAgenda(applier, made, order) };
+                    }
+                    if (made.split) |split| self.splits = split.outer;
+                    applier.made = null;
+                    self.wvars.rollback(expansion.start);
+                    self.records.rewind(expansion.records);
+                }
+                if (try self.matchNext(expansion)) |made| {
+                    if (made.split) |split| self.splits = split;
+                    expansion.first = 0;
+                    self.hold(&solving.choice);
+                    return .{ .on = try self.premiseAgenda(applier, made, made.order) };
+                }
+                expansion.trying = false;
+                // One step leaves the premises to facts, so a safe rule
+                // that matched says nothing of the others.
+                if (expansion.planned == null and applier.matched and applier.how == .rule and
+                    applier.how.rule.role == .safe and !self.one_step) expansion.rules.any_safe = true;
+            }
+            if (!try self.nextWay(solving)) return self.giveUp(solving);
+            expansion.trying = true;
         }
     }
 
-    /// Try `applier`'s step with the bindings of a match made already
-    /// (`Alt.bindings`). No match is in force here, and a kept match
-    /// postponed and invented nothing.
-    fn tryKept(self: *Prover, applier: *Applier, bindings: []const ?ExprId) Error!Outcome {
-        std.debug.assert(self.terms.postponed == null and self.terms.invented == null);
-        const start = self.wvars.mark();
-        defer self.wvars.rollback(start);
-        const records = self.records.mark();
-        defer @call(.never_inline, ArenaAllocator.rewind, .{ &self.records, records });
-        const made = (try self.prepare(applier, bindings)) orelse return .failed;
-        return self.attempt(applier, made);
+    /// Set up the next match of the way being tried that applies
+    /// (`prepare`), with its bindings in force; null when no match is
+    /// left, and then nothing is bound. The matcher reports the match
+    /// while it runs and has returned by the time the run goes on, so no
+    /// match stays on the call stack for the rest of the proof (`Tally`).
+    fn matchNext(self: *Prover, expansion: *Expansion) Error!?*const Attempt {
+        const applier = &expansion.applier;
+        expansion.start = self.wvars.mark();
+        expansion.records = self.records.mark();
+        applier.tally = .after(applier.tried);
+        const stopped = switch (expansion.against) {
+            .fact => |fact| try self.terms.unify(fact, applier.target, Applier, applier),
+            .screened => |fact| try self.terms.unifyScreened(fact, applier.target, Applier, applier),
+            .rule => |rule| try self.terms.matchConclusion(rule, applier.target, Applier, applier),
+            .kept => |bindings| kept: {
+                // No match is in force here, and a kept match postponed
+                // and invented nothing.
+                std.debug.assert(self.terms.postponed == null and self.terms.invented == null);
+                break :kept applier.tried == 0 and try applier.match(bindings);
+            },
+        };
+        std.debug.assert(expansion.against == .kept or applier.tally.seen >= applier.tried);
+        if (!stopped) {
+            self.wvars.rollback(expansion.start);
+            self.records.rewind(expansion.records);
+            return null;
+        }
+        applier.tried = applier.tally.seen;
+        return applier.made.?;
     }
 
     /// Set up the applier's step as the proof of its goal, with `bindings`
@@ -1864,36 +2295,6 @@ pub const Prover = struct {
         return made;
     }
 
-    /// Run the premises of the step `made` sets up, then the rest of the
-    /// agenda.
-    fn attempt(self: *Prover, applier: *const Applier, made: *const Attempt) Error!Outcome {
-        if (made.split) |split| self.splits = split;
-        defer if (made.split) |split| {
-            self.splits = split.outer;
-        };
-        const outcome = try self.runPremises(applier, made.exprs, made.order, made.children, made.after, made.abstract);
-        if (outcome != .failed) return outcome;
-        // Another premise holding a cut of the first may be the one whose
-        // fact fixes it: `le_trans_ax`'s `y` in `suc a ≤ y` and `y ≤ c` is
-        // `suc b` when `suc b ≤ c` is a fact and `suc a ≤ b` is the only
-        // one for the first. Or whose rule does: `eqmp`'s `P` in `P ⇔ Q`
-        // and `P` is `a = a` by `bineq1` when the fact `a = b` that `P`
-        // guessed fails.
-        const reordered = try self.records.allocator().alloc(usize, made.order.len);
-        for (made.firsts) |first| {
-            reordered[0] = first;
-            var at: usize = 1;
-            for (made.order) |idx| {
-                if (idx == first) continue;
-                reordered[at] = idx;
-                at += 1;
-            }
-            const retried = try self.runPremises(applier, made.exprs, reordered, made.children, made.after, made.abstract);
-            if (retried != .failed) return retried;
-        }
-        return .failed;
-    }
-
     /// Hold a step to the values its line writes for its binders
     /// (`plan.bindings`), given the step's binder values `full`. A binder
     /// still an unbound wvar takes its value now, in the one way it can; any
@@ -2000,25 +2401,22 @@ pub const Prover = struct {
 
     /// The premises of a step are proved: its postponed node `made`,
     /// instantiated and in normal form, must unify with its goal node.
-    fn check(self: *Prover, made: *const Check, next: ?*const Agenda) Error!Outcome {
-        const start = self.wvars.mark();
-        defer self.wvars.rollback(start);
+    /// Stops at the first unifier `tally` does not pass, which stays in
+    /// force.
+    fn check(self: *Prover, made: *const Check, tally: *Tally) Error!bool {
         const instance = self.terms.instantiate(made.template, made.values) catch |err| switch (err) {
-            error.Unsupported => return .failed,
+            error.Unsupported => return false,
             else => |e| return e,
         };
         const resolved = try self.terms.resolveGoal(instance);
-        var continuer = Continuer{ .prover = self, .next = next };
         const normal = (try self.terms.normalForm(resolved)) orelse resolved;
         // A substitution of a term still open has no normal form yet; the
         // one taken over stand-ins binds what the goal fixes.
         if (try self.wvars.holdsWVar(normal)) if (try self.terms.openNormalForm(normal)) |open| {
-            var verifier = Verifier{ .prover = self, .instance = resolved, .goal = made.goal, .continuer = &continuer };
-            _ = try self.terms.unify(open, made.goal, Verifier, &verifier);
-            return continuer.outcome;
+            var verifier = Verifier{ .prover = self, .instance = resolved, .goal = made.goal, .tally = tally };
+            return self.terms.unify(open, made.goal, Verifier, &verifier);
         };
-        _ = try self.terms.unify(normal, made.goal, Continuer, &continuer);
-        return continuer.outcome;
+        return self.terms.unify(normal, made.goal, Tally, tally);
     }
 
     /// The premises of an abstraction's step are proved: the checker's
@@ -2026,9 +2424,9 @@ pub const Prover = struct {
     /// hole's eigenvariable at each site of the plugs. A side or plug
     /// still holding a wvar would make the walk guess, so the step fails
     /// then.
-    fn abstractTarget(self: *Prover, made: *const Abstract, next: ?*const Agenda) Error!Outcome {
+    fn abstractTarget(self: *Prover, made: *const Abstract) Error!bool {
         const decl = made.abstraction.decl;
-        if (!try self.inputsFixed(decl, made.values, &.{})) return .failed;
+        if (!try self.inputsFixed(decl, made.values, &.{})) return false;
         const bindings = try self.allocator.alloc(?ExprId, made.abstraction.view.num_binders);
         defer self.allocator.free(bindings);
         @memset(bindings, null);
@@ -2036,16 +2434,12 @@ pub const Prover = struct {
         bindings[decl.hole_view_idx] = made.values[decl.hole_view_idx];
         const value = (DerivedBindings.abstractAsIs(self.terms.theorem, self.context.env, decl, bindings) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            else => return .failed,
-        }) orelse return .failed;
-        const start = self.wvars.mark();
-        defer self.wvars.rollback(start);
+            else => return false,
+        }) orelse return false;
         // A line may have written the target (`pinWritten`).
         const target = self.wvars.resolve(made.values[decl.target_view_idx]);
-        if (self.wvars.of(target)) |idx| {
-            if (!try self.wvars.bind(idx, value)) return .failed;
-        } else if (target != value) return .failed;
-        return self.run(next);
+        if (self.wvars.of(target)) |idx| return self.wvars.bind(idx, value);
+        return target == value;
     }
 
     /// The premises of a step whose witnesses `reads` have no syntactic
@@ -2054,14 +2448,12 @@ pub const Prover = struct {
     /// pattern still holding a wvar would make the reading a guess, so the
     /// step fails then. A pattern that accepts the source without showing
     /// the hole leaves the witness to close-out.
-    fn readBack(self: *Prover, reads: []const Recover, next: ?*const Agenda) Error!Outcome {
-        const start = self.wvars.mark();
-        defer self.wvars.rollback(start);
+    fn readBack(self: *Prover, reads: []const Recover) Error!bool {
         for (reads) |read| {
             const source = try self.terms.resolveGoal(read.source);
             const pattern = try self.terms.resolveGoal(read.values[read.witness.pattern]);
             const hole = self.wvars.resolve(read.values[read.witness.hole]);
-            if (try self.wvars.holdsWVar(source) or try self.wvars.holdsWVar(pattern) or self.wvars.of(hole) != null) return .failed;
+            if (try self.wvars.holdsWVar(source) or try self.wvars.holdsWVar(pattern) or self.wvars.of(hole) != null) return false;
             const reading = DerivedBindings.concreteRecoverCandidate(
                 self.terms.theorem,
                 self.context.env,
@@ -2073,19 +2465,19 @@ pub const Prover = struct {
                 false,
             ) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
-                else => return .failed,
+                else => return false,
             };
             const value = switch (reading) {
                 .found => |found| found,
                 .vacuous => continue,
-                .none => return .failed,
+                .none => return false,
             };
             const target = self.wvars.resolve(read.values[read.witness.arg]);
             if (self.wvars.of(target)) |idx| {
-                if (!try self.wvars.bind(idx, value)) return .failed;
-            } else if (target != value) return .failed;
+                if (!try self.wvars.bind(idx, value)) return false;
+            } else if (target != value) return false;
         }
-        return self.run(next);
+        return true;
     }
 
     /// The wvars a step by `decl` reads (`walkInputs`), on `records`.
@@ -2153,7 +2545,7 @@ pub const Prover = struct {
         prover: *Prover,
         instance: ExprId,
         goal: ExprId,
-        continuer: *Continuer,
+        tally: *Tally,
 
         pub const Error = ProveError;
 
@@ -2163,9 +2555,8 @@ pub const Prover = struct {
             const resolved = try terms.resolveGoal(self.instance);
             const normal = (try terms.normalForm(resolved)) orelse resolved;
             const open = if (try wvars.holdsWVar(normal)) (try terms.openNormalForm(normal)) orelse normal else normal;
-            if (open == normal) return terms.unify(normal, self.goal, Continuer, self.continuer);
+            if (open == normal) return terms.unify(normal, self.goal, Tally, self.tally);
             const mark = wvars.mark();
-            defer wvars.rollback(mark);
             var bound = std.ArrayListUnmanaged(ExprId).empty;
             defer bound.deinit(self.prover.allocator);
             try wvars.collectBound(self.prover.allocator, resolved, &bound);
@@ -2173,51 +2564,35 @@ pub const Prover = struct {
             defer held.deinit(self.prover.allocator);
             try wvars.collectUnbound(self.prover.allocator, normal, &held);
             for (held.items) |idx| try wvars.narrowCapture(idx, bound.items);
-            return terms.unify(open, self.goal, Continuer, self.continuer);
+            // The unifier the tally stops at stays in force, and so does
+            // what it stands on.
+            const stopped = try terms.unify(open, self.goal, Tally, self.tally);
+            if (!stopped) wvars.rollback(mark);
+            return stopped;
         }
     };
 
-    /// The unifier's sink that runs the rest of the agenda.
-    const Continuer = struct {
-        prover: *Prover,
-        next: ?*const Agenda,
-        outcome: Outcome = .failed,
-
-        pub const Error = ProveError;
-
-        pub fn match(self: *Continuer, _: []const ?ExprId) ProveError!bool {
-            self.outcome = try self.prover.run(self.next);
-            return self.outcome != .failed;
-        }
-    };
-
-    /// Run the premises `exprs` in `order`, then `next`; the cells are on
-    /// `records`.
-    fn runPremises(
-        self: *Prover,
-        applier: *const Applier,
-        exprs: []const ExprId,
-        order: []const usize,
-        children: []?*const Node,
-        next: *const Agenda,
-        abstract: ?*const Abstract,
-    ) Error!Outcome {
+    /// The agenda that proves the premises of the step `made` sets up, in
+    /// `order`, and then goes on as the step says (`Attempt.after`); the
+    /// cells are on `records`.
+    fn premiseAgenda(self: *Prover, applier: *const Applier, made: *const Attempt, order: []const usize) Error!*const Agenda {
         const allocator = self.records.allocator();
+        const exprs = made.exprs;
         const cells = try allocator.alloc(Agenda, exprs.len);
         // An abstraction's inputs are checked after each premise against
         // those still to come.
-        const ready_cells = try allocator.alloc(Agenda, if (abstract != null) exprs.len else 0);
+        const ready_cells = try allocator.alloc(Agenda, if (made.abstract != null) exprs.len else 0);
         const ordered = try allocator.alloc(ExprId, ready_cells.len);
         for (ordered, 0..) |*expr, at| expr.* = exprs[order[at]];
         const readies = try allocator.alloc(Ready, ready_cells.len);
-        var head = next;
+        var head = made.after;
         var at = exprs.len;
         while (at > 0) {
             at -= 1;
             const idx = order[at];
             // After the last premise, the abstraction itself checks them.
-            if (abstract) |made| if (at + 1 < exprs.len) {
-                readies[at] = .{ .abstract = made, .rest = ordered[at + 1 ..] };
+            if (made.abstract) |abstract| if (at + 1 < exprs.len) {
+                readies[at] = .{ .abstract = abstract, .rest = ordered[at + 1 ..] };
                 ready_cells[at] = .{ .item = .{ .ready = &readies[at] }, .next = head };
                 head = &ready_cells[at];
             };
@@ -2225,7 +2600,7 @@ pub const Prover = struct {
                 .item = .{ .goal = .{
                     .expr = exprs[idx],
                     .depth = applier.premise_depth,
-                    .slot = &children[idx],
+                    .slot = &made.children[idx],
                     .path = applier.path,
                     .bridged = if (applier.bridges()) applier.target else null,
                     .pass = applier.pass,
@@ -2241,7 +2616,7 @@ pub const Prover = struct {
             cell.* = .{ .item = .{ .pin = pin }, .next = head };
             head = cell;
         }
-        return self.run(head);
+        return head;
     }
 
     /// The order to prove the premises `exprs` in, as indices into `order`.
@@ -2439,19 +2814,17 @@ pub const Prover = struct {
     /// is held by its argument only under the argument's own binders,
     /// which the checker's `@freshen` renames. One still unnamed is kept
     /// out of the argument altogether.
-    fn keptFree(self: *Prover, frees: []const Free, next: ?*const Agenda) Error!Outcome {
-        const start = self.wvars.mark();
-        defer self.wvars.rollback(start);
+    fn keptFree(self: *Prover, frees: []const Free) Error!bool {
         for (frees) |free| {
             const variable = self.wvars.resolve(free.eigen);
             if (self.wvars.of(variable)) |idx| {
-                if (!try self.wvars.bar(idx, &.{free.value})) return .failed;
+                if (!try self.wvars.bar(idx, &.{free.value})) return false;
                 continue;
             }
-            if (self.terms.holdsFree(free.value, variable)) return .failed;
+            if (self.terms.holdsFree(free.value, variable)) return false;
             try self.terms.keepOut(free.value, variable);
         }
-        return self.run(next);
+        return true;
     }
 
     /// Whether a goal whose unbound cut wvars were `cuts` has none, or the
@@ -2590,15 +2963,15 @@ pub const Prover = struct {
     /// `order`, extended by each split on the chain whose unbound shares it
     /// holds: which of the goal's wvars those are, the values of the bound
     /// ones, the bag's members and the ones its template took. What the
-    /// goal's rules see (`expand`) and the checks its steps make
+    /// goal's rules see (`nextWay`) and the checks its steps make
     /// (`sharesFit`) depend on no more. Null when the shares do not fit
     /// now, or a member or bound share of a split holds a wvar, which the
     /// goal's search might bind.
     fn sharedKey(self: *Prover, key: []const u8, order: []const u32) Error!?[]const u8 {
         if (!try self.sharesFit()) return null;
+        const allocator = self.records.allocator();
         var out = std.ArrayListUnmanaged(u8).empty;
-        errdefer out.deinit(self.allocator);
-        try out.appendSlice(self.allocator, key);
+        try out.appendSlice(allocator, key);
         var at = self.splits;
         while (at) |split| : (at = split.outer) {
             var holds = false;
@@ -2608,27 +2981,21 @@ pub const Prover = struct {
             for (split.shares) |idx| {
                 if (self.wvars.vars.items[idx].value) |value| {
                     const resolved = try self.terms.resolveGoal(value);
-                    if (try self.wvars.holdsWVar(resolved)) {
-                        out.deinit(self.allocator);
-                        return null;
-                    }
-                    if (holds) try appendTagged(self.allocator, &out, 'v', resolved);
+                    if (try self.wvars.holdsWVar(resolved)) return null;
+                    if (holds) try appendTagged(allocator, &out, 'v', resolved);
                 } else if (holds) {
                     const pos: u32 = if (std.mem.indexOfScalar(u32, order, idx)) |found| @intCast(found) else std.math.maxInt(u32);
-                    try appendTagged(self.allocator, &out, 'h', pos);
+                    try appendTagged(allocator, &out, 'h', pos);
                 }
             }
             for (split.bag.members) |member| {
                 const resolved = try self.terms.resolveGoal(member);
-                if (try self.wvars.holdsWVar(resolved)) {
-                    out.deinit(self.allocator);
-                    return null;
-                }
-                if (holds) try appendTagged(self.allocator, &out, 'm', resolved);
+                if (try self.wvars.holdsWVar(resolved)) return null;
+                if (holds) try appendTagged(allocator, &out, 'm', resolved);
             }
-            if (holds) try appendTagged(self.allocator, &out, 't', split.bag.taken);
+            if (holds) try appendTagged(allocator, &out, 't', split.bag.taken);
         }
-        return try out.toOwnedSlice(self.allocator);
+        return out.items;
     }
 
     fn appendTagged(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8), tag: u8, value: anytype) Error!void {
@@ -2660,7 +3027,7 @@ pub const Prover = struct {
     /// settled like a share. Under a set law shares may overlap, so it is
     /// no part the others leave. Kept out of line, as are `remainder` and
     /// `left`, so their member bags are not part of the frames that stay
-    /// live while the proof goes on (`expand`, `settle`).
+    /// live while the proof goes on (`nextWay`, `settle`).
     noinline fn openParts(self: *Prover, split: *const Split, out: *std.ArrayListUnmanaged(u32)) Error!void {
         for (split.shares) |idx| {
             if (self.wvars.vars.items[idx].value == null) try out.append(self.allocator, idx);
@@ -2699,7 +3066,7 @@ pub const Prover = struct {
 
     /// The members the unbound wvar `idx` may take, into `out`, with its
     /// bag's combiner: those the remainder holds (`left`). Null when `idx`
-    /// is no open part of a split, its bag has a set law (`expand`), or a
+    /// is no open part of a split, its bag has a set law (`nextWay`), or a
     /// bound share holds more than the bag has.
     fn shareMembers(self: *Prover, idx: u32, out: *AcuiBag.ExprBag) Error!?AcuiBag.Combiner {
         const split = try self.splitOf(idx) orelse return null;
@@ -2824,9 +3191,7 @@ pub const Prover = struct {
     /// bag member as it stands is one once it unifies with one: a fact may
     /// name the variable a step's eigenvariable in the bag becomes
     /// (`dvd_elim`'s `k` in `y = x * k`).
-    fn settle(self: *Prover, split: *const Split, next: ?*const Agenda) Error!Outcome {
-        const start = self.wvars.mark();
-        defer self.wvars.rollback(start);
+    fn settle(self: *Prover, split: *const Split, next: ?*const Agenda) Error!Move {
         var open = std.ArrayListUnmanaged(u32).empty;
         defer open.deinit(self.allocator);
         while (true) {
@@ -2840,42 +3205,40 @@ pub const Prover = struct {
         var members: AcuiBag.ExprBag = .{};
         for (bag.members) |member| _ = members.append(try self.terms.resolveGoal(member));
         var strays = std.ArrayListUnmanaged(ExprId).empty;
-        defer strays.deinit(self.allocator);
         for (split.shares) |idx| {
             const value = try self.terms.resolveGoal(self.wvars.vars.items[idx].expr);
             var held: AcuiBag.ExprBag = undefined;
             try self.terms.bagMembers(bag.combiner, value, &held);
             for (held.slice()) |member| {
-                if (std.mem.indexOfScalar(ExprId, members.slice(), member) == null) try strays.append(self.allocator, member);
+                if (std.mem.indexOfScalar(ExprId, members.slice(), member) == null) try strays.append(self.records.allocator(), member);
             }
         }
-        return self.placeStrays(split, strays.items, next);
+        // With no stray to place there is one way to go on, and no choice.
+        if (strays.items.len == 0) return if (try self.holdsRest(split)) .{ .on = next } else .failed;
+        return self.unifyFirst(.{ .strays = .{ .split = split, .list = strays.items } }, next);
     }
 
     /// Unify each share member in `strays` with a member of `split`'s bag,
     /// each way in turn, then check that the shares hold every member the
-    /// template's own members did not take and run `next`.
-    fn placeStrays(self: *Prover, split: *const Split, strays: []const ExprId, next: ?*const Agenda) Error!Outcome {
+    /// template's own members did not take. Stops at the first way `tally`
+    /// does not pass, which stays in force.
+    fn placeStrays(self: *Prover, split: *const Split, strays: []const ExprId, tally: *Tally) Error!bool {
         const bag = split.bag;
-        if (strays.len == 0) {
-            if (!try self.holdsRest(split)) return .failed;
-            return self.run(next);
-        }
+        if (strays.len == 0) return try self.holdsRest(split) and !tally.passes();
         // An earlier placement may have made it a member already.
         const stray = try self.terms.resolveGoal(strays[0]);
         for (bag.members) |member| {
-            if (try self.terms.resolveGoal(member) == stray) return self.placeStrays(split, strays[1..], next);
+            if (try self.terms.resolveGoal(member) == stray) return self.placeStrays(split, strays[1..], tally);
         }
         const open = try self.wvars.holdsWVar(stray);
         for (bag.members) |raw| {
             const member = try self.terms.resolveGoal(raw);
             // Two distinct ground members never unify.
             if (!open and !try self.wvars.holdsWVar(member)) continue;
-            var placer = Placer{ .prover = self, .split = split, .rest = strays[1..], .next = next };
-            _ = try self.terms.unify(stray, member, Placer, &placer);
-            if (placer.outcome != .failed) return placer.outcome;
+            var placer = Placer{ .prover = self, .split = split, .rest = strays[1..], .tally = tally };
+            if (try self.terms.unify(stray, member, Placer, &placer)) return true;
         }
-        return .failed;
+        return false;
     }
 
     /// The unifier's sink that places the rest of a split's strays.
@@ -2883,16 +3246,37 @@ pub const Prover = struct {
         prover: *Prover,
         split: *const Split,
         rest: []const ExprId,
-        next: ?*const Agenda,
-        outcome: Outcome = .failed,
+        tally: *Tally,
 
         pub const Error = ProveError;
 
         pub fn match(self: *Placer, _: []const ?ExprId) ProveError!bool {
-            self.outcome = try self.prover.placeStrays(self.split, self.rest, self.next);
-            return self.outcome != .failed;
+            return self.prover.placeStrays(self.split, self.rest, self.tally);
         }
     };
+
+    /// Go on with the first unifier of `of`, then `next`, leaving a
+    /// choice for its others.
+    fn unifyFirst(self: *Prover, of: Unifier.Of, next: ?*const Agenda) Error!Move {
+        return self.unifyNext(try self.push(.{ .unifier = .{ .of = of, .next = next } }));
+    }
+
+    /// Go on with the next unifier of the innermost choice, `choice`: the
+    /// unification is made again and stops at the first unifier not tried
+    /// yet (`Tally`), which stays in force.
+    fn unifyNext(self: *Prover, choice: *Choice) Error!Move {
+        const unifier = &choice.what.unifier;
+        var tally = Tally.after(unifier.tried);
+        const stopped = switch (unifier.of) {
+            .pin => |pin| try self.terms.unify(pin.value, pin.written, Tally, &tally),
+            .check => |made| try self.check(made, &tally),
+            .strays => |strays| try self.placeStrays(strays.split, strays.list, &tally),
+        };
+        std.debug.assert(tally.seen >= unifier.tried);
+        if (!stopped) return self.fail();
+        unifier.tried = tally.seen;
+        return .{ .on = unifier.next };
+    }
 
     /// Fill `entry`'s cuts in `full`: a fresh wvar for each γ, an
     /// eigenvariable introduced at `goal` for each δ. A γ cut that depends

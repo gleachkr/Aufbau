@@ -16,7 +16,7 @@ const options = @import("./options.zig");
 const ParamValue = @import("../../tactic/api.zig").ParamValue;
 
 /// What ended the whole call early, if anything.
-pub const Stop = enum { none, budget, stack };
+pub const Stop = enum { none, budget, nesting, memory };
 
 pub const MissReport = struct {
     stop: Stop,
@@ -34,8 +34,10 @@ pub const MissReport = struct {
     pub fn of(counters: *const types.SearchCounters) MissReport {
         const core_end = counters.core_end;
         return .{
-            .stop = if (core_end == .stack)
-                .stack
+            .stop = if (core_end == .nesting)
+                .nesting
+            else if (core_end == .memory)
+                .memory
             else if (counters.work_budget_exhausted)
                 .budget
             else
@@ -95,7 +97,7 @@ pub const Retry = struct {
 };
 
 /// The parameters an `auto?` retry should raise after a miss, or null when
-/// no parameter can help: the stack guard stopped it, the search core never
+/// no parameter can help: a guard stopped it, the search core never
 /// ran or exhausted its space, or every limit that was hit is
 /// already at its maximum.
 ///
@@ -104,7 +106,7 @@ pub const Retry = struct {
 /// search core goes deeper by itself. The budget doubles when the budget ran
 /// out or the depth grows, since a deeper search spends more of it.
 pub fn retryFor(report: MissReport, gen: options.GenerateOptions) ?Retry {
-    if (report.stop == .stack or !report.core_ran or report.exhausted) return null;
+    if (report.stop == .nesting or report.stop == .memory or !report.core_ran or report.exhausted) return null;
     var retry = Retry{};
     const depth = gen.defaultDepth();
     if (!report.truncated() or (gen.max_depth != null and report.searchedBelowDepthLimit(depth))) {

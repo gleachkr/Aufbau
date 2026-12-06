@@ -416,9 +416,13 @@ distinguishes the cases, because they call for different responses:
   below it in full, the report adds "Every depth below N was searched", and
   the retry raises depth too. The report then suggests the retry, e.g.
   `try 'auto? (depth: 8, budget: 6)'`.
-- **"stopped by the call-stack guard …"**: one branch recursed deep
-  enough to risk the process stack. No parameter raises this guard; try
-  a smaller goal or prove an intermediate lemma first.
+- **"stopped by the nesting guard …"**: one branch of the search nested
+  more than 512 goals deep, or found a proof nested deeper than the
+  checker can check. No parameter raises this guard; try a smaller goal or
+  prove an intermediate lemma first.
+- **"stopped by the memory guard …"**: the goals the search had open and
+  the proofs it remembered took more than 256 MiB. No parameter raises
+  this guard either, and the advice is the same.
 
 In an editor, a failed `auto?` with a suggested retry also offers a
 **Retry with …** code action. It rewrites the placeholder's parameters to

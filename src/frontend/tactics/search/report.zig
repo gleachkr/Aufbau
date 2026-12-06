@@ -123,20 +123,29 @@ fn writeStatusDetail(
             }
         },
         .budget_exhausted => {
-            if (report.stop == .stack) {
-                // No user-tunable parameter raises this bound (it protects
-                // the process stack itself), so the actionable advice is to
-                // shrink the search, not to grow a budget.
+            if (report.stop == .nesting or report.stop == .memory) {
+                // No user-tunable parameter raises these bounds (safety
+                // bounds, `GenerateOptions.guards`), so the actionable
+                // advice is to shrink the search, not to grow a budget.
                 try w.print(
-                    "stopped by the call-stack guard at depth {d}",
-                    .{counters.gen_last_depth},
+                    "stopped by the {s} guard at depth {d}",
+                    .{ @tagName(report.stop), counters.gen_last_depth },
                 );
                 if (gen.coreDepth()) |limit| try w.print(" of {d}", .{limit});
+                if (report.stop == .nesting) try w.print(
+                    ": one branch of the search nested too deep (more " ++
+                        "than {d} goals, or more than the checker can " ++
+                        "check)",
+                    .{gen.guards.nesting},
+                ) else try w.print(
+                    ": the search held more than {d} MiB of open goals " ++
+                        "and remembered proofs",
+                    .{gen.guards.memory / (1024 * 1024)},
+                );
                 try w.writeAll(
-                    ": one search branch recursed deep enough to risk " ++
-                        "exhausting the process stack and was abandoned. A " ++
-                        "proof may still exist — try a smaller goal or prove " ++
-                        "an intermediate lemma first.",
+                    " and the search was abandoned. A proof may still " ++
+                        "exist — try a smaller goal or prove an " ++
+                        "intermediate lemma first.",
                 );
             } else {
                 // Every limit that was hit, not just the first: they bind

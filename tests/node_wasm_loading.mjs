@@ -355,42 +355,57 @@ assert.ok(
     JSON.stringify(afterOutput),
 );
 
-// A goal too deep for the engine's call stack is a miss, rather than a trap
-// that kills the instance.
-const deepTheory = ["delimiter $ ( ) $;", "provable sort wff;", "term F: wff;"];
-for (let i = 0; i < 3000; i++) deepTheory.push("term c" + i + ": wff;");
-for (let i = 0; i < 2999; i++) {
-  deepTheory.push("axiom s" + i + ": $ c" + (i + 1) + " $ > $ c" + i + " $;");
-}
-deepTheory.push("axiom last: $ F $ > $ c2999 $;");
-deepTheory.push("theorem deep: $ F $ > $ c0 $;");
-const deepProof = "deep\n----\nl1: $ c0 $ by auto?\n";
-for (const [uri, languageId, text] of [
-  ["file:///deep.mm0", "mm0", deepTheory.join("\n") + "\n"],
-  ["file:///deep.auf", "aufbau", deepProof],
-]) {
-  lsp.process({
+// A chain of rules as deep as the search's nesting guard admits is found:
+// the search's own recursions and the checker's stay within the engine's
+// call stack there. One nesting deeper is a miss, rather than a trap that
+// kills the instance.
+function searchChain(length, id) {
+  const theory = ["delimiter $ ( ) $;", "provable sort wff;", "term F: wff;"];
+  for (let i = 0; i < length; i++) theory.push("term c" + i + ": wff;");
+  for (let i = 0; i < length - 1; i++) {
+    theory.push("axiom s" + i + ": $ c" + (i + 1) + " $ > $ c" + i + " $;");
+  }
+  theory.push("axiom last: $ F $ > $ c" + (length - 1) + " $;");
+  theory.push("theorem deep: $ F $ > $ c0 $;");
+  const name = "deep" + length;
+  for (const [uri, languageId, text] of [
+    ["file:///" + name + ".mm0", "mm0", theory.join("\n") + "\n"],
+    ["file:///" + name + ".auf", "aufbau", "deep\n----\nl1: $ c0 $ by auto?\n"],
+  ]) {
+    lsp.process({
+      jsonrpc: "2.0",
+      method: "textDocument/didOpen",
+      params: { textDocument: { uri, languageId, version: 1, text } },
+    });
+  }
+  const output = lsp.process({
     jsonrpc: "2.0",
-    method: "textDocument/didOpen",
-    params: { textDocument: { uri, languageId, version: 1, text } },
-  });
-}
-const deepOutput = lsp.process({
-  jsonrpc: "2.0",
-  id: 9,
-  method: "textDocument/codeAction",
-  params: {
-    textDocument: { uri: "file:///deep.auf" },
-    range: {
-      start: { line: 2, character: 11 },
-      end: { line: 2, character: 16 },
+    id,
+    method: "textDocument/codeAction",
+    params: {
+      textDocument: { uri: "file:///" + name + ".auf" },
+      range: {
+        start: { line: 2, character: 11 },
+        end: { line: 2, character: 16 },
+      },
+      context: { diagnostics: [] },
     },
-    context: { diagnostics: [] },
-  },
-});
+  }).map(JSON.parse);
+  assert.ok(
+    output.some((m) => m.id === id && !m.error),
+    "a search of a chain of " + length + " got no reply: " + JSON.stringify(output).slice(0, 2000),
+  );
+  return output.flatMap((m) => m.params?.diagnostics ?? []).map((d) => d.message);
+}
+const admitted = searchChain(512, 9);
 assert.ok(
-  deepOutput.map(JSON.parse).some((m) => m.id === 9 && !m.error),
-  "a deep search got no reply: " + JSON.stringify(deepOutput),
+  admitted.some((message) => message.startsWith("auto? search succeeded")),
+  "a chain at the nesting guard was not found: " + JSON.stringify(admitted).slice(0, 2000),
+);
+const refused = searchChain(513, 10);
+assert.ok(
+  refused.some((message) => message.includes("stopped by the nesting guard")),
+  "a chain past the nesting guard was not stopped by it: " + JSON.stringify(refused).slice(0, 2000),
 );
 
 console.log("Packed npm WASM packages load and run under Node.");

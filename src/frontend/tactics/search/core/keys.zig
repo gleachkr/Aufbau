@@ -28,7 +28,7 @@
 //! Last come the variables already an eigenvariable's name among those
 //! the goal or a fact mentions: no eigenvariable the goal's search
 //! introduces may become one. A ground goal is remembered under its key
-//! too when there are any (`Prover.prove`).
+//! too when there are any (`Prover.enter`).
 //!
 //! Equal keys mean goals equal up to renaming their wvars, so a failure
 //! recorded under one key holds for every goal with that key. Bag members

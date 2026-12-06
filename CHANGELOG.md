@@ -47,6 +47,12 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Changed
 
+- The call-stack guard of `auto?` is replaced by two guards. The search
+  stops when one branch nests more than 512 goals deep, on every platform,
+  or when it finds a proof nested deeper than the checker can check, and
+  the report reads "stopped by the nesting guard". It stops when its open
+  goals and remembered proofs take more than 256 MiB, and the report
+  reads "stopped by the memory guard".
 - `auto?` and `exact?` on a line whose statement has a hole go on
   searching past a proof that fills the hole as a later line cannot take.
   Such a proof was dropped only after the search had ended, which could
@@ -109,6 +115,11 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Fixed
 
+- `auto?` finds proofs of many steps. The search kept every goal it had
+  proved on the call stack, so a proof of a few hundred goals stopped at
+  the call-stack guard with "search cut short", and in the browser at
+  less than a hundred. It now keeps them on the heap, where a proof of
+  thousands of goals has room. Pelletier 34 is found again.
 - `conversion?` proves a goal from a hypothesis in a theory with no
   `@congr` rule for the relation the chain ends in, such as `↔`. The
   proof never cites that rule, but writing the chain's last line asked

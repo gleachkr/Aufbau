@@ -1098,7 +1098,7 @@ const BreadthStats = struct {
 const DepthRunStatus = enum { found, miss, err };
 
 /// Which bound ended a MISS: the first limit `SearchTactic.miss.MissReport` shows,
-/// in the precedence stack guard, budget, forward saturation.
+/// in the precedence nesting or memory guard, budget, forward saturation.
 /// A budget truncation is split by how far the core got: `budget_deep`
 /// when the core got through every depth below `max_depth` (the proof may
 /// need more depth, not only more budget), `budget_shallow` otherwise.
@@ -1106,14 +1106,16 @@ const MissCause = enum {
     exhausted,
     budget_deep,
     budget_shallow,
-    stack,
+    nesting,
+    memory,
     forward,
     no_generation,
 
     fn of(counters: *const Search.SearchCounters, max_depth: usize) MissCause {
         const report = SearchTactic.miss.MissReport.of(counters);
         switch (report.stop) {
-            .stack => return .stack,
+            .nesting => return .nesting,
+            .memory => return .memory,
             .budget => return if (report.searchedBelowDepthLimit(max_depth))
                 .budget_deep
             else
@@ -1130,7 +1132,8 @@ const MissCause = enum {
             .exhausted => "exhausted",
             .budget_deep => "budget-deep",
             .budget_shallow => "budget-shallow",
-            .stack => "stack",
+            .nesting => "nesting",
+            .memory => "memory",
             .forward => "forward",
             .no_generation => "no-gen",
         };

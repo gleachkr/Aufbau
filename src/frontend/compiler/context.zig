@@ -464,9 +464,8 @@ pub const CompilerContext = struct {
     theorem_scratch: ?*ArenaAllocator = null,
     /// `@frameAddress` of the outermost frame that elaborates rule
     /// applications: the first `applyRuleApplication` on the stack, or a
-    /// search's entry frame, since its candidate checks run deep in its
-    /// descent. The checker's call-stack guard measures from here
-    /// (`check/apply.zig`).
+    /// search's entry frame, which its candidate checks run under. The
+    /// checker's call-stack guard measures from here (`check/apply.zig`).
     stack_base: ?usize = null,
 
     pub fn recordSolverBranches(self: *CompilerContext, peak_branches: usize) void {
