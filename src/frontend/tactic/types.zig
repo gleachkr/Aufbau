@@ -409,6 +409,23 @@ pub fn weightedTicks(
         core_ticks;
 }
 
+/// The `expr.work_ticks*` counters at one moment. `restore` sets them
+/// back to it, so that work done over again since then is charged once.
+pub const Ticks = struct {
+    counts: [4]u64,
+
+    pub fn now() Ticks {
+        return .{ .counts = .{ expr_mod.work_ticks, expr_mod.work_ticks_sym, expr_mod.work_ticks_walk, expr_mod.work_ticks_core } };
+    }
+
+    pub fn restore(self: Ticks) void {
+        expr_mod.work_ticks = self.counts[0];
+        expr_mod.work_ticks_sym = self.counts[1];
+        expr_mod.work_ticks_walk = self.counts[2];
+        expr_mod.work_ticks_core = self.counts[3];
+    }
+};
+
 pub const GlobalBudget = struct {
     /// Weighted-tick ceiling for the whole call.
     limit: u64,

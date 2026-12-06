@@ -439,10 +439,11 @@ The core gives a bridge its own role (`catalog.Role.bridge`): it is
 tried with the closers, at no depth, and its premise goals carry the
 bridge's goal (`Goal.bridged`): `Prover.expand` tries the facts, skipping
 one that states the bridge's goal (it closed that goal directly), and
-stops; a premise no fact closes is not memoized as failed, and `apply`
-does not take a bridge step whose premise no fact might close. `weak`'s two
-rest binders are shares, so the fact a premise is closed by binds `g` to the
-part of the context it states and the settle step hands `h` the rest.
+stops; a premise no fact closes is not memoized as failed, and
+`Prover.prepare` does not take a bridge step whose premise no fact might
+close. `weak`'s two rest binders are shares, so the fact a premise is closed
+by binds `g` to the part of the context it states and the settle step hands
+`h` the rest.
 Opening the premise to rules would not terminate: the step costs no depth
 and its premise, with a fresh share, is a new goal each time.
 

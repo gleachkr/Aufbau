@@ -161,6 +161,7 @@ const std = @import("std");
 const ExprId = @import("../../../expr.zig").ExprId;
 const ProofScript = @import("../../../proof_script.zig");
 const Rules = @import("../../../rules.zig");
+const RuleDecl = @import("../../../env.zig").RuleDecl;
 const ArgInfo = @import("../../../parse_recovery.zig").ArgInfo;
 const TemplateExpr = Rules.TemplateExpr;
 const ViewDecl = @import("../../../views.zig").ViewDecl;
@@ -338,7 +339,10 @@ const Answers = struct {
 };
 
 const Agenda = struct {
-    item: union(enum) {
+    item: Item,
+    next: ?*const Agenda,
+
+    const Item = union(enum) {
         goal: Goal,
         /// The premises of the rule that made `split` are proved.
         settle: *const Split,
@@ -354,8 +358,24 @@ const Agenda = struct {
         /// Ahead of the premises of a step to plan.
         pin: *const Pin,
         close: *Frame,
-    },
-    next: ?*const Agenda,
+    };
+};
+
+/// A step set up as the proof of its goal (`Prover.prepare`), for
+/// `Prover.attempt` to run: its premises, the order to prove them in, and
+/// what the agenda holds after them, down to the goal's close marker.
+/// On `records`.
+const Attempt = struct {
+    /// The premises, instantiated, one per premise of the step's rule.
+    exprs: []const ExprId,
+    order: []const usize,
+    /// The premises to put first in turn when the first of `order` fails
+    /// (`Prover.orderPremises`).
+    firsts: []const usize,
+    children: []?*const Node,
+    after: *const Agenda,
+    split: ?*const Split,
+    abstract: ?*const Abstract,
 };
 
 /// The shares of one rule application (`catalog.Rule.shares`), which split
@@ -462,11 +482,11 @@ pub const Prover = struct {
     /// Owns what the run remembers: the memos, the answer tables and the
     /// naming pools.
     arena: std.mem.Allocator,
-    /// Owns the records of the steps being tried. Each `apply`, and each
-    /// try of a remembered or tabled proof, rewinds it as it returns, so it
-    /// holds only the records of the proof the run is on. What outlives
-    /// that is copied: a remembered proof to `arena`, an answer to its
-    /// frame's `store`.
+    /// Owns the records of the steps being tried. Each try of a step
+    /// (`tryMatches`), and of a remembered or tabled proof, rewinds it as
+    /// it returns, so it holds only the records of the proof the run is
+    /// on. What outlives that is copied: a remembered proof to `arena`, an
+    /// answer to its frame's `store`.
     records: ArenaAllocator,
     context: *const Context,
     terms: *Terms,
@@ -602,6 +622,8 @@ pub const Prover = struct {
                 return self.run(cell.next);
             },
             .pin => |pin| {
+                const start = self.wvars.mark();
+                defer self.wvars.rollback(start);
                 var continuer = Continuer{ .prover = self, .next = cell.next };
                 _ = try self.terms.unify(pin.value, pin.written, Continuer, &continuer);
                 return continuer.outcome;
@@ -740,7 +762,7 @@ pub const Prover = struct {
             while (it.next()) |sig| self.allocator.free(sig.*);
             frame.seen.deinit(self.allocator);
             frame.answers.deinit(self.allocator);
-            // Out of line, as in `apply`: inlined, it grows this frame,
+            // Out of line, as in `tryMatches`: inlined, it grows this frame,
             // which each goal of a proof adds to the stack (`charge`).
             if (frame.store) |store| @call(.never_inline, dropStore, .{ self, store });
         }
@@ -1145,7 +1167,8 @@ pub const Prover = struct {
                         .close = close,
                         .path = goal.path,
                     };
-                    if (try self.terms.unify(fact.expr, target, Applier, &applier)) return applier.outcome;
+                    const outcome = try self.tryMatches(&applier, .{ .fact = fact.expr });
+                    if (outcome != .failed) return outcome;
                 }
                 return .failed;
             },
@@ -1171,7 +1194,8 @@ pub const Prover = struct {
                     .close = close,
                     .path = path,
                 };
-                if (try self.terms.unifyScreened(fact.expr, target, Applier, &applier)) return applier.outcome;
+                const outcome = try self.tryMatches(&applier, .{ .screened = fact.expr });
+                if (outcome != .failed) return outcome;
             }
         };
         if (goal.bridged != null) return .failed;
@@ -1367,52 +1391,32 @@ pub const Prover = struct {
                         .path = path,
                         .plan = planned,
                     };
-                    const stopped = try self.terms.matchConclusion(rule, target, Applier, &applier);
+                    const outcome = try self.tryMatches(&applier, .{ .rule = rule });
                     // One step leaves the premises to facts, so a safe
                     // rule that matched says nothing of the others.
                     if (planned == null and applier.matched and entry.role == .safe and !self.one_step) any_safe = true;
-                    if (stopped) return applier.outcome;
+                    if (outcome != .failed) return outcome;
                 }
             }
         }
         if (any_safe) return .failed;
         std.mem.sort(Alt, alts.items, {}, Alt.lessThan);
         for (alts.items) |alt| {
-            if (alt.bindings) |bindings| {
-                // A kept match postponed and invented nothing; the lists
-                // in force are the enclosing match's.
-                const outer = self.terms.postponed;
-                self.terms.postponed = null;
-                defer self.terms.postponed = outer;
-                const outer_invented = self.terms.invented;
-                self.terms.invented = null;
-                defer self.terms.invented = outer_invented;
-                var applier = Applier{
-                    .prover = self,
-                    .frame = frame,
-                    .target = alt.target,
-                    .how = .{ .rule = alt.entry },
-                    .premise_depth = goal.depth - 1,
-                    .close = close,
-                    .path = path,
-                };
-                if (try applier.match(bindings)) return applier.outcome;
-                continue;
-            }
-            var picker = Picker{
-                .target = alt.index,
-                .applier = .{
-                    .prover = self,
-                    .frame = frame,
-                    .target = alt.target,
-                    .how = .{ .rule = alt.entry },
-                    .premise_depth = goal.depth - 1,
-                    .close = close,
-                    .path = path,
-                },
+            var applier = Applier{
+                .prover = self,
+                .frame = frame,
+                .target = alt.target,
+                .how = .{ .rule = alt.entry },
+                .premise_depth = goal.depth - 1,
+                .close = close,
+                .path = path,
+                .only = alt.index,
             };
-            const rule = alt.entry.statement(self.context);
-            if (try self.terms.matchConclusion(rule, alt.target, Picker, &picker)) return picker.applier.outcome;
+            const outcome = if (alt.bindings) |bindings|
+                try self.tryKept(&applier, bindings)
+            else
+                try self.tryMatches(&applier, .{ .rule = alt.entry.statement(self.context) });
+            if (outcome != .failed) return outcome;
         }
         return .failed;
     }
@@ -1506,32 +1510,9 @@ pub const Prover = struct {
         }
     };
 
-    /// The matcher's sink that applies only the `target`th match.
-    const Picker = struct {
-        target: usize,
-        index: usize = 0,
-        applier: Applier,
-
-        pub const Error = ProveError;
-
-        /// As `Scorer.mayInvent`, so the picked match is the scored one.
-        pub fn mayInvent(self: *const Picker, binder: usize) bool {
-            return self.applier.mayInvent(binder);
-        }
-
-        pub fn shareMembers(self: *const Picker, idx: u32, out: *AcuiBag.ExprBag) ProveError!?AcuiBag.Combiner {
-            return self.applier.shareMembers(idx, out);
-        }
-
-        pub fn match(self: *Picker, bindings: []const ?ExprId) ProveError!bool {
-            defer self.index += 1;
-            if (self.index != self.target) return false;
-            return self.applier.match(bindings);
-        }
-    };
-
-    /// The matcher's sink: applies each way of closing a goal while its
-    /// witness bindings hold, and stops at the first that does not fail.
+    /// The matcher's sink: sets up each way of closing a goal while its
+    /// witness bindings hold, and stops at the first that applies, for
+    /// `tryMatches` to run once the matcher has returned.
     const Applier = struct {
         prover: *Prover,
         frame: *Frame,
@@ -1546,7 +1527,17 @@ pub const Prover = struct {
         plan: ?*const Planned = null,
         /// Some match applied.
         matched: bool = false,
-        outcome: Outcome = .failed,
+        /// The match that stopped the enumeration, set up.
+        made: ?*const Attempt = null,
+        /// The matches reported so far, and those of them tried in an
+        /// earlier enumeration, which this one passes over.
+        seen: usize = 0,
+        skip: usize = 0,
+        /// The one match to apply, by its place in the enumeration
+        /// (`Alt.index`); null for every match.
+        only: ?usize = null,
+        /// The work counters when the enumeration began.
+        began: types.Ticks = undefined,
         /// The cut wvars the step leaves open: the goal's, when the match
         /// left them unbound, and the ones it invented.
         pass: []const u32 = &.{},
@@ -1583,33 +1574,104 @@ pub const Prover = struct {
         }
 
         pub fn match(self: *Applier, bindings: []const ?ExprId) ProveError!bool {
-            const outcome = try self.prover.apply(self, bindings);
-            if (outcome == .failed) return false;
-            self.outcome = outcome;
+            const at = self.seen;
+            self.seen += 1;
+            if (at < self.skip) {
+                // The matches up to here were found, and charged, before.
+                if (at + 1 == self.skip) self.began.restore();
+                return false;
+            }
+            if (self.only) |index| if (at != index) return false;
+            self.made = (try self.prover.prepare(self, bindings)) orelse return false;
             return true;
         }
     };
 
-    /// Record the applier's step as the proof of its goal, with
-    /// `bindings` from the match, and run its premises, then the rest of
-    /// the agenda.
-    fn apply(self: *Prover, applier: *Applier, bindings: []const ?ExprId) Error!Outcome {
+    /// What `tryMatches` matches an applier's target against.
+    const Against = union(enum) {
+        /// A fact (`Terms.unify`).
+        fact: ExprId,
+        /// A fact the goal's screen let through (`Terms.unifyScreened`).
+        screened: ExprId,
+        /// A rule's conclusion (`Terms.matchConclusion`).
+        rule: *const RuleDecl,
+    };
+
+    /// Try each way `against` fits `applier`'s target until one leads to a
+    /// proof or a cut. A match is set up while the matcher reports it and
+    /// run once the matcher has returned, so no match stays on the stack
+    /// for the rest of the proof. The next match is found by matching
+    /// again and passing over those tried, which costs time but no ticks:
+    /// the search is charged for each match once.
+    fn tryMatches(self: *Prover, applier: *Applier, against: Against) Error!Outcome {
+        while (true) {
+            const start = self.wvars.mark();
+            defer self.wvars.rollback(start);
+            const records = self.records.mark();
+            // Out of line: inlined, it grows this frame, which each step
+            // of a proof adds to the stack (`charge`).
+            defer @call(.never_inline, ArenaAllocator.rewind, .{ &self.records, records });
+            applier.seen = 0;
+            applier.began = .now();
+            const stopped = switch (against) {
+                .fact => |fact| try self.terms.unify(fact, applier.target, Applier, applier),
+                .screened => |fact| try self.terms.unifyScreened(fact, applier.target, Applier, applier),
+                .rule => |rule| try self.terms.matchConclusion(rule, applier.target, Applier, applier),
+            };
+            std.debug.assert(applier.seen >= applier.skip);
+            if (!stopped) return .failed;
+            applier.skip = applier.seen;
+            const outcome = try self.attempt(applier, applier.made.?);
+            if (outcome != .failed) return outcome;
+        }
+    }
+
+    /// Try `applier`'s step with the bindings of a match made already
+    /// (`Alt.bindings`). No match is in force here, and a kept match
+    /// postponed and invented nothing.
+    fn tryKept(self: *Prover, applier: *Applier, bindings: []const ?ExprId) Error!Outcome {
+        std.debug.assert(self.terms.postponed == null and self.terms.invented == null);
         const start = self.wvars.mark();
         defer self.wvars.rollback(start);
         const records = self.records.mark();
-        // Out of line: inlined, it grows this frame, which each step of a
-        // proof adds to the stack (`charge`).
         defer @call(.never_inline, ArenaAllocator.rewind, .{ &self.records, records });
+        const made = (try self.prepare(applier, bindings)) orelse return .failed;
+        return self.attempt(applier, made);
+    }
+
+    /// Set up the applier's step as the proof of its goal, with `bindings`
+    /// from the match; null when the step does not apply, and then nothing
+    /// it bound or recorded is left. Called while the matcher reports the
+    /// match, whose postponed nodes, split and invented wvars it reads;
+    /// what it returns is on `records` and outlives the match.
+    fn prepare(self: *Prover, applier: *Applier, bindings: []const ?ExprId) Error!?*const Attempt {
+        const start = self.wvars.mark();
+        const records = self.records.mark();
+        const made = self.setUp(applier, bindings) catch |err| {
+            self.wvars.rollback(start);
+            self.records.rewind(records);
+            return err;
+        };
+        if (made == null) {
+            self.wvars.rollback(start);
+            self.records.rewind(records);
+        }
+        return made;
+    }
+
+    /// `prepare`, leaving what a step that does not apply bound and
+    /// recorded for `prepare` to undo.
+    fn setUp(self: *Prover, applier: *Applier, bindings: []const ?ExprId) Error!?*const Attempt {
         var step: Step = undefined;
         var premises: []const TemplateExpr = &.{};
         var values: []const ExprId = &.{};
-        var split: ?Split = null;
+        var split: ?*Split = null;
         var checks: []const Check = &.{};
-        var abstract: ?Abstract = null;
+        var abstract: ?*Abstract = null;
         // On `records`, as the step's other records are.
         var reads = std.ArrayListUnmanaged(Recover).empty;
         var frees = std.ArrayListUnmanaged(Free).empty;
-        if (!try self.sharesFit()) return .failed;
+        if (!try self.sharesFit()) return null;
         applier.pass = &.{};
         applier.pins = &.{};
         applier.read = &.{};
@@ -1620,7 +1682,7 @@ pub const Prover = struct {
                 if (entry.role != .closer and entry.role != .bridge and !try self.bindsCut(applier.frame.cuts)) {
                     // A cut rule passing the goal's cut on would stack one
                     // guess on another.
-                    if (entry.cuts.len != 0 and !self.relaxed) return .failed;
+                    if (entry.cuts.len != 0 and !self.relaxed) return null;
                     applier.pass = applier.frame.cuts;
                 }
                 const full = try self.records.allocator().alloc(ExprId, bindings.len);
@@ -1648,7 +1710,7 @@ pub const Prover = struct {
                         if (mapped) |arg| value.* = full[arg];
                     }
                     values = view_values;
-                    if (!try self.barWitnesses(entry, full, &frees)) return .failed;
+                    if (!try self.barWitnesses(entry, full, &frees)) return null;
                 }
                 // An abstraction's hole and target are made once its
                 // premises can fix the walk's inputs: the hole after the
@@ -1662,7 +1724,7 @@ pub const Prover = struct {
                     }
                     // A line may write what a premise would fix
                     // (`pinWritten`); the walk asks again (`Ready`).
-                    if (applier.plan == null and !try self.inputsFixed(abstraction.decl, full, held.items)) return .failed;
+                    if (applier.plan == null and !try self.inputsFixed(abstraction.decl, full, held.items)) return null;
                     const args = entry.statement(self.context).args;
                     const hole = abstraction.decl.hole_view_idx;
                     full[hole] = try self.wvars.introduce(args[hole].sort_name, applier.target, null);
@@ -1670,21 +1732,26 @@ pub const Prover = struct {
                     const target = abstraction.decl.target_view_idx;
                     full[target] = try self.wvars.mint(args[target].sort_name, &.{}, false);
                     filled[target] = true;
-                    abstract = .{ .abstraction = abstraction, .values = full };
+                    abstract = try self.records.allocator().create(Abstract);
+                    abstract.?.* = .{ .abstraction = abstraction, .values = full };
                 }
                 if (applier.plan) |plan| {
                     var pins = std.ArrayListUnmanaged(Pin).empty;
-                    if (!try self.pinWritten(plan, full, filled, &pins)) return .failed;
+                    if (!try self.pinWritten(plan, full, filled, &pins)) return null;
                     applier.pins = pins.items;
                     if (entry.abstraction) |*abstraction| applier.read = try self.readByWalk(abstraction.decl, full);
                 }
                 if (shares.items.len != 0) {
                     const fitted = try self.records.allocator().alloc(?ExprId, shares.items.len);
                     @memset(fitted, null);
-                    split = .{ .shares = shares.items, .bag = self.terms.split.?, .outer = self.splits, .fitted = fitted };
+                    // The matcher's copy of the bag's members goes with the match.
+                    var bag = self.terms.split.?;
+                    bag.members = try self.records.allocator().dupe(ExprId, bag.members);
+                    split = try self.records.allocator().create(Split);
+                    split.?.* = .{ .shares = shares.items, .bag = bag, .outer = self.splits, .fitted = fitted };
                 }
-                if (self.terms.postponed) |list| checks = (try self.postponedChecks(list, full, filled)) orelse return .failed;
-                if (!try self.freshBound(entry, bindings, full)) return .failed;
+                if (self.terms.postponed) |list| checks = (try self.postponedChecks(list, full, filled)) orelse return null;
+                if (!try self.freshBound(entry, bindings, full)) return null;
                 const rule_bindings = if (entry.abstraction != null) try self.ruleBindings(entry, full) else full;
                 step = .{ .rule = .{ .rule_id = entry.rule_id, .bindings = rule_bindings } };
             },
@@ -1711,10 +1778,10 @@ pub const Prover = struct {
             defer open.deinit(self.allocator);
             for (exprs, premises) |*expr, premise| {
                 expr.* = self.terms.instantiate(premise, values) catch |err| switch (err) {
-                    error.Unsupported => return .failed,
+                    error.Unsupported => return null,
                     else => |e| return e,
                 };
-                if (self.wvars.of(expr.*)) |idx| if (std.mem.indexOfScalar(u32, applier.pass, idx) != null) return .failed;
+                if (self.wvars.of(expr.*)) |idx| if (std.mem.indexOfScalar(u32, applier.pass, idx) != null) return null;
                 open.clearRetainingCapacity();
                 try self.wvars.collectUnbound(self.allocator, expr.*, &open);
                 var holds = false;
@@ -1723,10 +1790,10 @@ pub const Prover = struct {
                     holds = true;
                 };
                 if (!holds or self.relaxed) continue;
-                if (!try self.factMightEqual(expr.*)) return .failed;
+                if (!try self.factMightEqual(expr.*)) return null;
             }
             for (applier.pass, held) |pass_wvar, is_held| {
-                if (!is_held and self.wvars.vars.items[pass_wvar].value == null) return .failed;
+                if (!is_held and self.wvars.vars.items[pass_wvar].value == null) return null;
             }
             instantiated = exprs;
         }
@@ -1739,21 +1806,18 @@ pub const Prover = struct {
         node.* = .{ .step = step, .children = children };
         frame.goal.slot.* = node;
 
-        // On the heap: the run stays on the stack for the rest of the proof.
-        const exprs = try self.allocator.alloc(ExprId, premises.len);
-        defer self.allocator.free(exprs);
+        const exprs = try self.records.allocator().alloc(ExprId, premises.len);
         if (instantiated) |made| @memcpy(exprs, made) else for (exprs, premises) |*expr, premise| {
             expr.* = self.terms.instantiate(premise, values) catch |err| switch (err) {
-                error.Unsupported => return .failed,
+                error.Unsupported => return null,
                 else => |e| return e,
             };
         }
         // Only a fact closes a bridge's premise.
         if (applier.bridges()) for (exprs) |expr| {
-            if (!try self.factMightEqual(expr)) return .failed;
+            if (!try self.factMightEqual(expr)) return null;
         };
-        const order = try self.allocator.alloc(usize, premises.len);
-        defer self.allocator.free(order);
+        const order = try self.records.allocator().alloc(usize, premises.len);
         var firsts = std.ArrayListUnmanaged(usize).empty;
         defer firsts.deinit(self.allocator);
         try self.orderPremises(exprs, order, applier.plan != null, &firsts);
@@ -1769,40 +1833,45 @@ pub const Prover = struct {
             }
         }
         var head: *const Agenda = applier.close;
-        const check_cells = try self.allocator.alloc(Agenda, checks.len);
-        defer self.allocator.free(check_cells);
+        const check_cells = try self.records.allocator().alloc(Agenda, checks.len);
         for (check_cells, checks) |*check_cell, *made| {
             check_cell.* = .{ .item = .{ .check = made }, .next = head };
             head = check_cell;
         }
-        var abstract_cell: Agenda = undefined;
-        if (abstract) |*made| {
-            abstract_cell = .{ .item = .{ .abstract = made }, .next = head };
-            head = &abstract_cell;
-        }
+        if (abstract) |made| head = try self.agendaCell(.{ .abstract = made }, head);
         // After the read-back, which may name an eigenvariable.
-        var free_cell: Agenda = undefined;
-        if (frees.items.len != 0) {
-            free_cell = .{ .item = .{ .free = frees.items }, .next = head };
-            head = &free_cell;
-        }
+        if (frees.items.len != 0) head = try self.agendaCell(.{ .free = frees.items }, head);
         // A witness is read off its source once the premises fixed it.
-        var recover_cell: Agenda = undefined;
-        if (reads.items.len != 0) {
-            recover_cell = .{ .item = .{ .recover = reads.items }, .next = head };
-            head = &recover_cell;
-        }
-        var settle_cell: Agenda = undefined;
-        if (split) |*made| {
-            settle_cell = .{ .item = .{ .settle = made }, .next = head };
-            head = &settle_cell;
-            self.splits = made;
-        }
-        defer if (split) |made| {
-            self.splits = made.outer;
+        if (reads.items.len != 0) head = try self.agendaCell(.{ .recover = reads.items }, head);
+        if (split) |made| head = try self.agendaCell(.{ .settle = made }, head);
+        const ready = try self.records.allocator().create(Attempt);
+        ready.* = .{
+            .exprs = exprs,
+            .order = order,
+            .firsts = try self.records.allocator().dupe(usize, firsts.items),
+            .children = children,
+            .after = head,
+            .split = split,
+            .abstract = abstract,
         };
-        const made_abstract: ?*const Abstract = if (abstract) |*made| made else null;
-        const outcome = try self.runPremises(applier, exprs, order, children, head, made_abstract);
+        return ready;
+    }
+
+    /// An agenda cell on `records`.
+    fn agendaCell(self: *Prover, item: Agenda.Item, next: ?*const Agenda) Error!*const Agenda {
+        const made = try self.records.allocator().create(Agenda);
+        made.* = .{ .item = item, .next = next };
+        return made;
+    }
+
+    /// Run the premises of the step `made` sets up, then the rest of the
+    /// agenda.
+    fn attempt(self: *Prover, applier: *const Applier, made: *const Attempt) Error!Outcome {
+        if (made.split) |split| self.splits = split;
+        defer if (made.split) |split| {
+            self.splits = split.outer;
+        };
+        const outcome = try self.runPremises(applier, made.exprs, made.order, made.children, made.after, made.abstract);
         if (outcome != .failed) return outcome;
         // Another premise holding a cut of the first may be the one whose
         // fact fixes it: `le_trans_ax`'s `y` in `suc a ≤ y` and `y ≤ c` is
@@ -1810,17 +1879,16 @@ pub const Prover = struct {
         // one for the first. Or whose rule does: `eqmp`'s `P` in `P ⇔ Q`
         // and `P` is `a = a` by `bineq1` when the fact `a = b` that `P`
         // guessed fails.
-        const reordered = try self.allocator.alloc(usize, order.len);
-        defer self.allocator.free(reordered);
-        for (firsts.items) |first| {
+        const reordered = try self.records.allocator().alloc(usize, made.order.len);
+        for (made.firsts) |first| {
             reordered[0] = first;
             var at: usize = 1;
-            for (order) |idx| {
+            for (made.order) |idx| {
                 if (idx == first) continue;
                 reordered[at] = idx;
                 at += 1;
             }
-            const retried = try self.runPremises(applier, exprs, reordered, children, head, made_abstract);
+            const retried = try self.runPremises(applier, made.exprs, reordered, made.children, made.after, made.abstract);
             if (retried != .failed) return retried;
         }
         return .failed;
@@ -1933,6 +2001,8 @@ pub const Prover = struct {
     /// The premises of a step are proved: its postponed node `made`,
     /// instantiated and in normal form, must unify with its goal node.
     fn check(self: *Prover, made: *const Check, next: ?*const Agenda) Error!Outcome {
+        const start = self.wvars.mark();
+        defer self.wvars.rollback(start);
         const instance = self.terms.instantiate(made.template, made.values) catch |err| switch (err) {
             error.Unsupported => return .failed,
             else => |e| return e,
@@ -2121,7 +2191,8 @@ pub const Prover = struct {
         }
     };
 
-    /// Run the premises `exprs` in `order`, then `next`.
+    /// Run the premises `exprs` in `order`, then `next`; the cells are on
+    /// `records`.
     fn runPremises(
         self: *Prover,
         applier: *const Applier,
@@ -2131,17 +2202,14 @@ pub const Prover = struct {
         next: *const Agenda,
         abstract: ?*const Abstract,
     ) Error!Outcome {
-        const cells = try self.allocator.alloc(Agenda, exprs.len);
-        defer self.allocator.free(cells);
+        const allocator = self.records.allocator();
+        const cells = try allocator.alloc(Agenda, exprs.len);
         // An abstraction's inputs are checked after each premise against
         // those still to come.
-        const ready_cells = try self.allocator.alloc(Agenda, if (abstract != null) exprs.len else 0);
-        defer self.allocator.free(ready_cells);
-        const ordered = try self.allocator.alloc(ExprId, ready_cells.len);
-        defer self.allocator.free(ordered);
+        const ready_cells = try allocator.alloc(Agenda, if (abstract != null) exprs.len else 0);
+        const ordered = try allocator.alloc(ExprId, ready_cells.len);
         for (ordered, 0..) |*expr, at| expr.* = exprs[order[at]];
-        const readies = try self.allocator.alloc(Ready, ready_cells.len);
-        defer self.allocator.free(readies);
+        const readies = try allocator.alloc(Ready, ready_cells.len);
         var head = next;
         var at = exprs.len;
         while (at > 0) {
@@ -2168,8 +2236,7 @@ pub const Prover = struct {
             };
             head = &cells[at];
         }
-        const pin_cells = try self.allocator.alloc(Agenda, applier.pins.len);
-        defer self.allocator.free(pin_cells);
+        const pin_cells = try allocator.alloc(Agenda, applier.pins.len);
         for (pin_cells, applier.pins) |*cell, *pin| {
             cell.* = .{ .item = .{ .pin = pin }, .next = head };
             head = cell;

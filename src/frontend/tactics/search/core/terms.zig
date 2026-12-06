@@ -866,7 +866,10 @@ pub const Terms = struct {
     /// the canonical `goal`, until it returns true. `bindings` has one
     /// entry per rule binder, null for those the conclusion does not fix;
     /// wvar bindings the match made hold during the call. Returns whether
-    /// the sink stopped the enumeration.
+    /// the sink stopped the enumeration; the wvar bindings of the match it
+    /// stopped at then stay in force, for the caller to undo, but
+    /// `bindings`, `postponed`, `split` and `invented` are the matcher's
+    /// and gone.
     pub fn matchConclusion(
         self: *Terms,
         rule: *const RuleDecl,
@@ -875,8 +878,6 @@ pub const Terms = struct {
         sink: *Sink,
     ) (Error || Sink.Error)!bool {
         if (try self.conclusionClash(rule.concl, goal)) return false;
-        // On the heap: the match stays on the stack for the rest of the
-        // proof.
         const bindings = try self.allocator.alloc(?ExprId, rule.args.len);
         defer self.allocator.free(bindings);
         @memset(bindings, null);
@@ -886,7 +887,8 @@ pub const Terms = struct {
     }
 
     /// Call `sink.match(&.{})` for every unifier of `a` and `b`, until it
-    /// returns true. Returns whether the sink stopped the enumeration.
+    /// returns true. Returns whether the sink stopped the enumeration; the
+    /// unifier it stopped at then stays in force, for the caller to undo.
     pub fn unify(
         self: *Terms,
         a: ExprId,
@@ -1048,7 +1050,8 @@ pub const Invented = struct { wvar: u32, next: ?*const Invented };
 /// list: the arguments of an application from position `at` on (template
 /// against goal, or two terms unified), and the next member of a bag in
 /// progress. One cell stands for all of an application's remaining
-/// arguments, since a match stays on the stack until the proof is done.
+/// arguments, since a unifier whose sink runs the rest of the proof
+/// (`Prover.Continuer`) stays on the stack until that is done.
 const Pending = struct {
     step: union(enum) {
         /// Positions count over the rigid arguments, then the bags.
@@ -1243,8 +1246,6 @@ fn Matcher(comptime Sink: type) type {
                     names |= @as(u64, 1) << @intCast(idx);
                 } else if (!hole and !self.sink.mayInvent(idx)) return;
             }
-            // On the heap: the match stays on the stack for the rest of
-            // the proof.
             const cells = try self.terms.allocator.alloc(Invented, @popCount(unbound & ~names));
             defer self.terms.allocator.free(cells);
             const outer = self.invented;
@@ -1546,7 +1547,8 @@ fn Matcher(comptime Sink: type) type {
             const wvars = self.terms.wvars;
             const idx = wvars.of(wvar) orelse return false;
             const start = wvars.mark();
-            defer wvars.rollback(start);
+            // A match the sink stopped at stays in force (`matchConclusion`).
+            defer if (!self.stop) wvars.rollback(start);
             if (try wvars.bind(idx, value)) try self.run(next);
             return true;
         }
@@ -1574,9 +1576,8 @@ fn Matcher(comptime Sink: type) type {
         }
 
         /// The bag's template members in match order and the goal's
-        /// members, copied out of the fixed-capacity bags. The bag match
-        /// stays on the stack for the rest of the proof, so it holds only
-        /// these slices.
+        /// members, copied out of the fixed-capacity bags, so the bag
+        /// match's frames hold only these slices.
         fn prepareBag(self: *Self, combiner: AcuiBag.Combiner, template: TemplateExpr, expr: ExprId) Error!BagState {
             var members: AcuiBag.ExprBag = undefined;
             try self.terms.bagMembers(combiner, expr, &members);
@@ -1653,7 +1654,7 @@ fn Matcher(comptime Sink: type) type {
             const start = wvars.mark();
             var minted: u64 = 0;
             defer {
-                wvars.rollback(start);
+                if (!self.stop) wvars.rollback(start);
                 var rest = minted;
                 while (rest != 0) : (rest &= rest - 1) self.bindings[@ctz(rest)] = null;
             }
