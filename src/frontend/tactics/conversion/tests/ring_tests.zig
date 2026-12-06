@@ -389,3 +389,57 @@ test "ring conversion?: a rule's bare-variable side is the node it wrote" {
     }
     try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
 }
+
+/// The ring theory without its congruence for `↔`.
+const no_bi_congr_theory = blk: {
+    @setEvalBranchQuota(100_000);
+    const rule =
+        \\--| @congr
+        \\axiom bi_congr (a b c d: wff): $ a ↔ b $ > $ c ↔ d $ > $ (a ↔ c) ↔ (b ↔ d) $;
+        \\
+    ;
+    const at = std.mem.indexOf(u8, theory, rule).?;
+    break :blk theory[0..at] ++ theory[at + rule.len ..];
+};
+
+// A chain from a hypothesis ends in a line stated `A ↔ B`, then the
+// transport. The proof cites no congruence for `↔`: the line's two sides
+// are written as the checker's normalizer leaves them, and the transport
+// reads them off it. Asking the checker to convert the whole `↔`
+// statement to that form does need the congruence, and used to keep the
+// line from being written.
+test "ring conversion?: a chain from a hypothesis needs no congruence for the relation it ends in" {
+    // A goal that is no equation has no other route.
+    const predicate =
+        \\term pos (a: R): wff;
+        \\--| @congr
+        \\axiom pos_congr (a b: R): $ a = b $ > $ pos a ↔ pos b $;
+        \\
+    ;
+    try expectFoundAndCompilesIn(no_bi_congr_theory, predicate ++
+        \\theorem thm (u v p a b c: R) (h: $ pos (c * b * a + u * (v + p)) $):
+        \\  $ pos (u * v + u * p + c * b * a) $;
+    ,
+        \\pos (u * v + u * p + c * b * a)
+    );
+    try expectFoundAndCompilesIn(no_bi_congr_theory, predicate ++
+        \\theorem thm (u v p a b c: R) (h: $ pos (c * b * a * (v + p)) $):
+        \\  $ pos ((v + p) * c * b * a + 0 * u) $;
+    ,
+        \\pos ((v + p) * c * b * a + 0 * u)
+    );
+    try expectFoundAndCompilesIn(no_bi_congr_theory,
+        \\theorem thm (u v p a b c q: R) (h: $ c * b * a + u * (v + p) = q $):
+        \\  $ u * v + u * p + c * b * a = q $;
+    ,
+        \\u * v + u * p + c * b * a = q
+    );
+    try expectFoundAndCompilesIn(no_bi_congr_theory,
+        \\theorem thm (u v p q: R)
+        \\  (hp: $ p = -(3 * u * v) $)
+        \\  (hq: $ u * u * u + v * v * v = -q $):
+        \\  $ (u + v) * (u + v) * (u + v) + p * (u + v) = -q $;
+    ,
+        \\(u + v) * (u + v) * (u + v) + p * (u + v) = -q
+    );
+}

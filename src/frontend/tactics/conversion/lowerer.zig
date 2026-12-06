@@ -784,12 +784,17 @@ pub const Lowerer = struct {
     /// from references stated in reduced form: one through a head the
     /// normalizer removes must still show it, for the checker reads the
     /// rule's bound variable off it); failing that, `formula` itself.
-    /// A reduced statement must also be one the checker's own conversion
-    /// reaches from `formula`: the lines join up through their reduced
-    /// statements, and the target line, stated as the user wrote it, has
-    /// to follow from them. Null when none checks. A request made before
-    /// (chains re-cite one rule instance at several positions) returns
-    /// the earlier line: a proof line is a fact any later line may
+    /// A reduced statement is preferred only when the checker's own
+    /// conversion reaches it from `formula`: the lines join up through
+    /// their reduced statements, and the target line, stated as the user
+    /// wrote it, has to follow from them. Where no statement passes so,
+    /// a reduced one is written all the same: a theory with no
+    /// congruence for a relation's own head (`↔`) cannot convert a
+    /// statement of it whole, yet a line citing one reads its sides off
+    /// it, and each such line is checked as written (the target line in
+    /// `finish`). Null when none checks. A request made before (chains
+    /// re-cite one rule instance at several positions) returns the
+    /// earlier line: a proof line is a fact any later line may
     /// reference.
     fn emitLine(
         self: *Lowerer,
@@ -809,6 +814,10 @@ pub const Lowerer = struct {
             if (form != formula and !try self.checkerConverts(formula, form)) {
                 continue;
             }
+            if (try self.writeLine(form, rule_id, refs)) |line| break line;
+        } else for (forms[0..2], 0..) |form, at| {
+            if (form == formula) continue;
+            if (std.mem.indexOfScalar(ExprId, forms[0..at], form) != null) continue;
             if (try self.writeLine(form, rule_id, refs)) |line| break line;
         } else return null;
         try self.line_memo.put(self.work, key, written);
@@ -2858,20 +2867,14 @@ pub const Lowerer = struct {
         const draft = for (self.lines.items, self.drafts.items) |line, draft| {
             if (std.mem.eql(u8, line.label, label.line.label)) break draft;
         } else return null;
-        if (said != goal) {
-            // The line states the goal's sides in reduced form: its
-            // justification must give them as written too.
-            const at = self.trial.mark();
-            const scratch = try self.labels.next(self.work);
-            const admitted = try self.trial.admit(.{
-                .label = scratch,
-                .assertion = goal,
-                .by = try self.application(draft.rule_id, draft.refs),
-            });
-            if (!admitted) return null;
-            self.trial.rewind(at, &.{scratch});
+        // A line that states the goal's sides in reduced form: its
+        // justification must give them as written too.
+        if (said != goal and
+            !try self.provesTarget(goal, draft.rule_id, draft.refs))
+        {
+            return null;
         }
-        return try self.finish(draft.rule_id, draft.refs);
+        return try self.fragmentBy(draft.rule_id, draft.refs);
     }
 
     fn lowerOriented(
@@ -3307,10 +3310,43 @@ pub const Lowerer = struct {
             .empty;
     }
 
+    /// The fragment whose target line is `<rule> [refs...]`. Null when
+    /// the checker does not take the target line so justified: the
+    /// lines it cites each check, but may state their sides in another
+    /// form than the target does.
+    fn finish(
+        self: *Lowerer,
+        rule_id: u32,
+        refs: []const Ref,
+    ) !?Fragment {
+        const goal = try self.inFrame(self.goal_expr);
+        if (!try self.provesTarget(goal, rule_id, refs)) return null;
+        return try self.fragmentBy(rule_id, refs);
+    }
+
+    /// Whether the checker takes a line stating `goal` by
+    /// `<rule> [refs...]` after the lines written so far.
+    fn provesTarget(
+        self: *Lowerer,
+        goal: ExprId,
+        rule_id: u32,
+        refs: []const Ref,
+    ) !bool {
+        const at = self.trial.mark();
+        const scratch = try self.labels.next(self.work);
+        const admitted = try self.trial.admit(.{
+            .label = scratch,
+            .assertion = goal,
+            .by = try self.application(rule_id, refs),
+        });
+        if (admitted) self.trial.rewind(at, &.{scratch});
+        return admitted;
+    }
+
     /// The fragment: the lines `rule [refs...]` rests on, and that
     /// application in the marker's place, proving the target line as it
     /// is stated.
-    fn finish(
+    fn fragmentBy(
         self: *Lowerer,
         rule_id: u32,
         refs: []const Ref,

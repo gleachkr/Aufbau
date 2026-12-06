@@ -109,6 +109,13 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Fixed
 
+- `conversion?` proves a goal from a hypothesis in a theory with no
+  `@congr` rule for the relation the chain ends in, such as `↔`. The
+  proof never cites that rule, but writing the chain's last line asked
+  the checker for a conversion that needs it, so a goal that is not an
+  equation was missed, and an equation was proved by a longer route. A
+  rewrite beneath an operator with no `@congr` rule is still reported as
+  such.
 - A missed `auto?` that searched nothing, or only for proofs of one
   step, says so and why. It used to report "0 candidate rules
   considered" in every such case: a slot whose goal holds a bound
