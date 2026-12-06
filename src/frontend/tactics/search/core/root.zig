@@ -25,6 +25,12 @@
 //! (`Prover.pool`), and the checker validates it once
 //! against the goal as written, holes and all (D5): the checker stays the
 //! only authority on what the core returns.
+//!
+//! A line that already says part of its proof, with an `auto?` where the
+//! rest should go, is searched to that outline (`Request.outline`): the
+//! goal is the line's, and the proof found is the line's whole
+//! application, the written parts kept and each `auto?` proved
+//! (`Prover` `Plan`).
 
 const std = @import("std");
 const ArenaAllocator = @import("../../../arena_allocator.zig").ArenaAllocator;
@@ -51,6 +57,31 @@ const Node = prover_mod.Node;
 const SurfaceExpr = @import("../../../surface_expr.zig");
 const cloneNameExprMap = @import("../../../compiler/check.zig").cloneNameExprMap;
 
+/// What a line already says of its proof, as its text has it.
+pub const Outline = union(enum) {
+    /// An `auto?`.
+    hole,
+    /// A reference the line cites.
+    ref: ProofScript.Ref,
+    step: struct {
+        rule_id: u32,
+        /// By rule binder: the value the line writes, an expression of
+        /// the call's theorem; null for a binder it leaves out.
+        bindings: []const ?ExprId,
+        premises: []const Outline,
+    },
+};
+
+/// A further say on a proof the checker accepted for the goal: false
+/// turns it back, and the search goes on.
+pub const Accept = struct {
+    ctx: *anyopaque,
+    func: *const fn (ctx: *anyopaque, application: RuleApplication) error{OutOfMemory}!bool,
+    /// The proof lines one call checks, each charged to the budget as a
+    /// candidate is (`GlobalBudget.spendCandidates`).
+    checks: usize,
+};
+
 pub const Request = struct {
     compiler: *CompilerContext,
     context: *const Context,
@@ -65,6 +96,9 @@ pub const Request = struct {
     derived: ?*types.DerivedPool = null,
     /// A concrete or holey goal; the core abstains on an implicit one.
     goal: types.Goal,
+    /// What the goal's line already says of its proof; the core abstains
+    /// on one it cannot follow (`plan`).
+    outline: ?*const Outline = null,
     /// Null deepens until the budget runs out or a pass cuts nothing, so it
     /// needs a budget (`GenerateOptions.coreDepth`).
     max_depth: ?usize,
@@ -76,6 +110,9 @@ pub const Request = struct {
     /// search goes on, as past a rejected one; the run then ends without
     /// one (`Result.missed`).
     collect: ?*std.ArrayListUnmanaged(RuleApplication) = null,
+    /// Asked of each proof the checker accepts, when the goal alone does
+    /// not say whether a proof will do.
+    accept: ?Accept = null,
     budget: ?*types.GlobalBudget,
     counters: ?*SearchCounters,
     /// Owns the returned application.
@@ -120,14 +157,14 @@ pub fn run(request: Request) !Result {
             break :blk try holesForUnknowns(&theorem, &wvars, hint orelse return .abstained, &memo, request.scratch);
         },
     };
-    if (!try terms.supported(goal_expr)) return .abstained;
-    const goal = terms.canonical(goal_expr) catch |err| switch (err) {
-        error.Unsupported => return .abstained,
-        else => |e| return e,
-    };
+    const goal = (try canonicalOf(&terms, goal_expr)) orelse return .abstained;
 
     var catalog = try catalog_mod.build(request.scratch, request.context, &terms);
     defer catalog.deinit();
+    var root_plan: ?prover_mod.Plan = null;
+    if (request.outline) |outline| {
+        root_plan = (try plan(request, &terms, &catalog, outline, arena.allocator())) orelse return .abstained;
+    }
     const facts = try poolFacts(request, &theorem, &terms, arena.allocator());
     var fact_index = try TermIndex.init(request.scratch, facts.len);
     defer fact_index.deinit();
@@ -165,6 +202,7 @@ pub fn run(request: Request) !Result {
         .close_out = .{ .ctx = &close_out, .tryFn = CloseOut.tryRoot },
         .stack_base = @frameAddress(),
         .stack_guard_bytes = request.stack_guard_bytes,
+        .plan = if (root_plan) |*made| made else null,
     };
     defer prover.deinit();
     close_out.prover = &prover;
@@ -200,6 +238,58 @@ pub fn run(request: Request) !Result {
     return .{ .missed = .{ .exhausted = false } };
 }
 
+/// The prover's plan for `outline`, on `arena`, or null when the core
+/// cannot follow it: a rule it does not apply (`catalog.zig`), not given
+/// one premise per hypothesis, or a reference or written value it does
+/// not read.
+fn plan(
+    request: Request,
+    terms: *Terms,
+    catalog: *const catalog_mod.Catalog,
+    outline: *const Outline,
+    arena: std.mem.Allocator,
+) !?prover_mod.Plan {
+    switch (outline.*) {
+        .hole => return .hole,
+        .ref => |ref| {
+            const expr = refs_mod.sourceRefExpr(request.context, request.pool_theorem, ref) catch return null;
+            return .{ .fact = .{ .ref = ref, .expr = (try canonicalOf(terms, expr)) orelse return null } };
+        },
+        .step => |step| {
+            const entry = catalog.entryOf(step.rule_id) orelse return null;
+            if (step.premises.len != entry.premises.len) return null;
+            const bindings = try arena.alloc(?ExprId, entry.statement(request.context).args.len);
+            @memset(bindings, null);
+            for (step.bindings, 0..) |binding, arg| {
+                const value = (try canonicalOf(terms, binding orelse continue)) orelse return null;
+                // An abstraction's statement is over its view's binders.
+                const at = if (entry.abstraction) |abstraction|
+                    for (abstraction.view.binder_map, 0..) |mapped, idx| {
+                        if (mapped == arg) break idx;
+                    } else return null
+                else
+                    arg;
+                bindings[at] = value;
+            }
+            const premises = try arena.alloc(prover_mod.Plan, step.premises.len);
+            for (premises, step.premises) |*premise, *written| {
+                premise.* = (try plan(request, terms, catalog, written, arena)) orelse return null;
+            }
+            return .{ .step = .{ .entry = entry, .bindings = bindings, .premises = premises } };
+        },
+    }
+}
+
+/// `expr` in the core's canonical form, or null when the core does not
+/// read it.
+fn canonicalOf(terms: *Terms, expr: ExprId) !?ExprId {
+    if (!try terms.supported(expr)) return null;
+    return terms.canonical(expr) catch |err| switch (err) {
+        error.Unsupported => null,
+        else => |e| return e,
+    };
+}
+
 /// `expr` with a hole's wvar for each unknown it holds (a search meta), one
 /// per distinct unknown.
 fn holesForUnknowns(
@@ -215,7 +305,7 @@ fn holesForUnknowns(
         .placeholder => |pid| blk: {
             const info = theorem.placeholderInfo(pid) orelse break :blk expr;
             if (info.class != .meta) break :blk expr;
-            break :blk try wvars.mintHole(info.sort_name);
+            break :blk try wvars.mintHole(info.sort_name, &.{});
         },
         .app => |app| blk: {
             const args = try scratch.alloc(ExprId, app.args.len);
@@ -252,7 +342,7 @@ fn sameRef(a: ProofScript.Ref, b: ProofScript.Ref) bool {
 
 /// A hole's wvar, minted before the search starts (`WVars.mintHole`).
 fn mintHole(wvars: *WVars, _: *TheoremContext, sort_name: []const u8, _: ?[]const u8) anyerror!?ExprId {
-    return try wvars.mintHole(sort_name);
+    return try wvars.mintHole(sort_name, &.{});
 }
 
 /// The pool facts the core can close a goal with, canonical, then the
@@ -265,11 +355,7 @@ fn poolFacts(request: Request, theorem: *TheoremContext, terms: *Terms, arena: s
     defer stated.deinit(request.scratch);
     for (request.pool) |entry| {
         const expr = refs_mod.sourceRefExpr(request.context, request.pool_theorem, entry.ref) catch continue;
-        if (!try terms.supported(expr)) continue;
-        const canonical = terms.canonical(expr) catch |err| switch (err) {
-            error.Unsupported => continue,
-            else => |e| return e,
-        };
+        const canonical = (try canonicalOf(terms, expr)) orelse continue;
         if ((try stated.getOrPut(request.scratch, canonical)).found_existing) continue;
         try facts.append(arena, .{ .expr = canonical, .ref = entry.ref, .shape = try terms.shape(canonical) });
     }
@@ -369,6 +455,11 @@ const CloseOut = struct {
             else => return false,
         };
         attempt.deinit();
+        if (request.accept) |accept| {
+            if (request.counters) |c| c.rest_check_lines += accept.checks;
+            if (request.budget) |budget| try budget.spendCandidates(accept.checks);
+            if (!try accept.func(accept.ctx, application)) return false;
+        }
         if (request.collect) |list| {
             try list.append(request.out, application);
             self.collected += 1;

@@ -159,7 +159,7 @@ the proof must use a particular one. The search sees only its own line,
 so a proof that fills a hole is checked in the whole proof before it is
 offered: one that makes another line fail (one naming the same
 [unknown](holes.md#named-unknowns-unknown), or one citing this line) is
-dropped. A line that failed before, other than one waiting for the
+passed over, and the search goes on to the next. A line that failed before, other than one waiting for the
 search's line or for an unknown's value, may still fail. The core deepens until it finds a proof,
 the budget runs out, or a pass reaches no goal the limit stops, since a deeper
 pass would then find nothing either. A `depth:` the call sets ends it there. A
@@ -308,14 +308,41 @@ recursive generation it runs at the top level — so `mp [auto?, #1]` can
 grow a whole chain in that first premise, and existential witnesses inside
 that chain are grounded just as they are for a top-level goal.
 
-One limitation is worth knowing. Inline `auto?` generates only when the
-outer rule and its sibling references **determine the slot's goal** — which
-is the usual case (`mp [auto?, #1]` pins the antecedent from `#1` and the
-consequent from the line goal). If the outer rule leaves the slot's *own*
-goal undetermined — a witness argument the rule's conclusion doesn't pin —
-an inline `auto?` falls back to `exact?`-style direct matching for that
-slot rather than generating. When you need generation there, lift the
-sub-goal onto its own top-level `auto?` line and reference it.
+The outer rule and its sibling references usually **determine the slot's
+goal**: `mp [auto?, #1]` pins the antecedent from `#1` and the consequent
+from the line goal. Where they do not, the slot's goal has an unknown that
+the rest of the line shares, and `auto?` searches the line as a whole. In
+
+```text
+l3: $ b $ by mp [auto?, auto?]
+```
+
+`mp`'s antecedent is in neither the goal nor a reference, so the two slots
+ask for `?a → b` and `?a`. They are proved together: the proof found for
+the first fixes `?a` for the second. The code action then replaces the
+line's whole application, `mp [auto?, auto?]`, whichever of its `auto?`
+slots it was asked on, and that slot's parameters are the ones that apply.
+A slot whose own goal is determined is searched with the line too while
+another `auto?` slot is open: no proof of it alone checks beside that one.
+The search keeps to the rules and bindings written beside the slots,
+nested ones too: `mp [mp (a := $ r $) [auto?, auto?], auto?]` is proved
+with both `mp`s and with `r` for the inner `a`. As in any suggestion, a
+binding is written out only where the checker cannot infer it. A
+relation's transport rule, which the search never applies of its own
+accord, is applied when the line writes it, as in `mpbi [auto?, auto?]`.
+
+A line is searched whole only when its open slots all hold `auto?`. With
+another marker or a `?` on the line, or a binding that has a hole, an
+`auto?` in a slot the rule leaves open falls back to `exact?`-style direct
+matching. When you need generation there, lift the sub-goal onto its own
+top-level `auto?` line and reference it.
+
+One kind of slot takes a reference only, however the line is searched: a
+premise that an [`@abstract`](view_recover.md#abstract) rule reads its
+abstraction off. Such a rule works out its abstraction by comparing the
+proved premise with the line, so until the premise is proved the slot says
+nothing about what to prove. Write that statement on a line of its own and
+cite it.
 
 ## The editing workflow
 
@@ -333,7 +360,8 @@ The search runs in your editor through the language server. The loop is:
    lightbulb (a code action) if it found something.
 3. Open the code action. Each suggestion appears as
    **"Replace auto? with …"** (or `exact?`), showing the
-   concrete rule application it found.
+   concrete rule application it found. A proof of a line's whole
+   application names that application in place of the marker.
 4. Accept one. The placeholder is rewritten to the real line, and the
    proof recompiles and re-verifies.
 
@@ -454,8 +482,9 @@ search with nothing to tune, and rejects them with the same diagnostic.
 `abc search` runs every placeholder of a unit without an editor: those
 in the root `.auf`, in the files it includes, and in the `.auf` files
 paired with imported theories. It runs them in checking order and prints
-one record per placeholder, then a count. For a file with two `auto?`
-lines:
+one record per placeholder searched, then a count; the `auto?` slots of a
+line that were proved together share one record. For a file with two
+`auto?` lines:
 
 ```text
 $ abc search hello.mm0 hello.auf

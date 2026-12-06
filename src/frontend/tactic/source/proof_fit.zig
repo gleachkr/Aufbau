@@ -6,9 +6,12 @@
 //! that names the same unknown, or one that cites this line and so takes
 //! its statement, holes and all. The search sees neither, so a proof it
 //! finds can give a hole a value that breaks the other line. Checked here
-//! in the whole proof, such a proof is dropped.
+//! in the whole proof, such a proof is dropped. A tactic whose search can
+//! go on past a proof asks as it finds each (`land.Fitting`), so the next
+//! one gets its turn.
 
 const std = @import("std");
+const ArenaAllocator = @import("../../arena_allocator.zig").ArenaAllocator;
 const ProofScript = @import("../../proof_script.zig");
 const Span = ProofScript.Span;
 const ProofBlock = ProofScript.ProofBlock;
@@ -17,56 +20,68 @@ const DiagnosticSink = @import("../../compiler/diagnostic_sink.zig").DiagnosticS
 const Diagnostic = @import("../../diag.zig").Diagnostic;
 const SourceSuggestion = @import("../types.zig").SourceSuggestion;
 
-/// The suggestions of `items` that keep `block`, a block of `proof_src`,
-/// checking: with one in place, no line fails that checks without it, or
-/// that fails without it only for a named unknown the proof does not yet
-/// determine (it may check once the unknown is). `point` is the theory the
-/// block is checked in; the text it is checked in changes only inside the
-/// block, so it serves every check. The result is allocated with
-/// `allocator`, as the checks are.
-pub fn keptInProof(
+/// Whether an edit keeps `block`, a block of `proof_src`, checking: with
+/// it made, no line fails that checks without it, or that fails without it
+/// only for a named unknown the proof does not yet determine (it may check
+/// once the unknown is). `point` is the theory the block is checked in; the
+/// text it is checked in changes only inside the block, so it serves every
+/// check. A check frees its work to `allocator`; what the first check
+/// learns of the block stays there.
+pub const Fit = struct {
     allocator: std.mem.Allocator,
     point: Analyze.BlockPoint,
     mm0_src: []const u8,
     proof_src: []const u8,
     block: ProofBlock,
-    items: []const SourceSuggestion,
-) ![]const SourceSuggestion {
-    if (items.len == 0) return items;
-    var failing: std.StringHashMapUnmanaged(void) = .empty;
-    for (try failures(allocator, point, mm0_src, proof_src, block)) |diag| {
-        if (waits(diag)) continue;
-        try failing.put(allocator, diag.line_label orelse "", {});
+    /// The labels of the lines that fail as the block stands; read by the
+    /// first check.
+    failing: ?std.StringHashMapUnmanaged(void) = null,
+    /// Where a parser reads the block from (`ProofScript.blockReadFrom`);
+    /// found by the first check.
+    read_from: ?usize = null,
+
+    /// Whether the block still checks with `replacement` in place of
+    /// `span`, a span inside it.
+    pub fn keeps(self: *Fit, span: Span, replacement: []const u8) !bool {
+        const allocator = self.allocator;
+        if (self.failing == null) {
+            var failing: std.StringHashMapUnmanaged(void) = .empty;
+            for (try failures(allocator, self.point, self.mm0_src, self.proof_src, self.block)) |diag| {
+                if (waits(diag)) continue;
+                try failing.put(allocator, diag.line_label orelse "", {});
+            }
+            self.failing = failing;
+        }
+        var scratch_state = ArenaAllocator.init(allocator);
+        defer scratch_state.deinit();
+        const scratch = scratch_state.allocator();
+        const read_from = self.read_from orelse try ProofScript.blockReadFrom(scratch, self.proof_src, self.block);
+        self.read_from = read_from;
+        const text = try std.mem.concat(scratch, u8, &.{
+            self.proof_src[0..span.start],
+            replacement,
+            self.proof_src[span.end..],
+        });
+        // The edit lies inside the block and leaves the text before it
+        // alone, so the block is read from the same place and the edit's
+        // start is in it.
+        const rewritten = (try ProofScript.blockTouchingFrom(scratch, text, read_from, span.start)) orelse return false;
+        for (try failures(scratch, self.point, self.mm0_src, text, rewritten)) |diag| {
+            if (!self.failing.?.contains(diag.line_label orelse "")) return false;
+        }
+        return true;
     }
+};
+
+/// The suggestions of `items` that keep `fit`'s block checking. The
+/// result is allocated with `fit.allocator`.
+pub fn keptInProof(fit: *Fit, items: []const SourceSuggestion) ![]const SourceSuggestion {
     var kept: std.ArrayListUnmanaged(SourceSuggestion) = .empty;
     for (items) |item| {
-        if (try breaks(allocator, point, mm0_src, proof_src, item, &failing)) continue;
-        try kept.append(allocator, item);
+        if (!try fit.keeps(item.replace_span, item.replacement)) continue;
+        try kept.append(fit.allocator, item);
     }
     return kept.items;
-}
-
-/// Whether `item` in place makes a line fail that `failing` does not list.
-fn breaks(
-    allocator: std.mem.Allocator,
-    point: Analyze.BlockPoint,
-    mm0_src: []const u8,
-    proof_src: []const u8,
-    item: SourceSuggestion,
-    failing: *const std.StringHashMapUnmanaged(void),
-) !bool {
-    const text = try std.mem.concat(allocator, u8, &.{
-        proof_src[0..item.replace_span.start],
-        item.replacement,
-        proof_src[item.replace_span.end..],
-    });
-    // The edit lies inside the block and leaves the text before it alone,
-    // so its start is in the rewritten block too.
-    const rewritten = (try ProofScript.blockTouching(allocator, text, item.replace_span.start)) orelse return true;
-    for (try failures(allocator, point, mm0_src, text, rewritten)) |diag| {
-        if (!failing.contains(diag.line_label orelse "")) return true;
-    }
-    return false;
 }
 
 /// The failures of `block` of `proof_src`, checked past them with search

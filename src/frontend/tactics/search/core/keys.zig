@@ -126,7 +126,9 @@ pub const Keys = struct {
                     try self.put(@intFromBool(wvar.held()));
                 }
             } else {
-                try self.bytes.append(self.allocator, if (wvar.cut) 'c' else 'g');
+                // A hole wvar takes any rule's narrowing, a cut wvar only a
+                // closure's (`Terms` `Matcher.invent`).
+                try self.bytes.append(self.allocator, if (wvar.cut) 'c' else if (wvar.hole) 'h' else 'g');
                 try list.appendSlice(self.allocator, wvar.capture);
                 var it = self.wvars.eigens.iterator();
                 while (it.next()) |entry| {

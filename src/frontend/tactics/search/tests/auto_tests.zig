@@ -216,6 +216,247 @@ test "inline auto reports a miss on an unprovable slot" {
     try std.testing.expectEqual(@as(usize, 0), suggestions.items.len);
 }
 
+const shared_slots_mm0 =
+    \\provable sort wff;
+    \\term P: wff;
+    \\term Q: wff;
+    \\term R: wff;
+    \\term S: wff;
+    \\term im (a b: wff): wff;
+    \\infixr im: $→$ prec 25;
+    \\axiom mp (a b: wff): $ a → b $ > $ a $ > $ b $;
+    \\axiom p: $ P $;
+    \\axiom r: $ R $;
+    \\axiom ps: $ P $ > $ S $;
+    \\axiom spq: $ S $ > $ P → Q $;
+    \\axiom weaken (c: wff): $ c $ > $ c → Q $;
+    \\theorem t: $ Q $;
+    \\
+;
+
+/// The suggestions for the first `auto?` of `line`, the one line of `t`'s
+/// proof, and that line.
+fn sharedSlotSuggestions(
+    arena: *std.heap.ArenaAllocator,
+    comptime by: []const u8,
+) !types.SourceSuggestions {
+    return suggestionsAtNeedle(arena, shared_slots_mm0, "t\n----\nl1: $ Q $ by " ++ by, "auto?", .{
+        .generate = .{ .enabled = true },
+    });
+}
+
+test "auto proves the slots of a line that share an unknown together" {
+    // `mp`'s `a` is in neither the goal nor a reference, so the two slots
+    // ask for `a → Q` and `a`. A proof of the first alone would guess
+    // `a`; searched together, the proof of `P → Q` fixes it for the second.
+    const by = "mp [auto?, auto?]";
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var suggestions = try sharedSlotSuggestions(&arena, by);
+    defer suggestions.deinit();
+
+    try expectOffered(suggestions.items, &.{"mp [spq [ps [p []]], p []]"});
+    // The proof replaces the line's whole application.
+    const span = suggestions.items[0].replace_span;
+    try std.testing.expectEqual(by.len, span.end - span.start);
+}
+
+test "auto searches a line whole from either of its open slots" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const proof_src = "t\n----\nl1: $ Q $ by mp [auto?, auto? (depth: 3)]";
+    var suggestions = try suggestionsAtNeedle(&arena, shared_slots_mm0, proof_src, "auto? (", .{
+        .generate = .{ .enabled = true },
+    });
+    defer suggestions.deinit();
+
+    try expectOffered(suggestions.items, &.{"mp [spq [ps [p []]], p []]"});
+}
+
+test "auto keeps the rules and bindings a line writes beside its open slots" {
+    // `weaken`'s `c` is the unknown `a` of `mp`: written as `R`, it fixes
+    // both slots. The first, beneath a slot its line leaves open, has no
+    // goal of its own to search with.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var suggestions = try sharedSlotSuggestions(&arena, "mp [weaken (c := $ R $) [auto?], auto?]");
+    defer suggestions.deinit();
+
+    try expectOffered(suggestions.items, &.{"mp [weaken [r []], r []]"});
+}
+
+test "auto leaves an open slot to exact when its line holds another marker" {
+    // The other marker's slot is no hole of a search, so the line is not
+    // searched whole, which would prove it; and no one step proves the
+    // slot.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var suggestions = try sharedSlotSuggestions(&arena, "mp [auto?, exact?]");
+    defer suggestions.deinit();
+
+    try std.testing.expectEqual(@as(usize, 0), suggestions.items.len);
+}
+
+test "auto applies a relation's transport rule when the line writes it" {
+    // `eqv_mp` is `<=>`'s transport, which the search takes no step with
+    // of its own. Written on the line, it is the line's step, and its two
+    // slots are proved together as any rule's are.
+    const mm0_src =
+        \\provable sort wff;
+        \\term P: wff;
+        \\term Q: wff;
+        \\term S: wff;
+        \\term eqv (a b: wff): wff;
+        \\infixl eqv: $<=>$ prec 5;
+        \\--| @relation wff eqv eqv_refl eqv_trans eqv_sym eqv_mp
+        \\axiom eqv_refl (a: wff): $ a <=> a $;
+        \\axiom eqv_trans (a b c: wff): $ a <=> b $ > $ b <=> c $ > $ a <=> c $;
+        \\axiom eqv_sym (a b: wff): $ a <=> b $ > $ b <=> a $;
+        \\axiom eqv_mp (a b: wff): $ a <=> b $ > $ a $ > $ b $;
+        \\axiom p: $ P $;
+        \\axiom ps: $ P $ > $ S $;
+        \\axiom spq: $ S $ > $ P <=> Q $;
+        \\theorem t: $ Q $;
+        \\
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var suggestions = try suggestionsAtNeedle(&arena, mm0_src, "t\n---\nl1: $ Q $ by eqv_mp [auto?, auto?]", "auto?", .{
+        .generate = .{ .enabled = true },
+    });
+    defer suggestions.deinit();
+
+    try expectOffered(suggestions.items, &.{"eqv_mp [spq [ps [p []]], p []]"});
+
+    // Unwritten, the search does not take the step.
+    var unwritten = try suggestionsAtNeedle(&arena, mm0_src, "t\n---\nl1: $ Q $ by auto?", "auto?", .{
+        .generate = .{ .enabled = true },
+    });
+    defer unwritten.deinit();
+    try expectOffered(unwritten.items, &.{});
+}
+
+// A sequent calculus whose contexts are an `@acui` bag, with `_c` a hole
+// for one.
+const bag_context_rules =
+    \\delimiter $ ( ) , $;
+    \\strict provable sort wff;
+    \\--| @hole _c
+    \\sort ctx;
+    \\term an (p q: wff): wff;
+    \\infixl an: $∧$ prec 30;
+    \\term bi (p q: wff): wff;
+    \\infixr bi: $↔$ prec 20;
+    \\term ctx_eq (G H: ctx): wff;
+    \\term emp: ctx;
+    \\notation emp: ctx = ($∅$:max);
+    \\--| @acui ctx_assoc ctx_comm emp ctx_idem
+    \\term join (G H: ctx): ctx;
+    \\infixl join: $,$ prec 5;
+    \\term hyp (p: wff): ctx;
+    \\coercion hyp: wff > ctx;
+    \\term nd (G: ctx) (p: wff): wff;
+    \\infixl nd: $⊢$ prec 0;
+    \\term Q: wff;
+    \\term R: wff;
+    \\--| @relation wff bi biid bitr bisym mpbi
+    \\axiom biid (p: wff): $ p ↔ p $;
+    \\axiom bitr (p q r: wff): $ p ↔ q $ > $ q ↔ r $ > $ p ↔ r $;
+    \\axiom bisym (p q: wff): $ p ↔ q $ > $ q ↔ p $;
+    \\axiom mpbi (p q: wff): $ p ↔ q $ > $ p $ > $ q $;
+    \\--| @relation ctx ctx_eq ctx_refl ctx_trans ctx_sym _
+    \\axiom ctx_refl (G: ctx): $ ctx_eq G G $;
+    \\axiom ctx_trans (G H K: ctx):
+    \\  $ ctx_eq G H $ > $ ctx_eq H K $ > $ ctx_eq G K $;
+    \\axiom ctx_sym (G H: ctx): $ ctx_eq G H $ > $ ctx_eq H G $;
+    \\axiom ctx_assoc (G H K: ctx):
+    \\  $ ctx_eq ((G , H) , K) (G , (H , K)) $;
+    \\axiom ctx_comm (G H: ctx): $ ctx_eq (G , H) (H , G) $;
+    \\axiom ctx_idem (G: ctx): $ ctx_eq (G , G) G $;
+    \\axiom ctx_unit (G: ctx): $ ctx_eq (∅ , G) G $;
+    \\--| @congr
+    \\axiom join_congr (G1 G2 H1 H2: ctx):
+    \\  $ ctx_eq G1 G2 $ > $ ctx_eq H1 H2 $ >
+    \\  $ ctx_eq (G1 , H1) (G2 , H2) $;
+    \\--| @congr
+    \\axiom hyp_congr (p q: wff): $ p ↔ q $ > $ ctx_eq (hyp p) (hyp q) $;
+    \\--| @congr
+    \\axiom nd_congr (G H: ctx) (p q: wff):
+    \\  $ ctx_eq G H $ > $ p ↔ q $ > $ (G ⊢ p) ↔ (H ⊢ q) $;
+    \\axiom ax (G: ctx) (p: wff): $ G , p ⊢ p $;
+    \\axiom and_intro (G H: ctx) (p q: wff):
+    \\  $ G ⊢ p $ > $ H ⊢ q $ > $ G , H ⊢ p ∧ q $;
+    \\
+;
+
+test "auto passes over a proof that fills a hole as a later line cannot take" {
+    // `l2`'s context is a hole, so `ax` proves it by taking `Q` for an
+    // assumption. `l3` cites `l2` in the context `R`, which holds no `Q`:
+    // the search goes on to `rq`, whose context `l3` can take.
+    const mm0_src = bag_context_rules ++
+        \\axiom rq (G: ctx): $ G , R ⊢ Q $;
+        \\theorem t: $ R ⊢ Q ∧ R $;
+        \\
+    ;
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ R ⊢ R $ by ax
+        \\l2: $ _c ⊢ Q $ by auto?
+        \\l3: $ R ⊢ Q ∧ R $ by and_intro [l2, l1]
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var counters = types.SearchCounters{};
+    var suggestions = try suggestionsAtNeedle(&arena, mm0_src, proof_src, "auto?", .{
+        .counters = &counters,
+        .generate = .{ .enabled = true },
+    });
+    defer suggestions.deinit();
+
+    try expectOffered(suggestions.items, &.{"rq (G := $ ∅ $)"});
+    // Two proofs were checked in the three lines, each line charged for.
+    try std.testing.expectEqual(@as(usize, 6), counters.rest_check_lines);
+}
+
+test "auto lets a line's context hole hold a variable its rule's context may depend on" {
+    // `ex_use` binds `x` in its first premise only, and its contexts may
+    // depend on `x`: `#1` gives `H` the theorem's `G`, which does, and `ax`
+    // gives `G` the assumption `∃ x E x`. Both are parts of `l1`'s context
+    // hole, which `l2` leaves open.
+    const mm0_src = bag_context_rules ++
+        \\sort set;
+        \\term E (x: set): wff;
+        \\term ex {x: set} (p: wff x): wff;
+        \\notation ex {x: set} (p: wff x): wff = ($∃$:41) x p;
+        \\axiom ex_use {x: set} (G H: ctx x) (c: wff x):
+        \\  $ G ⊢ ∃ x (E x) $ > $ H , E x ⊢ c $ > $ G , H ⊢ c $;
+        \\theorem t {x: set} (G: ctx x) (c: wff x):
+        \\  $ G , E x ⊢ c $ > $ G , ∃ x (E x) ⊢ c ∧ c $;
+        \\
+    ;
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ _c ⊢ c $ by ex_use [auto?, #1]
+        \\l2: $ G , ∃ x (E x) ⊢ c ∧ c $ by and_intro [l1, l1]
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var suggestions = try suggestionsAtNeedle(&arena, mm0_src, proof_src, "auto?", .{
+        .generate = .{ .enabled = true },
+    });
+    defer suggestions.deinit();
+
+    try expectOffered(suggestions.items, &.{"ex_use [ax (G := $ ∅ $, p := $ ∃ x E x $) [], #1]"});
+}
+
+test "a budget charges several candidates at once" {
+    var budget = types.GlobalBudget.init(10 * types.candidate_weight);
+    try budget.spendCandidates(10);
+    try std.testing.expectError(error.SearchBudgetExhausted, budget.spendCandidates(1));
+}
+
 // Real Zermelo natural-deduction theory: `,` (the sequent context) is a full
 // `@acui` combiner, so `and_intro`'s conclusion context `G , H` splits
 // ambiguously against a single-member goal context. See the ACUI-combiner guard

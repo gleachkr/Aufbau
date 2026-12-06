@@ -14,6 +14,8 @@ const TheoremContext = @import("../../expr.zig").TheoremContext;
 const ProofScript = @import("../../proof_script.zig");
 const RuleApplication = ProofScript.RuleApplication;
 const Ref = ProofScript.Ref;
+pub const Outline = core.Outline;
+pub const Accept = core.Accept;
 const CompilerContext = @import("../../compiler/context.zig").CompilerContext;
 const AutoRules = @import("./auto_rules.zig").AutoRules;
 const Goal = types.Goal;
@@ -27,6 +29,9 @@ const GenerateOptions = @import("./options.zig").GenerateOptions;
 pub const GeneratedResults = struct {
     arena: ArenaAllocator,
     applications: []const RuleApplication,
+    /// Nothing was looked for: the goal, or its line's outline, is
+    /// outside what the core searches, or the depth allowed is none.
+    abstained: bool = false,
 
     pub fn deinit(self: *GeneratedResults) void {
         self.arena.deinit();
@@ -37,11 +42,15 @@ pub const GeneratedResults = struct {
 /// Top-level entry for `auto?`: a proof of `goal` by the search core. A
 /// holey goal is searched with a meta in place of each hole, so the proof
 /// found fills the holes too (`auto?` on `g ⊢ t : _` infers a type). An
-/// implicit whole-conclusion goal gets no search.
+/// implicit whole-conclusion goal gets no search. With `outline`, the goal
+/// is a line's and the proof found fills that outline of it
+/// (`core.Outline`).
 pub fn generateTopLevel(
     compiler: *CompilerContext,
     session: *session_mod.SearchSession,
     goal: Goal,
+    outline: ?*const core.Outline,
+    accept: ?core.Accept,
     theorem: *const TheoremContext,
     theorem_vars: *const NameExprMap,
     options: GenerateOptions,
@@ -65,10 +74,10 @@ pub fn generateTopLevel(
 
     switch (goal) {
         .concrete, .holey => {},
-        .implicit_whole_conclusion => return .{ .arena = arena, .applications = &.{} },
+        .implicit_whole_conclusion => return .{ .arena = arena, .applications = &.{}, .abstained = true },
     }
     if (options.max_depth == 0) {
-        return .{ .arena = arena, .applications = &.{} };
+        return .{ .arena = arena, .applications = &.{}, .abstained = true };
     }
 
     var work_theorem = try theorem.clone();
@@ -85,7 +94,7 @@ pub fn generateTopLevel(
 
     const counters = session.effectiveCounters(null);
     var applications = std.ArrayListUnmanaged(RuleApplication).empty;
-    try runCore(.{
+    const searched = try runCore(.{
         .compiler = compiler,
         .context = session.context,
         .theorem = &work_theorem,
@@ -94,6 +103,8 @@ pub fn generateTopLevel(
         .pool = try session.getReferencePool(theorem, counters),
         .derived = if (derived_pool) |*dpool| dpool else null,
         .goal = goal,
+        .outline = outline,
+        .accept = accept,
         .max_depth = options.coreDepth(),
         .stack_guard_bytes = options.stack_guard_bytes,
         .budget = budget_ptr,
@@ -117,7 +128,7 @@ pub fn generateTopLevel(
         c.gen_walk_ticks = expr_mod.work_ticks_walk -% walk_ticks_start;
     }
 
-    return .{ .arena = arena, .applications = applications.items };
+    return .{ .arena = arena, .applications = applications.items, .abstained = !searched };
 }
 
 /// `exact?`: a proof of `goal` in one step by the search core, a rule
@@ -128,6 +139,7 @@ pub fn exactTopLevel(
     compiler: *CompilerContext,
     session: *session_mod.SearchSession,
     goal: Goal,
+    accept: ?core.Accept,
     theorem: *const TheoremContext,
     theorem_vars: *const NameExprMap,
     stack_guard_bytes: usize,
@@ -150,6 +162,7 @@ pub fn exactTopLevel(
         .pool_theorem = theorem,
         .pool = try session.getReferencePool(theorem, counters),
         .goal = goal,
+        .accept = accept,
         .max_depth = 1,
         .one_step = true,
         .collect = &found,
@@ -188,18 +201,25 @@ pub fn exactTopLevel(
 }
 
 /// The search core's run on `request.goal`, recording in the counters how
-/// it ended. A proof it finds is appended to `applications`.
+/// it ended. A proof it finds is appended to `applications`. False when
+/// the core abstained.
 fn runCore(
     request: core.Request,
     applications: *std.ArrayListUnmanaged(RuleApplication),
-) !void {
+) !bool {
     const result = core.run(request) catch |err| switch (err) {
-        error.SearchBudgetExhausted => return endCore(request.counters, .budget),
-        error.SearchStackExhausted => return endCore(request.counters, .stack),
+        error.SearchBudgetExhausted => {
+            endCore(request.counters, .budget);
+            return true;
+        },
+        error.SearchStackExhausted => {
+            endCore(request.counters, .stack);
+            return true;
+        },
         else => |e| return e,
     };
     switch (result) {
-        .abstained => {},
+        .abstained => return false,
         .missed => |missed| endCore(request.counters, if (missed.exhausted) .exhausted else .depth_limit),
         .found => |found| {
             if (request.counters) |c| {
@@ -211,6 +231,7 @@ fn runCore(
             try applications.append(request.out, try cloneApplication(request.out, found.application));
         },
     }
+    return true;
 }
 
 /// Record how the core's run ended without a proof, for the miss report.

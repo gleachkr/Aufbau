@@ -57,7 +57,18 @@ the checker's own walk of the block (`Check.LineWalk.step`, taken back by
 `rewind`), checks the marker's line with the fragment in the marker's
 place, trims the bindings (below) and renders the text. Nothing a tactic
 returns is offered unchecked. A tactic picks the labels of its new lines
-(`ProofScript.FreshLabels`); bindings on a new line are not trimmed.
+(`ProofScript.FreshLabels`); bindings on a new line are not trimmed. A
+fragment may stand for the line's whole application in place of the marker
+(`Fragment.whole_line`): the edit then replaces everything after `by`.
+
+A proof found for a line whose statement has holes fills them as that line
+needs, and a line that cites it may need them otherwise. `land` keeps such
+a suggestion only when the rest of the proof still checks with it
+(`src/frontend/tactic/source/proof_fit.zig` `Fit`: no line fails that
+checked before). A tactic whose search can go on past a proof asks the same
+question as it finds each (`src/frontend/tactic/source/land.zig` `Fitting`,
+the core's `Request.accept`), so a proof that is turned back does not end
+the search.
 
 A provider also registers the annotation directives that feed its tactics
 (`tactic.Directive`): `@auto` for the search provider (`auto_rules.zig`),
@@ -98,8 +109,13 @@ theorem amortize.
   filter (`apply_at_offset`) runs the same probe at an ordinary rule name.
 - **`auto?`** → `entry.zig:generateTopLevel`. The search core on a concrete
   or holey goal, after the call's setup (see "The search core" below). A
-  concrete inline slot goal is searched the same way; an inline slot whose
-  goal still has unknowns gets `exact?` only.
+  concrete inline slot goal is searched the same way. An inline slot whose
+  goal still has unknowns, or one beside such a slot, is searched with its
+  whole line (`src/frontend/tactics/search.zig` `lineOutline`): the line's
+  application is the search's plan (below), its `auto?` slots the plan's
+  holes, and the proof found replaces the application. A line that holds another marker, a `?`
+  or a binding with a hole is not searched whole, and the slot gets
+  `exact?` only.
 - **`conversion?`** → `conversion.zig:run` (below).
 
 The core's close-out renders every binder the search chose (witnesses,
@@ -185,9 +201,28 @@ returns.
 
 Rule roles and the binders a conclusion leaves open (γ/δ witnesses read off a
 `@view`/`@recover`, cuts, shares, `@abstract` views) are defined in
-`tactics/search/core/catalog.zig`'s header. The catalog leaves out relation transports
-(`mpbi`), rules with `@fresh` variables, and bare-binder conclusions of a
-bound binder or of a view rule.
+`tactics/search/core/catalog.zig`'s header. The catalog leaves out rules with `@fresh`
+variables and bare-binder conclusions of a bound binder or of a view rule.
+A relation's transport (`mpbi`) is in the catalog, but the search takes no
+step with it of its own (`Rule.written_only`).
+
+A goal may come with a plan (`Request.outline`, the prover's `Plan`): the
+rule a line writes, the bindings it writes, the facts it cites, and a hole
+for each slot left to the search. A planned goal takes only its rule or its
+fact. It has no memo and no depth charge, and it is no cell of its
+premises' path, so the search below a hole starts as from a root. The
+binders its rule leaves open are hole wvars: the line asks for their
+values, so a rule may fix them. A hole holding one that the rule's
+`@abstract` walk reads is closed by a fact only (`Goal.read`): the walk
+ties it to the goal after the fact, so a search for the hole would look
+for any theorem at all. The core abstains when it cannot apply the
+written rule.
+
+A step that introduces an eigenvariable for a bound binder raises the
+level of the goal's wvars in the arguments that depend on that binder
+(`Prover.openToEigens`), so a line's context hole may hold the variable
+where the rule lets the context depend on it. A wvar older than another
+eigenvariable of the branch (`WVars.live`) keeps its level.
 
 ### Memos
 
@@ -238,7 +273,10 @@ reads as "≈2.3 s of work".
 The budget is checked at each goal the core expands (`Prover.charge`) and at
 each `spendCandidate` (the core's close-out probe, each rule probe, each
 pool ref tried in an inline slot); exhaustion unwinds as
-`error.SearchBudgetExhausted`. The one sub-candidate poll is the inference
+`error.SearchBudgetExhausted`. A check of a proof found against the rest of
+its proof (`Request.accept`) is charged a candidate for each line of the
+block, on top of the ticks its work counts. The one sub-candidate poll is
+the inference
 solver's (`expr.zig` `WorkBudget`). `exact?` and the rule probe stop there
 with what they have found. The budget is the search's alone
 (`source.zig` `SearchBudget`). Checking and trimming the fragments found
@@ -599,7 +637,7 @@ Notes:
 | `tactics/search/core/wvars.zig` | witness variables (σ, one undo log) and eigenvariables, named only when a binding or the close-out needs one: level, capture and occurs checks at binding; the W5 signature of a goal's effect on older witnesses |
 | `tactics/search/core/keys.zig` | failure-memo keys for goals holding witness variables, up to renaming them |
 | `tactics/search/core/term_index.zig` | path index over the core's facts and rule conclusions |
-| `tactics/search/core/prover.zig` | the agenda in continuation-passing style, the proof record, γ/δ steps, splits, the W5 prune and dedupe, the relaxed run, and the failure/success memos |
+| `tactics/search/core/prover.zig` | the agenda in continuation-passing style, the proof record, γ/δ steps, splits, the W5 prune and dedupe, the relaxed run, the failure/success memos, and goals proved to a plan |
 | `meta_store.zig` | the meta store forward saturation's universal metas live in (`DerivedPool.store`); the leaf kinds live in `../inference/open_terms.zig` |
 | `tactics/search/forward.zig` | forward saturation (`@auto forward`), recipe materialization, the binding `Namer` |
 | `tunables.zig` | per-call parameters: validation against a tactic's specs (`validateSearchParams`) |
@@ -619,7 +657,8 @@ Notes:
 | `tactics.zig` | the providers compiled in (`-Dproviders`) |
 | `tactics/search.zig` | the search provider: registration, the `exact?`/`auto?` run functions, `suggestionsTuned` |
 | `tactics/conversion.zig` | the conversion provider: registration and the `conversion?` run function |
-| `source/land.zig` | `land`: check a tactic's fragments, trim them and build the edits |
+| `source/land.zig` | `land`: check a tactic's fragments, trim them and build the edits; `Fitting`, the rest-of-proof check a search asks of each proof it finds |
+| `source/proof_fit.zig` | `Fit`: whether a proof block still checks with an edit made in it |
 | `source/placeholders.zig` | `searchPlaceholders` (placeholder enumeration for the LSP status diagnostics and the search CLI) + the placeholder at a source offset |
 | `source/inline_target.zig` | the expected goal of a placeholder nested inside an application |
 | `source/trim.zig` | `trimBindings`: keep only the bindings the checker cannot infer |

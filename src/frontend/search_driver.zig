@@ -6,7 +6,9 @@
 //! (`Analyze.visitBlocks`). A found proof replaces its marker in the
 //! working text, so later markers and lines see it proven; a missed marker
 //! stays as written, and the analysis admits it like `sorry!` when its
-//! assertion is concrete. A marker after a line of its block that does not
+//! assertion is concrete. A proof may replace more than its marker: its
+//! line's whole application, with the line's other `auto?` markers, which
+//! are then not searched, or the whole line. A marker after a line of its block that does not
 //! check is not searched: there is no context to search in.
 //!
 //! With `Options.retries`, a missed `auto?` whose report advises larger
@@ -51,7 +53,7 @@ pub const Cost = struct {
 };
 
 pub const Outcome = enum {
-    /// A proof was found and put in the marker's place.
+    /// A proof was found and put in place.
     found,
     /// The search ran to the end without a proof.
     missed,
@@ -83,7 +85,7 @@ pub const Marker = struct {
     theorem: []const u8,
     label: []const u8,
     outcome: Outcome,
-    /// The proof put in the marker's place. Empty otherwise.
+    /// The proof put in place. Empty otherwise.
     suggestions: []const []const u8 = &.{},
     /// After a miss that larger limits might fix: the marker rewritten
     /// with those limits.
@@ -96,7 +98,9 @@ pub const Marker = struct {
     blocked_by: ?[]const u8 = null,
     /// When the search failed: its error.
     failure: ?anyerror = null,
-    /// When found: the proof put in place, as an edit.
+    /// When found: the proof put in place, as an edit. Null when the proof
+    /// of a later marker took this one in: that proof replaced the line's
+    /// whole application, and its edit has this proof in it.
     edit: ?Edit = null,
     /// When found: the line's assertion with its holes filled, as an edit.
     /// Null when the line has no holes, or the filled assertion does not
@@ -328,7 +332,8 @@ const RunState = struct {
         // block makes lies before `cursor` and the next marker after it,
         // so the marker's offset in the given text is its working offset
         // less the growth so far.
-        var growth = self.growthBefore(target.boundary);
+        const growth_before = self.growthBefore(target.boundary);
+        var growth = growth_before;
         const boundary = shift(target.boundary, -growth);
         var cursor = boundary;
         // The found markers whose lines may have holes: where each proof
@@ -391,25 +396,51 @@ const RunState = struct {
 
             if (proof_span) |span| {
                 const proof = marker.suggestions[0];
+                // A proof for the line's whole application starts before
+                // its marker, and has in it the proofs put in the
+                // application's slots before: their edits go, and what
+                // they grew the text by lies inside the span.
+                var before = growth_before;
+                for (markers.items, 0..) |*earlier, at| {
+                    const edit = earlier.edit orelse continue;
+                    if (shift(edit.span.start, -before) < span.start) {
+                        before += growthOf(edit.span, edit.text);
+                        continue;
+                    }
+                    earlier.edit = null;
+                    for (self.edits.items, 0..) |kept, idx| {
+                        if (kept.span.start != edit.span.start) continue;
+                        _ = self.edits.orderedRemove(idx);
+                        break;
+                    }
+                    for (found_at.items, 0..) |found, idx| {
+                        if (found.marker != at) continue;
+                        _ = found_at.orderedRemove(idx);
+                        break;
+                    }
+                }
                 // A retry rewrote the marker inside `span`, so the growth
                 // it made lies before the span's end but not its start.
                 marker.edit = .{
                     .span = .{
-                        .start = shift(span.start, growth),
+                        .start = shift(span.start, before),
                         .end = shift(span.end, growth + retry_growth),
                     },
                     .text = proof,
                 };
                 try self.edits.append(self.keep, marker.edit.?);
-                // A proof that replaces more than its marker (`conversion?`
-                // puts a chain of lines in place of the whole line) would
-                // have `at` name the chain's first line; such a line's goal
-                // is concrete, though, so it has no holes to report.
-                if (span.start == offset) {
+                // A proof that replaces its whole line (`conversion?` puts
+                // a chain of lines in its place) would have `at` name the
+                // chain's first line; such a line's goal is concrete,
+                // though, so it has no holes to report.
+                const whole_line = for (block.lines) |line| {
+                    if (line.span.start == span.start) break true;
+                } else false;
+                if (!whole_line) {
                     try found_at.append(allocator, .{
                         .marker = markers.items.len,
                         .at = span.start,
-                        .growth = growth,
+                        .growth = before,
                     });
                 }
                 const text = try splice(allocator, retried orelse self.working, span, proof);
@@ -577,8 +608,10 @@ fn searchMarker(
 }
 
 /// Write `text` with `edits` made, sorting them in place. Edits of one
-/// run never overlap: each marker's proof replaces its own span, and a
-/// line's filled assertion goes with only one of its markers.
+/// run never overlap: a proof replaces its marker, or a span that takes in
+/// the markers before it, whose edits are then dropped
+/// (`Marker.edit`), and a line's filled assertion goes with only one of
+/// its markers.
 pub fn writeEdits(
     writer: *std.Io.Writer,
     text: []const u8,

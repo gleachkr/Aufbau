@@ -1,4 +1,5 @@
 const std = @import("std");
+const ArenaAllocator = @import("../../arena_allocator.zig").ArenaAllocator;
 const AssertionStmt = @import("../../parse_recovery.zig").AssertionStmt;
 const SortStmt = @import("../../parse_recovery.zig").SortStmt;
 const TermStmt = @import("../../parse_recovery.zig").TermStmt;
@@ -131,7 +132,8 @@ pub const BlockPoint = struct {
     /// that was walked: a rewritten proof is checked in the same theory.
     /// The check is the analysis's own (`analyzeBlock`) in a context of its
     /// own, whose diagnostics are dropped: no check depends on another
-    /// proof, so this finds what a whole analysis finds here.
+    /// proof, so this finds what a whole analysis finds here. Its work is
+    /// freed to `allocator` when it returns, as a run frees a theorem's.
     pub fn checkAlone(
         self: BlockPoint,
         allocator: std.mem.Allocator,
@@ -143,6 +145,9 @@ pub const BlockPoint = struct {
         var dropped = DiagnosticSink.init(mm0_src, proof_src);
         const diagnostics = alone.diagnostics orelse &dropped;
         var context = CompilerContext.init(mm0_src, proof_src, .none, diagnostics);
+        var theorem_scratch = ArenaAllocator.init(allocator);
+        defer theorem_scratch.deinit();
+        context.theorem_scratch = &theorem_scratch;
         context.hole_inference_sink = alone.holes;
         context.inline_conclusion_sink = alone.inline_conclusions;
         context.allow_search_placeholders = alone.placeholders;

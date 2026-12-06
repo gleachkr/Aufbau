@@ -22,6 +22,7 @@ const Analyze = @import("../compiler/pipeline/analyze.zig");
 const fixtureForSourceTarget = fixture_mod.fixtureForSourceTarget;
 const parseGoal = fixture_mod.parseGoal;
 const inline_target_mod = @import("./source/inline_target.zig");
+const ProofFit = @import("./source/proof_fit.zig").Fit;
 const InlineExpectedRef = inline_target_mod.InlineExpectedRef;
 const expectedGoalForInlineTarget = inline_target_mod.expectedGoalForInlineTarget;
 const placeholders_mod = @import("./source/placeholders.zig");
@@ -176,6 +177,8 @@ pub fn suggestionsAtSourceOffset(
         .search_start = timer.nanoTimestamp(),
     };
 
+    const is_marker = !options.apply_at_offset and
+        ProofScript.isSearchPlaceholderRuleName(target_application.rule_name);
     var inline_expectation: ?InlineExpectedRef = null;
     defer if (inline_expectation) |*expected| expected.deinit();
     if (target.path.len != 0) {
@@ -187,24 +190,23 @@ pub fn suggestionsAtSourceOffset(
             target.path,
             &theorem,
             theorem_vars,
-        ) orelse {
-            return .{
-                .allocator = allocator,
-                .items = &.{},
-                .target_span = match_span,
-                .target_kind = target_kind,
-            };
+        );
+        // A slot whose line says nothing of its goal is still a marker's to
+        // try: a tactic may work from the line instead (`auto?`).
+        if (inline_expectation == null and !is_marker) return .{
+            .allocator = allocator,
+            .items = &.{},
+            .target_span = match_span,
+            .target_kind = target_kind,
         };
     }
 
-    const search_goal = if (inline_expectation) |expected|
-        Goal{ .implicit_whole_conclusion = expected.query }
+    const search_goal = if (target.path.len == 0)
+        line_goal
     else
-        line_goal;
+        Goal{ .implicit_whole_conclusion = if (inline_expectation) |expected| expected.query else null };
 
-    if (!options.apply_at_offset and
-        ProofScript.isSearchPlaceholderRuleName(target_application.rule_name))
-    {
+    if (is_marker) {
         // The table the theory's directives were read with.
         const registry = fixture.theory.provider_states.registry;
         // A marker that names no tactic is not a search target; the
@@ -405,12 +407,18 @@ pub const Site = struct {
     path: []const usize,
     marker: RuleApplication,
     /// The line's goal, and the marker's own: the line's, or what its slot
-    /// in the line's application expects.
+    /// in the line's application expects, an implicit goal with no hint
+    /// when that could not be read off the line.
     line_goal: Goal,
     goal: Goal,
+    /// Null for a marker that justifies its line, and for one in a slot
+    /// whose goal could not be read off the line.
     inline_expectation: ?InlineExpectedRef,
     /// The span in which any offset resolves to this marker.
     match_span: Span,
+    /// The check of the rest of the marker's proof, once one was asked
+    /// for (`land.Fitting`).
+    rest: ?ProofFit = null,
 
     /// The most proofs the host takes. A tactic may stop looking there.
     pub fn maxResults(self: *const Site) usize {

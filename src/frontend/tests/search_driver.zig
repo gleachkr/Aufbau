@@ -382,11 +382,11 @@ test "search driver finds two markers on one line and fills its assertion once" 
     , filled);
 }
 
-test "search driver misses a marker whose sibling marker's goal is a hole" {
+test "search driver proves two markers of a line together when one's goal is a hole" {
     try mm0.CompilerSupport.Tactics.require("search");
-    // The sibling's goal is `_w`, which no proof has fixed yet, so a find
-    // for the first marker cannot be checked in the line and it misses.
-    // The second marker's find checks against the first one's goal, `p`.
+    // The second marker's goal is `_w`, which nothing has fixed yet, so
+    // the first marker's slot is searched with its line, and the proof
+    // found fills both.
     const proof_src =
         \\t
         \\---
@@ -403,9 +403,78 @@ test "search driver misses a marker whose sibling marker's goal is a hole" {
     , proof_src, .{});
     defer result.deinit();
 
+    try std.testing.expectEqual(@as(usize, 1), result.markers.len);
+    try std.testing.expectEqual(.found, result.markers[0].outcome);
+    try std.testing.expectEqualStrings("both [#1, #1]", result.markers[0].suggestions[0]);
+    // The proof replaces the line's application, and the line's hole is
+    // reported and filled as for a proof in a marker's place.
+    try std.testing.expectEqual(@as(usize, 1), result.markers[0].holes.len);
+    try std.testing.expectEqualStrings("p", result.markers[0].holes[0].value);
+    const filled = try applyEdits(proof_src, result.markers);
+    defer std.testing.allocator.free(filled);
+    try std.testing.expectEqualStrings(
+        \\t
+        \\---
+        \\l1: $ p /\ p $ by both [#1, #1]
+        \\l2: $ p /\ q $ by both [#1, #2]
+    , filled);
+}
+
+const shared_slot_mm0 =
+    \\provable sort wff;
+    \\term im: wff > wff > wff;
+    \\infixr im: $->$ prec 25;
+    \\term S: wff;
+    \\term Q: wff;
+    \\term R: wff;
+    \\axiom s: $ S $;
+    \\axiom rq: $ R -> Q $;
+    \\axiom r: $ R $;
+    \\axiom r3 (a: wff): $ S $ > $ a -> Q $ > $ a $ > $ Q $;
+    \\axiom mp (a b: wff): $ a -> b $ > $ a $ > $ b $;
+    \\theorem t: $ Q $;
+;
+
+test "search driver searches a line whole from a slot beside open ones" {
+    try mm0.CompilerSupport.Tactics.require("search");
+    // The first slot's goal is `S`, but no proof of it alone checks in a
+    // line whose other slots leave `a` open.
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ Q $ by r3 [auto?, auto?, auto?]
+    ;
+    var result = try SearchDriver.run(std.testing.allocator, shared_slot_mm0, proof_src, .{});
+    defer result.deinit();
+
+    try std.testing.expectEqual(@as(usize, 1), result.markers.len);
+    try std.testing.expectEqual(.found, result.markers[0].outcome);
+    try std.testing.expectEqualStrings("r3 [s [], rq [], r []]", result.markers[0].suggestions[0]);
+}
+
+test "search driver folds a slot's proof into the proof of its line's application" {
+    try mm0.CompilerSupport.Tactics.require("search");
+    // `exact?` fills its slot; the `auto?` beside it is then searched with
+    // the line, and its proof has the first one in it.
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ Q $ by mp [exact?, auto?]
+    ;
+    var result = try SearchDriver.run(std.testing.allocator, shared_slot_mm0, proof_src, .{});
+    defer result.deinit();
+
     try std.testing.expectEqual(@as(usize, 2), result.markers.len);
-    try std.testing.expectEqual(.missed, result.markers[0].outcome);
+    try std.testing.expectEqual(.found, result.markers[0].outcome);
+    try std.testing.expect(result.markers[0].edit == null);
     try std.testing.expectEqual(.found, result.markers[1].outcome);
+    const filled = try applyEdits(proof_src, result.markers);
+    defer std.testing.allocator.free(filled);
+    try std.testing.expectEqualStrings(
+        \\t
+        \\---
+        \\l1: $ Q $ by mp [rq [], r []]
+    , filled);
 }
 
 test "search driver retries a miss with the larger limits its report advises" {

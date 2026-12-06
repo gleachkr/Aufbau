@@ -31,9 +31,23 @@ This file records notable user-facing changes to Aufbau. The project follows
   that is defined as a statement at the empty context is used as that
   statement. `docs/rewrite_system.md` has a new section, *A relation that
   is a definition*.
+- `auto?` in the slots of one rule application proves them together when
+  they share an unknown. In `l: $ b $ by mp [auto?, auto?]` the two slots
+  ask for `?a → b` and `?a`, and the proof of the first fixes `?a` for the
+  second. The code action replaces the whole application after `by`, and
+  `abc search` reports the slots in one record. The search keeps to the
+  rules and bindings written beside the slots. A slot the rule leaves open
+  got only `exact?`'s direct matching before, one slot at a time.
+- A relation's transport rule written on a line is applied by `auto?`:
+  `mpbi [auto?, auto?]` is searched like any other rule's slots. The
+  search still takes no transport step of its own.
 
 ### Changed
 
+- `auto?` and `exact?` on a line whose statement has a hole go on
+  searching past a proof that fills the hole as a later line cannot take.
+  Such a proof was dropped only after the search had ended, which could
+  leave nothing to offer.
 - `conversion?` on a line with a hole that no other line fixes says so, and
   asks for the hole's value to be written. It said "needs a concrete goal
   formula (no holes)".

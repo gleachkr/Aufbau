@@ -1498,7 +1498,8 @@ whose presence makes the run check afresh.
 Requests that need one proof checked (a hover on a hole whose inferences
 are of other texts, the fill-holes and unpack actions, a search at a
 marker) walk to its block once and check it alone
-(`Analyze.blockPoint`, `BlockPoint.checkAlone`); the walk passes over the
+(`Analyze.blockPoint`, `BlockPoint.checkAlone`), in a per-theorem arena
+the check frees as it returns; the walk passes over the
 bodies the snapshot knows. The fill-holes action offers a fill only if the
 filled line checks as written, a check per holey line that the analysis
 leaves out (`HoleInferenceSink.fills`).

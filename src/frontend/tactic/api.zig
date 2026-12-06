@@ -79,12 +79,17 @@ pub const NewLine = struct {
 
 /// One proof of a marker's goal. No span in it is read.
 pub const Fragment = struct {
-    /// The edit's title; null names the marker and what replaces it.
+    /// The edit's title; null names what is replaced, the marker or its
+    /// line's application, and what replaces it.
     title: ?[]const u8 = null,
     lines: []const NewLine = &.{},
     /// What replaces the marker: a rule application or, in a slot of
     /// another application, a fact cited as it stands.
     by: ProofScript.Ref,
+    /// `by` is the whole application of the marker's line, which it
+    /// replaces: the marker's slot was proved together with the rest of
+    /// the line.
+    whole_line: bool = false,
 };
 
 /// A parameter value, as a marker carries it: `depth: 8`.

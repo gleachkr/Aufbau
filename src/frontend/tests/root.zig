@@ -921,6 +921,25 @@ test "a block's body touches the offset it ends at, but no header" {
     }
 }
 
+test "a block read from where its parser came to it keeps its annotations" {
+    const first = "first\n-----\nl1: $ a $ by ax\n\n";
+    const second = "--| @note\nsecond\n------\nl1: $ b $ by ax\n\n";
+    const src = first ++ second ++ "third\n-----\nl1: $ c $ by ax\n";
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    for ([_]usize{ first.len - 2, first.len + second.len - 2, src.len }) |offset| {
+        const whole = (try ProofScript.blockTouching(allocator, src, offset)).?;
+        const from = try ProofScript.blockReadFrom(allocator, src, whole);
+        const block = (try ProofScript.blockTouchingFrom(allocator, src, from, offset)).?;
+        try std.testing.expectEqualDeep(whole, block);
+    }
+    const second_block = (try ProofScript.blockTouching(allocator, src, first.len + second.len - 2)).?;
+    try std.testing.expectEqual(@as(usize, 1), second_block.annotations.len);
+    const from = try ProofScript.blockReadFrom(allocator, src, second_block);
+    try std.testing.expect(from > 0 and from < second_block.span.start);
+}
+
 test "strict parser still rejects a broken proof line" {
     const src =
         \\main

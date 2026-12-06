@@ -8,9 +8,12 @@ const types = @import("../tactic/types.zig");
 const source = @import("../tactic/source.zig");
 const land = @import("../tactic/source/land.zig");
 const session_mod = @import("../tactic/session.zig");
-const InlineExpectedRef = @import("../tactic/source/inline_target.zig").InlineExpectedRef;
+const inline_target = @import("../tactic/source/inline_target.zig");
+const InlineExpectedRef = inline_target.InlineExpectedRef;
+const expectedGoalForInlineTarget = inline_target.expectedGoalForInlineTarget;
 const ProofScript = @import("../proof_script.zig");
 const RuleApplication = ProofScript.RuleApplication;
+const parseBindings = @import("../compiler/check/bindings.zig").parseBindings;
 const entry = @import("./search/entry.zig");
 const report = @import("./search/report.zig");
 const Goal = types.Goal;
@@ -26,6 +29,8 @@ pub const CoreConfig = option_types.CoreConfig;
 pub const TunedOptions = option_types.TunedOptions;
 pub const buildStatusDetail = report.buildStatusDetail;
 
+const auto_marker = "auto?";
+
 /// The provider. `config` is the host's settings for it, which must
 /// outlive the registry; null takes the defaults.
 pub fn provider(config: ?*CoreConfig) tactic.Provider {
@@ -36,7 +41,7 @@ fn register(registry: *tactic.Registry, ctx: ?*anyopaque) tactic.RegisterError!v
     try registry.addState(&auto_rules.AutoRules.state_spec);
     try registry.addDirective(auto_rules.directive);
     try registry.add(.{
-        .marker = "auto?",
+        .marker = auto_marker,
         .summary = "search: multi-step proof",
         .doc =
         \\Search for a proof of this goal, synthesizing intermediate steps.
@@ -167,14 +172,20 @@ pub fn runCoreSearch(
     defer budget.deinit();
 
     var fragments: std.ArrayListUnmanaged(tactic.Fragment) = .empty;
+    // A proof for a line whose statement has holes must suit the lines
+    // that share them too.
+    var fitting = land.Fitting.init(site);
+    var fits: Fits = .{ .fitting = if (fitting) |*made| made else null };
     if (site.path.len != 0) {
-        try inlineFragments(site, &session, &budget, is_auto, call, &fragments);
+        try inlineFragments(site, &session, &budget, is_auto, call, &fits, &fragments);
     } else {
         const found = if (is_auto and call.generate.enabled)
             try entry.generateTopLevel(
                 site.compiler,
                 &session,
                 site.line_goal,
+                null,
+                fits.accept(false),
                 site.theorem,
                 site.theorem_vars,
                 call.generate,
@@ -185,6 +196,7 @@ pub fn runCoreSearch(
                 site.compiler,
                 &session,
                 site.line_goal,
+                fits.accept(false),
                 site.theorem,
                 site.theorem_vars,
                 call.generate.stack_guard_bytes,
@@ -202,7 +214,7 @@ pub fn runCoreSearch(
                 counters.gen_work_ticks,
                 counters.gen_sym_ticks,
                 counters.gen_walk_ticks,
-                counters.full_try_candidate_calls,
+                counters.full_try_candidate_calls + counters.rest_check_lines,
                 counters.gen_core_ticks,
             ) else 0,
             .candidates = counters.full_try_candidate_calls,
@@ -230,6 +242,26 @@ pub fn runCoreSearch(
     return outcome;
 }
 
+/// What a search asks of each proof it finds, beyond its goal: that the
+/// rest of the marker's proof still checks with it.
+const Fits = struct {
+    fitting: ?*land.Fitting,
+    whole_line: bool = false,
+
+    /// For a search whose proofs are the marker's or, as `whole_line`, its
+    /// line's whole application; null when there is nothing to ask.
+    fn accept(self: *Fits, whole_line: bool) ?entry.Accept {
+        const fitting = self.fitting orelse return null;
+        self.whole_line = whole_line;
+        return .{ .ctx = self, .func = admits, .checks = fitting.site.block.lines.len };
+    }
+
+    fn admits(ctx: *anyopaque, application: RuleApplication) error{OutOfMemory}!bool {
+        const self: *Fits = @ptrCast(@alignCast(ctx));
+        return self.fitting.?.admits(.{ .application = application }, self.whole_line);
+    }
+};
+
 fn appendApplications(
     allocator: std.mem.Allocator,
     fragments: *std.ArrayListUnmanaged(tactic.Fragment),
@@ -249,27 +281,54 @@ fn inlineFragments(
     budget: *SearchBudget,
     is_auto: bool,
     call: CoreCall,
+    fits: *Fits,
     fragments: *std.ArrayListUnmanaged(tactic.Fragment),
 ) !void {
-    // An inline marker is searched only with its slot's expectation.
-    const expected = site.inline_expectation.?;
+    // A slot goal the rest of its line leaves open (an undetermined rule
+    // argument) shares what is unknown in it with the line's other slots,
+    // so a proof of the slot alone would guess what they need, and beside
+    // such a slot no proof of another checks in the line. `auto?` searches
+    // the line whole instead, to the outline it already gives, and its
+    // proof replaces the line's whole application.
+    const open = if (site.inline_expectation) |expected| expected.has_placeholder else true;
+    var path: std.ArrayListUnmanaged(usize) = .empty;
+    if (is_auto and call.generate.enabled and (open or try holdsOpenSlot(site, site.line.application, &path))) {
+        if (try lineOutline(site, site.line.application)) |outline| {
+            const found = try entry.generateTopLevel(
+                site.compiler,
+                session,
+                site.line_goal,
+                &outline,
+                fits.accept(true),
+                site.theorem,
+                site.theorem_vars,
+                call.generate,
+                budget.get(),
+            );
+            if (!found.abstained) {
+                for (found.applications) |application| {
+                    try fragments.append(site.work, .{ .by = .{ .application = application }, .whole_line = true });
+                }
+                return;
+            }
+        }
+    }
+    // Alone, an inline marker is searched only with its slot's expectation.
+    const expected = site.inline_expectation orelse return;
     const max_results = site.maxResults();
     try appendDirectRefs(site, session, budget, call.counters, expected, max_results, fragments);
     if (fragments.items.len >= max_results) return;
 
-    // `auto?` in a slot generates as on a line, which finds the one-step
-    // proofs too, but only when the slot goal is fully concrete. An open
-    // slot goal (an undetermined rule argument) would reach
-    // `generateTopLevel` as a meta-bearing expected ref; only a top-level
-    // holey line is searched that way today (its holes become witness
-    // variables of the search core), so an open inline slot stays
-    // exact-only. See
-    // docs/design_notes/inline_auto_open_slot_existential_gap.md.
+    // `auto?` in a slot whose goal is concrete generates as on a line,
+    // which finds the one-step proofs too. An open slot whose line the
+    // core cannot search whole stays exact-only.
     const found = if (is_auto and call.generate.enabled and !expected.has_placeholder)
         try entry.generateTopLevel(
             site.compiler,
             session,
             Goal{ .concrete = expected.query },
+            null,
+            fits.accept(false),
             site.theorem,
             site.theorem_vars,
             call.generate,
@@ -280,12 +339,88 @@ fn inlineFragments(
             site.compiler,
             session,
             site.goal,
+            fits.accept(false),
             site.theorem,
             site.theorem_vars,
             call.generate.stack_guard_bytes,
             budget.get(),
         );
     try appendApplications(site.work, fragments, found.applications);
+}
+
+/// Whether `application`, at `path` in the line of `site`, holds an
+/// `auto?` in a slot whose goal the rest of the line leaves open.
+fn holdsOpenSlot(site: *Site, application: RuleApplication, path: *std.ArrayListUnmanaged(usize)) !bool {
+    for (application.refs, 0..) |ref, idx| {
+        const child = switch (ref) {
+            .application => |child| child,
+            .hyp, .line => continue,
+        };
+        try path.append(site.work, idx);
+        defer _ = path.pop();
+        if (!std.mem.eql(u8, child.rule_name, auto_marker)) {
+            if (try holdsOpenSlot(site, child, path)) return true;
+            continue;
+        }
+        var expected = (try expectedGoalForInlineTarget(
+            site.compiler,
+            site.context,
+            site.line,
+            site.line_goal,
+            path.items,
+            site.theorem,
+            &site.walk.theorem_vars,
+        )) orelse return true;
+        defer expected.deinit();
+        if (expected.has_placeholder) return true;
+    }
+    return false;
+}
+
+/// What the line of `site` already says of its proof at `application`, on
+/// `site.work`: each rule it applies with the bindings it gives, each
+/// reference it cites, and a hole for each `auto?`. Null when it holds
+/// another marker or an open goal, names no rule, or writes a binding
+/// that does not parse or has a hole of its own, which a search would be
+/// free to break.
+fn lineOutline(site: *Site, application: RuleApplication) !?entry.Outline {
+    if (ProofScript.isSearchPlaceholderRuleName(application.rule_name)) {
+        return if (std.mem.eql(u8, application.rule_name, auto_marker)) .hole else null;
+    }
+    if (ProofScript.isOpenGoalRuleName(application.rule_name)) return null;
+    const context = site.context;
+    const rule_id = context.env.getRuleId(application.rule_name) orelse return null;
+    const bindings = parseBindings(
+        site.compiler,
+        site.work,
+        context.parser,
+        site.theorem,
+        &site.walk.theorem_vars,
+        context.sort_vars,
+        context.assertion.name,
+        &context.env.rules.items[rule_id],
+        application,
+        .{ .label = site.line.label, .application = application, .assertion_span = application.span },
+        &site.walk.unknowns,
+    ) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => {
+            site.compiler.restoreDiagnostic(null);
+            return null;
+        },
+    };
+    // A written value with a hole is left out of `bindings`.
+    var written: usize = 0;
+    for (bindings) |binding| written += @intFromBool(binding != null);
+    if (written != application.arg_bindings.len) return null;
+    const premises = try site.work.alloc(entry.Outline, application.refs.len);
+    for (premises, application.refs) |*premise, ref| {
+        premise.* = switch (ref) {
+            .hyp, .line => .{ .ref = ref },
+            .application => |child| (try lineOutline(site, child)) orelse return null,
+        };
+    }
+    return .{ .step = .{ .rule_id = rule_id, .bindings = bindings, .premises = premises } };
 }
 
 /// The pool refs that fill an inline slot directly, at most `max_results`.

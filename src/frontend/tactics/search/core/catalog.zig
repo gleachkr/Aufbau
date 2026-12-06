@@ -51,8 +51,11 @@
 //! law: its rest binders are **shares**, which split the goal's context
 //! between the premises (`Prover.Split`). A definition in a rule is an
 //! ordinary term constructor: the core unfolds definitions in goals and
-//! facts (`terms.zig`), never in a rule's own templates. A relation's transport (`mpbi`) is left out:
-//! the core converts by unification, unfolding and normal forms instead.
+//! facts (`terms.zig`), never in a rule's own templates. A relation's
+//! transport (`mpbi`) is no step the search takes of itself: it would meet
+//! every goal, and the core converts by unification, unfolding and normal
+//! forms instead. It is applied only where a line writes it
+//! (`Rule.written_only`).
 //! Rules with `@fresh` variables wait for the later stages.
 
 const std = @import("std");
@@ -93,6 +96,8 @@ pub const Rule = struct {
     /// unsafe rules, the one whose conclusion says more about the goal is
     /// tried first.
     specificity: u8 = 0,
+    /// Applied only as a step a line writes (`Prover` `Plan`).
+    written_only: bool = false,
 
     /// The statement the core matches and proves: an abstraction's view,
     /// else the rule itself.
@@ -202,6 +207,17 @@ pub const Catalog = struct {
         return self.by_head.get(term_id) orelse &.{};
     }
 
+    /// The entry of rule `rule_id`, when the core applies it.
+    pub fn entryOf(self: *const Catalog, rule_id: u32) ?*const Rule {
+        var it = self.by_head.valueIterator();
+        while (it.next()) |rules| {
+            for (rules.*) |*rule| {
+                if (rule.rule_id == rule_id) return rule;
+            }
+        }
+        return null;
+    }
+
     /// The definitions whose rules' conclusions unfold to head `term_id`.
     pub fn foldsInto(self: *const Catalog, term_id: u32) []const u32 {
         return if (self.folds.get(term_id)) |list| list.items else &.{};
@@ -224,6 +240,7 @@ pub fn build(allocator: std.mem.Allocator, context: *const Context, terms: *cons
         const rule_id: u32 = @intCast(idx);
         var entry = (try admit(allocator, context, rule_id)) orelse continue;
         errdefer entry.deinit(allocator);
+        entry.written_only = context.registry.isRelationTransport(context.env, rule_id);
         const rule = &context.env.rules.items[rule_id];
         const concl = entry.statement(context).concl;
         entry.specificity = @intCast(@min(rigidApps(context, concl), std.math.maxInt(u8)));
@@ -296,7 +313,6 @@ fn admit(allocator: std.mem.Allocator, context: *const Context, rule_id: u32) !?
             if (rule.args[idx].bound or context.views.contains(rule_id)) return null;
         },
     }
-    if (context.registry.isRelationTransport(context.env, rule_id)) return null;
     if (context.views.getPtr(rule_id)) |view| for (view.derived_bindings) |derived| {
         if (derived == .abstract) return admitAbstraction(allocator, context, rule_id, view);
     };

@@ -1578,6 +1578,41 @@ test "the search core replaces equals by an abstraction its premises fix" {
     try std.testing.expectEqual(@as(usize, 0), counters.core_rejects);
 }
 
+test "a slot whose statement an abstraction reads takes a fact only" {
+    // `eq_replace` reads `p` off its second premise and its goal once both
+    // are proved, so the slot's own goal says nothing of what to prove:
+    // `#2` fills it, and with no such fact the search stops there instead
+    // of looking for any theorem at all.
+    {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        var counters = types.SearchCounters{};
+        var suggestions = try sbSearch(&arena, replace_rules ++
+            \\theorem repl (g: ctx) (c d: obj): $ g ⊢ eq c d $ > $ g ⊢ P c $ > $ g ⊢ P d $;
+        ,
+            \\repl
+            \\----
+            \\l1: $ g ⊢ P d $ by eq_replace [#1, auto?]
+        , &counters);
+        defer suggestions.deinit();
+        try expectOffered(suggestions.items, &.{"eq_replace [#1, #2]"});
+    }
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var counters = types.SearchCounters{};
+    var suggestions = try sbSearch(&arena, replace_rules ++
+        \\theorem repl (g: ctx) (c d: obj): $ g ⊢ eq c d $ > $ g ⊢ P d $;
+    ,
+        \\repl
+        \\----
+        \\l1: $ g ⊢ P d $ by eq_replace [#1, auto?]
+    , &counters);
+    defer suggestions.deinit();
+    try expectOffered(suggestions.items, &.{});
+    // Nothing was tried that a deeper pass could take further.
+    try std.testing.expectEqual(@as(usize, 1), counters.gen_last_depth);
+}
+
 test "an abstraction with no premises reads its target off the goal" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

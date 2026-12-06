@@ -109,6 +109,11 @@ line. Here `and_intro` needs proofs of `a ∧ b ⊢ b` and `a ∧ b ⊢ a`.
 placeholders in reference slots to guide a search: specify the rule you want
 and leave only the missing premises to search.
 
+Two slots may share something the line does not determine, such as the
+antecedent in `mp [auto?, auto?]`. Write `auto?` in each: the slots are
+proved together, and the code action replaces the whole application after
+`by`.
+
 ## Search failure diagnostics
 
 When a search fails, the diagnostic explains why it stopped. **Exhausted**

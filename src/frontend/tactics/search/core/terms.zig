@@ -1263,7 +1263,7 @@ fn Matcher(comptime Sink: type) type {
             while (rest != 0) : (rest &= rest - 1) {
                 const idx = @ctz(rest);
                 if (hole) {
-                    self.bindings[idx] = try self.terms.wvars.mintHole(rule.args[idx].sort_name);
+                    self.bindings[idx] = try self.terms.wvars.mintHole(rule.args[idx].sort_name, &.{});
                     continue;
                 }
                 const wvar = try self.terms.wvars.mint(rule.args[idx].sort_name, &.{}, true);

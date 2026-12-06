@@ -1,9 +1,10 @@
 # Inline `auto?` generation: the open-slot-goal existential gap
 
-Status: **known limitation, intentionally deferred.** Inline `auto?` generation
-is implemented for *concrete* slot goals
-(`appendInlineGeneratedApplications` in `src/frontend/compiler/search/source.zig`).
-A slot whose *own goal* is an undetermined rule argument stays exact-only.
+Status: **resolved.** `auto?` in a slot whose goal the rest of its line
+leaves open is searched with the line as a whole
+(`lineOutline` in `src/frontend/tactics/search.zig`; see "Placeholders in
+argument positions" in `docs/proof_search.md`). The note is kept for the
+analysis of the gap, which describes the code as it stood before.
 
 ## Background: what inline `auto?` generation does
 

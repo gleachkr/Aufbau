@@ -15,7 +15,12 @@
 //! eigenvariables introduced before it; a γ wvar's level is the number
 //! introduced before it was minted. A γ wvar may hold an eigenvariable, or
 //! the variable one became, only of a lower level (W6), which keeps every
-//! eigenvariable out of the instances that existed before it. A
+//! eigenvariable out of the instances that existed before it. An older
+//! wvar in an argument of the introducing step that depends on the
+//! eigenvariable's binder is no such instance: the rule lets that
+//! argument hold the variable, so the wvar's level is raised above it
+//! (`Prover.openToEigens`), unless that would let in an eigenvariable of
+//! the branch it is too old for (`live`). A
 //! definition's dummy is an eigenvariable introduced at the unfolding that
 //! holds it (`Terms.unfold`). Two eigenvariables unify as one fresh
 //! variable: the younger is bound to the older, and close-out names the
@@ -42,10 +47,12 @@
 //! that holds it unbound.
 //!
 //! A hole wvar stands for a hole of a holey goal, minted before the search
-//! at the lowest level, so no eigenvariable can enter it, or for a binder
+//! at the lowest level, so no eigenvariable can enter it until a step
+//! raises it, or for a binder
 //! a narrowing of one leaves unbound (`Terms` `Matcher.invent`). Its value
 //! is what the proof makes it, so it is no guess: rules may fix it, unlike
-//! a cut wvar's.
+//! a cut wvar's. A binder that a rule a line writes leaves open is a hole
+//! wvar too, minted at its step: the line asks for its value.
 
 const std = @import("std");
 const ExprModule = @import("../../../expr.zig");
@@ -139,8 +146,12 @@ pub const WVar = struct {
 
 const Entry = union(enum) {
     bound: u32,
-    /// A wvar inside a binding took the bound wvar's constraints.
+    /// A wvar inside a binding took the bound wvar's constraints, or a
+    /// step raised its level (`WVars.raise`); `level` and `capture` are
+    /// the ones it had.
     narrowed: struct { wvar: u32, level: u32, capture: []const ExprId },
+    /// An eigenvariable was introduced; the payload is `WVars.live` before.
+    introduced: u32,
     /// `variable` became an eigenvariable; `prev` is the level it had.
     named: struct { variable: ExprId, prev: ?u32 },
     /// An eigenvariable was barred from more expressions; `prev` is the
@@ -162,6 +173,10 @@ pub const WVars = struct {
     by_placeholder: std.ArrayListUnmanaged(u32) = .empty,
     log: std.ArrayListUnmanaged(Entry) = .empty,
     eigen_count: u32 = 0,
+    /// One above the level of the youngest eigenvariable introduced on the
+    /// search's present branch: `eigen_count` as it would be had the
+    /// branches the search left introduced none.
+    live: u32 = 0,
     /// The level of each variable an eigenvariable became.
     eigens: std.AutoHashMapUnmanaged(ExprId, u32) = .empty,
     /// Whether an expression has a wvar leaf.
@@ -200,6 +215,7 @@ pub const WVars = struct {
                     _ = self.eigens.remove(old.variable);
                 },
                 .barred => |old| self.vars.items[old.wvar].fresh_in = old.prev,
+                .introduced => |live| self.live = live,
             }
         }
     }
@@ -212,7 +228,7 @@ pub const WVars = struct {
         for (self.log.items[since..]) |entry| switch (entry) {
             .bound => |idx| if (idx < older_than) return true,
             .narrowed => |old| if (old.wvar < older_than) return true,
-            .barred, .named => {},
+            .barred, .named, .introduced => {},
         };
         return false;
     }
@@ -262,6 +278,7 @@ pub const WVars = struct {
                 // Unbarred, the list was the introduction goal alone.
                 if (!gop.found_existing) gop.value_ptr.* = if (old.prev) |prev| prev.len else 1;
             },
+            .introduced => {},
         };
         const Asc = struct {
             keys: []const u32,
@@ -354,12 +371,12 @@ pub const WVars = struct {
     }
 
     /// A new hole wvar (see the module doc).
-    pub fn mintHole(self: *WVars, sort_name: []const u8) Error!ExprId {
+    pub fn mintHole(self: *WVars, sort_name: []const u8, capture: []const ExprId) Error!ExprId {
         return self.add(.{
             .expr = undefined,
             .sort_name = sort_name,
             .level = self.eigen_count,
-            .capture = &.{},
+            .capture = try self.ownList(capture),
             .hole = true,
         });
     }
@@ -375,7 +392,9 @@ pub const WVars = struct {
             .introduced_at = goal,
             .fresh_in = if (fresh_in) |list| try self.ownList(list) else null,
         });
+        try self.log.append(self.allocator, .{ .introduced = self.live });
         self.eigen_count += 1;
+        self.live = self.eigen_count;
         return expr;
     }
 
@@ -559,6 +578,19 @@ pub const WVars = struct {
             .capture = wvar.capture,
         } });
         wvar.capture = capture;
+    }
+
+    /// Let the unbound γ wvar `idx` hold the eigenvariables below `level`
+    /// too (`Prover.openToEigens`).
+    pub fn raise(self: *WVars, idx: u32, level: u32) Error!void {
+        const wvar = &self.vars.items[idx];
+        std.debug.assert(wvar.introduced_at == null and wvar.value == null and wvar.level < level);
+        try self.log.append(self.allocator, .{ .narrowed = .{
+            .wvar = idx,
+            .level = wvar.level,
+            .capture = wvar.capture,
+        } });
+        wvar.level = level;
     }
 
     /// Whether `variable` is a bound variable, the only kind an

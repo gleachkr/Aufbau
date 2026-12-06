@@ -284,6 +284,10 @@ pub const SearchCounters = struct {
     conclusion_probes: usize = 0,
     ref_pool_size: usize = 0,
     full_try_candidate_calls: usize = 0,
+    /// The proof lines checked to see whether a proof found suits the rest
+    /// of its proof (`core/root.zig` `Accept`), each charged as a
+    /// candidate.
+    rest_check_lines: usize = 0,
     /// The last `@vars` pool fill that found no variable it could use: every
     /// pool name was already taken by the instance or rejected for the meta.
     /// No limit reaches a branch that dies there, so the miss report names
@@ -342,7 +346,10 @@ pub const ApplyOptions = struct {
 /// Relative unit costs of the tick populations (see `expr.zig`) plus a fixed
 /// per-candidate charge (each `spendCandidate` — a `tryCandidate` — carries fixed
 /// overhead: theorem/vars clones, session setup/hash — that no per-node tick
-/// sees). Calibrated on the full depth corpus by regressing per-call wall
+/// sees). A check of a whole proof (`core/root.zig` `Accept`) is charged as
+/// a candidate per line: measured on proofs of 13 to 78 lines, that and the
+/// ticks come within a third of its wall time. Calibrated on the full depth
+/// corpus by regressing per-call wall
 /// time on the counts; units are ≈nanoseconds of calibrated wall, so a
 /// budget limit reads as "estimated ns of search work" (4e9 ≈ 4s). The counts
 /// themselves are machine-independent, so capped behavior is deterministic
@@ -463,7 +470,13 @@ pub const GlobalBudget = struct {
     }
 
     pub fn spendCandidate(self: *GlobalBudget) error{SearchBudgetExhausted}!void {
-        self.candidates += 1;
+        return self.spendCandidates(1);
+    }
+
+    /// Charge `count` candidates at once: a check of that many proof lines,
+    /// each with a candidate's fixed overhead.
+    pub fn spendCandidates(self: *GlobalBudget, count: u64) error{SearchBudgetExhausted}!void {
+        self.candidates += count;
         try self.check();
     }
 };

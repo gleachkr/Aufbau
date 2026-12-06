@@ -4,7 +4,8 @@
 //! Every fragment is checked before it is offered. Its new lines go
 //! through the checker's own walk, in order, as lines of the proof
 //! (`Check.LineWalk.step`); then the marker's line is checked with the
-//! fragment's `by` in the marker's place. A fragment that fails is dropped.
+//! fragment's `by` in the marker's place, or in place of the line's whole
+//! application (`Fragment.whole_line`). A fragment that fails is dropped.
 //! `by` is then trimmed to the bindings the checker cannot infer
 //! (`trim.zig`), and the fragment rendered as the edit's text. The
 //! bindings of a new line are left as the tactic gave them.
@@ -16,7 +17,8 @@ const tactic = @import("../api.zig");
 const candidate_mod = @import("../candidate.zig");
 const report_mod = @import("./report.zig");
 const trim_mod = @import("./trim.zig");
-const keptInProof = @import("./proof_fit.zig").keptInProof;
+const proof_fit = @import("./proof_fit.zig");
+const keptInProof = proof_fit.keptInProof;
 const ProofScript = @import("../../proof_script.zig");
 const RuleApplication = ProofScript.RuleApplication;
 const Ref = ProofScript.Ref;
@@ -81,17 +83,11 @@ pub fn land(site: *Site, outcome: tactic.Outcome) !SourceSuggestions {
         .cost = outcome.cost,
     };
     // A goal with holes was searched as its own line; a line that shares
-    // one, by name or by citing this line, may need it otherwise.
-    if (site.line_goal == .holey and site.block.lines.len > 1) {
-        result.items = try keptInProof(
-            work,
-            site.point,
-            site.mm0_src,
-            site.proof_src,
-            site.block,
-            result.items,
-        );
-    }
+    // one, by name or by citing this line, may need it otherwise. Asked
+    // of what is offered, which trimming may have changed.
+    if (result.items.len != 0) if (restOf(site)) |fit| {
+        result.items = try keptInProof(fit, result.items);
+    };
     result.cost.untrimmed = stats.untrimmed;
     result.cost.trim_ns = stats.ns;
     if (result.items.len != 0) {
@@ -140,33 +136,41 @@ fn offer(site: *Site, landing: SuggestionSite, fragment: tactic.Fragment) !?Sour
         }
     }
 
-    if (!try landing.validatesRef(work, fragment.by)) return null;
+    // A fragment for the whole line lands as one for a marker that
+    // justifies the line.
+    var where = landing;
+    if (fragment.whole_line) where.path = &.{};
+    if (!try where.validatesRef(work, fragment.by)) return null;
     const by: Ref = switch (fragment.by) {
-        .application => |app| .{ .application = try trim_mod.withNeededBindings(work, landing, app) },
+        .application => |app| .{ .application = try trim_mod.withNeededBindings(work, where, app) },
         .hyp, .line => fragment.by,
     };
     var replacement: std.ArrayListUnmanaged(u8) = .empty;
-    if (site.path.len == 0) {
+    if (where.path.len == 0) {
         // `validatesRef` admits only an application here.
         try renderApplication(work, &replacement, by.application);
     } else {
         try renderRef(work, &replacement, by);
     }
+    const replaced = if (fragment.whole_line) site.line.application.span else site.marker.span;
     const title = fragment.title orelse try std.fmt.allocPrint(
         work,
         "Replace {s} with {s}",
-        .{ site.marker.rule_name, replacement.items },
+        .{
+            if (fragment.whole_line) try onOneLine(work, site.proof_src[replaced.start..replaced.end]) else site.marker.rule_name,
+            replacement.items,
+        },
     );
     if (fragment.lines.len == 0) return .{
         .title = title,
         .replacement = replacement.items,
-        .replace_span = site.marker.span,
+        .replace_span = replaced,
     };
     // The lines go in front of the marker's line, which is otherwise kept
     // as written.
-    try text.appendSlice(work, site.proof_src[site.line.span.start..site.marker.span.start]);
+    try text.appendSlice(work, site.proof_src[site.line.span.start..replaced.start]);
     try text.appendSlice(work, replacement.items);
-    try text.appendSlice(work, site.proof_src[site.marker.span.end..site.line.span.end]);
+    try text.appendSlice(work, site.proof_src[replaced.end..site.line.span.end]);
     return .{
         .title = title,
         .replacement = text.items,
@@ -216,6 +220,63 @@ pub const Trial = struct {
         self.site.walk.rewind(at, labels);
     }
 };
+
+/// For a tactic whose search can go on past a proof it finds: whether the
+/// rest of the marker's proof still checks with that proof in place. A
+/// line whose statement has holes shares them with the lines that cite it
+/// or name the same unknowns, which the line's own check does not see.
+pub const Fitting = struct {
+    site: *Site,
+    fit: *proof_fit.Fit,
+
+    /// Null when no other line can need the marker's line otherwise
+    /// (`restOf`).
+    pub fn init(site: *Site) ?Fitting {
+        return .{ .site = site, .fit = restOf(site) orelse return null };
+    }
+
+    /// Whether the proof still checks with `by` for the marker, or, as
+    /// `whole_line`, for its line's whole application
+    /// (`Fragment.whole_line`).
+    pub fn admits(self: *Fitting, by: Ref, whole_line: bool) !bool {
+        const site = self.site;
+        var text: std.ArrayListUnmanaged(u8) = .empty;
+        defer text.deinit(site.work);
+        if (whole_line or site.path.len == 0) switch (by) {
+            .application => |app| try renderApplication(site.work, &text, app),
+            .hyp, .line => return false,
+        } else try renderRef(site.work, &text, by);
+        const span = if (whole_line) site.line.application.span else site.marker.span;
+        return self.fit.keeps(span, text.items);
+    }
+};
+
+/// The check of the rest of the proof of `site`'s marker (`Site.rest`),
+/// made when first asked for. Null when no other line can need the
+/// marker's line otherwise: its statement has no hole, or it is its
+/// proof's only line.
+fn restOf(site: *Site) ?*proof_fit.Fit {
+    if (site.line_goal != .holey or site.block.lines.len < 2) return null;
+    if (site.rest == null) site.rest = .{
+        .allocator = site.work,
+        .point = site.point,
+        .mm0_src = site.mm0_src,
+        .proof_src = site.proof_src,
+        .block = site.block,
+    };
+    return &site.rest.?;
+}
+
+/// `text` with each run of white space as one space.
+fn onOneLine(allocator: std.mem.Allocator, text: []const u8) ![]const u8 {
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    var words = std.mem.tokenizeAny(u8, text, " \t\r\n");
+    while (words.next()) |word| {
+        if (out.items.len != 0) try out.append(allocator, ' ');
+        try out.appendSlice(allocator, word);
+    }
+    return out.items;
+}
 
 /// Whether `new` checks as the next line of the proof, stated as
 /// `assertion`. A line that checks stays in the walk (`LineWalk.rewind`).
