@@ -111,7 +111,9 @@ theorem amortize.
   or holey goal, after the call's setup (see "The search core" below). A
   concrete inline slot goal is searched the same way. An inline slot whose
   goal still has unknowns, or one beside such a slot, is searched with its
-  whole line (`src/frontend/tactics/search.zig` `lineOutline`): the line's
+  whole line (`src/frontend/tactics/search.zig` `lineOutline`), and so is
+  one whose goal the core declines for a variable a definition hides
+  (`types.CoreDeclined.hidden_variable`), once no reference fills it: the line's
   application is the search's plan (below), its `auto?` slots the plan's
   holes, and the proof found replaces the application. A line that holds another marker, a `?`
   or a binding with a hole is not searched whole, and the slot gets

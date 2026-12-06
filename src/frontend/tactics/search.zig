@@ -293,27 +293,9 @@ fn inlineFragments(
     // proof replaces the line's whole application.
     const open = if (site.inline_expectation) |expected| expected.has_placeholder else true;
     var path: std.ArrayListUnmanaged(usize) = .empty;
-    if (is_auto and call.generate.enabled and (open or try holdsOpenSlot(site, site.line.application, &path))) {
-        if (try lineOutline(site, site.line.application)) |outline| {
-            const found = try entry.generateTopLevel(
-                site.compiler,
-                session,
-                site.line_goal,
-                &outline,
-                fits.accept(true),
-                site.theorem,
-                site.theorem_vars,
-                call.generate,
-                budget.get(),
-            );
-            if (found.declined == null) {
-                for (found.applications) |application| {
-                    try fragments.append(site.work, .{ .by = .{ .application = application }, .whole_line = true });
-                }
-                return;
-            }
-        }
-    }
+    const whole = is_auto and call.generate.enabled and
+        (open or try holdsOpenSlot(site, site.line.application, &path));
+    if (whole and try lineFragments(site, session, budget, call, fits, fragments)) return;
     // Alone, an inline marker is searched only with its slot's expectation.
     const expected = site.inline_expectation orelse {
         call.counters.core_declined = .no_goal;
@@ -349,9 +331,45 @@ fn inlineFragments(
             call.generate.stack_guard_bytes,
             budget.get(),
         );
+    // A goal that holds a variable a definition hides has no statement
+    // outside its line, where the definition is unfolded, so `auto?`
+    // searches the line whole for it too.
+    if (is_auto and call.generate.enabled and !whole and found.declined == .hidden_variable) {
+        if (try lineFragments(site, session, budget, call, fits, fragments)) return;
+    }
     call.counters.core_declined = found.declined;
     call.counters.open_slot_alone = is_auto and call.generate.enabled and expected.has_placeholder;
     try appendApplications(site.work, fragments, found.applications);
+}
+
+/// The proofs of the line of `site` as a whole, to the outline it gives,
+/// each to replace the line's whole application. False when the core does
+/// not search the line so.
+fn lineFragments(
+    site: *Site,
+    session: *session_mod.SearchSession,
+    budget: *SearchBudget,
+    call: CoreCall,
+    fits: *Fits,
+    fragments: *std.ArrayListUnmanaged(tactic.Fragment),
+) !bool {
+    const outline = (try lineOutline(site, site.line.application)) orelse return false;
+    const found = try entry.generateTopLevel(
+        site.compiler,
+        session,
+        site.line_goal,
+        &outline,
+        fits.accept(true),
+        site.theorem,
+        site.theorem_vars,
+        call.generate,
+        budget.get(),
+    );
+    if (found.declined != null) return false;
+    for (found.applications) |application| {
+        try fragments.append(site.work, .{ .by = .{ .application = application }, .whole_line = true });
+    }
+    return true;
 }
 
 /// Whether `application`, at `path` in the line of `site`, holds an

@@ -324,6 +324,11 @@ line's whole application, `mp [auto?, auto?]`, whichever of its `auto?`
 slots it was asked on, and that slot's parameters are the ones that apply.
 A slot whose own goal is determined is searched with the line too while
 another `auto?` slot is open: no proof of it alone checks beside that one.
+So is a slot whose goal mentions a bound variable that a definition hides.
+With `every a` defined as `∀ y (P a y)`, the slot of
+`l: $ every a $ by all_intro [auto?]` asks for `P a y`, and that `y` has a
+name only where the line unfolds the definition. A reference that fills
+such a slot as it stands is offered first, for the slot alone.
 The search keeps to the rules and bindings written beside the slots,
 nested ones too: `mp [mp (a := $ r $) [auto?, auto?], auto?]` is proved
 with both `mp`s and with `r` for the inner `a`. As in any suggestion, a
@@ -440,9 +445,10 @@ search, and its report says so:
 - **"nothing was searched: the goal holds a bound variable that a
   definition hides …"**: the slot's goal comes from unfolding a
   definition on its line, and mentions a variable bound inside it. The
-  variable has no name outside that unfolding, so the search does not
-  take the goal up. State the goal on a line of its own, with a name for
-  the variable, and put `auto?` there.
+  variable has no name outside that unfolding, so the slot is searched
+  with its line, and this report means the line could not be searched as
+  a whole. State the goal on a line of its own, with a name for the
+  variable, and put `auto?` there.
 - **"the rest of this slot's line leaves its goal open, and the line
   could not be searched as a whole, so only proofs of one step were
   tried …"**: the rule's other arguments do not fix the slot's goal, and

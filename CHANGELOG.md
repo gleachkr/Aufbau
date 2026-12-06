@@ -37,7 +37,10 @@ This file records notable user-facing changes to Aufbau. The project follows
   second. The code action replaces the whole application after `by`, and
   `abc search` reports the slots in one record. The search keeps to the
   rules and bindings written beside the slots. A slot the rule leaves open
-  got only `exact?`'s direct matching before, one slot at a time.
+  got only `exact?`'s direct matching before, one slot at a time. A slot
+  whose goal mentions a bound variable that a definition hides is searched
+  with its line too, as in `l: $ c ∈ {x | p} $ by cab_intro [auto?]` with
+  the set written as a definition. Such a slot was not searched before.
 - A relation's transport rule written on a line is applied by `auto?`:
   `mpbi [auto?, auto?]` is searched like any other rule's slots. The
   search still takes no transport step of its own.

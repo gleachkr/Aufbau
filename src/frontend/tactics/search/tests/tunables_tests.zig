@@ -256,6 +256,7 @@ const unsearched_mm0 =
     \\term R: wff;
     \\def every {.y: obj} (a: obj): wff = $ A. y (P a y) $;
     \\axiom all_intro {x: obj} (p: wff x): $ p $ > $ A. x p $;
+    \\axiom all_with {x: obj} (p: wff x): $ Q $ > $ p $ > $ A. x p $;
     \\axiom px (a b: obj): $ P a b $;
     \\axiom rq: $ R -> Q $;
     \\axiom mp (a b: wff): $ a -> b $ > $ a $ > $ b $;
@@ -281,12 +282,13 @@ test "auto? says when a slot's goal holds a variable a definition hides" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    // The slot's goal is `P a y`, with the `y` that `every a` hides.
+    // The slot's goal is `P a y`, with the `y` that `every a` hides, and
+    // with an `exact?` beside it the line is not searched whole.
     var counters = types.SearchCounters{};
     const detail = try unsearchedDetail(&arena,
         \\hidden
         \\------
-        \\l1: $ every a $ by all_intro [auto?]
+        \\l1: $ every a $ by all_with [exact?, auto?]
     , &counters);
     try std.testing.expectEqual(@as(?types.CoreDeclined, .hidden_variable), counters.core_declined);
     try std.testing.expect(std.mem.indexOf(u8, detail, "nothing was searched") != null);

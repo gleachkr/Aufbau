@@ -297,6 +297,52 @@ test "auto leaves an open slot to exact when its line holds another marker" {
     try std.testing.expectEqual(@as(usize, 0), suggestions.items.len);
 }
 
+const hidden_slot_mm0 =
+    \\delimiter $ ( ) $;
+    \\provable sort wff;
+    \\sort obj;
+    \\term all {x: obj} (p: wff x): wff;
+    \\prefix all: $A.$ prec 30;
+    \\term P (a b: obj): wff;
+    \\def every {.y: obj} (a: obj): wff = $ A. y (P a y) $;
+    \\axiom all_intro {x: obj} (p: wff x): $ p $ > $ A. x p $;
+    \\axiom px (a b: obj): $ P a b $;
+    \\theorem t {z: obj} (a: obj): $ every a $;
+    \\
+;
+
+test "auto searches a slot with its line when its goal holds a variable a definition hides" {
+    // The slot's goal is `P a y`, with the `y` that `every a` hides, which
+    // has no statement outside the line that unfolds `every a`. The proof
+    // names it `z`: the checker reads no binding of `px` off such a goal.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var suggestions = try suggestionsAtNeedle(&arena, hidden_slot_mm0, "t\n---\nl1: $ every a $ by all_intro [auto?]", "auto?", .{
+        .generate = .{ .enabled = true },
+    });
+    defer suggestions.deinit();
+
+    try expectOffered(suggestions.items, &.{"all_intro [px (a := $ a $, b := $ z $) []]"});
+}
+
+test "auto fills a slot whose goal holds a hidden variable with a line that fits" {
+    // `l1` fills the slot as it stands, so it is offered for the marker
+    // before the line is searched whole.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var suggestions = try suggestionsAtNeedle(
+        &arena,
+        hidden_slot_mm0,
+        "t\n---\nl1: $ P a z $ by px []\nl2: $ every a $ by all_intro [auto?]",
+        "auto?",
+        .{ .generate = .{ .enabled = true } },
+    );
+    defer suggestions.deinit();
+
+    try std.testing.expect(suggestions.items.len != 0);
+    try std.testing.expectEqualStrings("l1", suggestions.items[0].replacement);
+}
+
 test "auto applies a relation's transport rule when the line writes it" {
     // `eqv_mp` is `<=>`'s transport, which the search takes no step with
     // of its own. Written on the line, it is the line's step, and its two
