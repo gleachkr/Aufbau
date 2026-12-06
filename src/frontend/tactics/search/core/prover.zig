@@ -1379,11 +1379,14 @@ pub const Prover = struct {
         std.mem.sort(Alt, alts.items, {}, Alt.lessThan);
         for (alts.items) |alt| {
             if (alt.bindings) |bindings| {
-                // A kept match postponed nothing; the list in force is
-                // the enclosing match's.
+                // A kept match postponed and invented nothing; the lists
+                // in force are the enclosing match's.
                 const outer = self.terms.postponed;
                 self.terms.postponed = null;
                 defer self.terms.postponed = outer;
+                const outer_invented = self.terms.invented;
+                self.terms.invented = null;
+                defer self.terms.invented = outer_invented;
                 var applier = Applier{
                     .prover = self,
                     .frame = frame,
