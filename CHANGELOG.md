@@ -7,6 +7,9 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Added
 
+- `auto?` takes a `cuts` parameter. `auto? (cuts: 1)` starts the search
+  without its limit on goals that hold an unchosen cut, which a search
+  otherwise lifts only once it has run out of proofs to try under it.
 - `conversion?` proves equalities stated under a context, such as
   `G ⊢ f = g`. A `@relation` may give its laws in that form
   (`G ⊢ a = a`, and so on), and `@congr`, `@conversion` and `@compute`
@@ -47,6 +50,16 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Changed
 
+- A failed `auto?` that the work budget stopped before it lifted its limit
+  on goals holding an unchosen cut now suggests `auto? (cuts: 1)` as its
+  first retry, where it suggested a larger budget. The proofs the limit
+  hides are mostly short: of 182 such misses in the search corpus, this
+  retry finds 25, most in a fraction of the budget, and the larger budget
+  after it finds 27 more. If the first retry fails, the next goes back
+  under the limit with the larger budget (`auto? (budget: 6, cuts: 0)`),
+  and the one after lifts the limit at that budget. **Retry with …** in
+  editors and `abc search --retry N` follow that order. A search the
+  nesting guard stopped gets the same first retry, where it got none.
 - The call-stack guard of `auto?` is replaced by two guards. The search
   stops when one branch nests more than 512 goals deep, on every platform,
   or when it finds a proof nested deeper than the checker can check, and

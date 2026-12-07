@@ -884,7 +884,7 @@ test "auto depth cap stops escalation" {
     try std.testing.expectEqual(@as(usize, 0), suggestions.items.len);
 }
 
-test "auto global budget stop raises the budget" {
+test "auto global budget stop before the limits on a passed cut are lifted retries without them" {
     const proof_src =
         \\t
         \\----
@@ -907,7 +907,7 @@ test "auto global budget stop raises the budget" {
     try std.testing.expect(counters.work_budget_exhausted);
     const retry = search_helpers.miss.retryFor(search_helpers.miss.MissReport.of(&counters), gen) orelse
         return error.MissingRetry;
-    try std.testing.expect(retry.budget != null);
+    try std.testing.expectEqual(search_helpers.miss.Retry{ .cuts = 1 }, retry);
 }
 
 /// The drinker on nd_fol with its `@vars` line replaced by `vars`.

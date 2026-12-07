@@ -128,6 +128,10 @@ facts. So `or_elim` splits on a disjunction already at hand. Only when that
 search has run out of alternatives at every depth does search try once more
 without this restriction.
 
+A search that the work budget stops has usually not got that far. Its
+failure report then suggests `auto? (cuts: 1)`, which searches without the
+restriction from the start.
+
 ## `@auto forward`
 
 Use `@auto forward` for **elimination rules** and other rules that extract

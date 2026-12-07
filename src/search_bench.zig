@@ -53,6 +53,9 @@ const BenchOptions = struct {
     /// report suggests (`SearchTactic.miss.retryFor`) and print whether it finds
     /// the proof.
     retry_misses: bool = false,
+    /// Search without the limits on a passed cut (`auto?`'s `cuts: 1`);
+    /// set by a retry that asks for it.
+    relaxed: bool = false,
     /// Breadth lines whose warm search exceeds this are flagged SLOW.
     slow_ms: u64 = 2,
     /// Print a key-counter line (tryCandidate calls, rejects, pool sizes,
@@ -657,6 +660,7 @@ fn frontierGenerateOptions(options: BenchOptions) SearchTactic.GenerateOptions {
     if (std.mem.eql(u8, options.marker, "auto?")) {
         var gen = SearchTactic.GenerateOptions{ .enabled = true, .max_depth = options.max_depth };
         gen.shape_cache = options.shape_cache;
+        gen.relaxed = options.relaxed;
         if (options.global_budget) |budget| {
             gen.global_budget = if (budget == 0) null else budget;
         }
@@ -2008,6 +2012,7 @@ fn retryMissNote(
     var retried = options;
     if (retry.depth) |v| retried.max_depth = @as(usize, @intCast(v));
     if (retry.budget) |v| retried.global_budget = v * SearchTactic.params.ticks_per_budget_unit;
+    if (retry.cuts) |v| retried.relaxed = v != 0;
     const run = runFrontierSearch(allocator, arena, mm0_src, spliced, human, retried);
     try w.print(" {s} t={d:.0}M]", .{
         if (run.err != null) "err" else if (run.found) "FOUND" else "miss",

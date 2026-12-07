@@ -105,7 +105,9 @@ rule, is such an unknown too; while a goal holds it unchosen, only a
 hypothesis, an axiom, or a rule whose conclusion fixes it may prove that
 goal. Once the core has run out of proofs to try under that limit at
 every depth, it searches once more without it, so such a goal may also
-go to a rule that leaves the unknown to its own premises. The core
+go to a rule that leaves the unknown to its own premises. `cuts: 1`
+starts the search without the limit; a miss the budget cut short
+suggests it. The core
 unfolds a definition where a rule or another formula needs what it
 stands for, in a goal, a hypothesis, or a rule's own statement (except a
 definition with dummies there). It also tries a goal
@@ -412,14 +414,25 @@ distinguishes the cases, because they call for different responses:
   - *forward saturation stopped before reaching a fixpoint*: the
     theory's `@auto forward` rules left the derived-fact pool incomplete.
 
-  If the call set a depth limit and the search core searched every depth
-  below it in full, the report adds "Every depth below N was searched", and
-  the retry raises depth too. The report then suggests the retry, e.g.
-  `try 'auto? (depth: 8, budget: 6)'`.
+  A search stopped this way has rarely lifted its limit on goals holding
+  an unchosen cut, which it does only once it runs out of proofs to try
+  under it. The report then suggests the same search without the limit,
+  `try 'auto? (cuts: 1)'`: the proofs the limit hides are mostly short,
+  so this retry is tried first. When a search without the limit is cut
+  short too, the report suggests going back under it with the limits that
+  were hit raised, e.g. `try 'auto? (budget: 6, cuts: 0)'`, and after
+  that the search without it at that budget. If the call set a depth
+  limit and the search core searched every depth below it in full, the
+  report adds "Every depth below N was searched", and that retry raises
+  depth too, e.g. `try 'auto? (depth: 8, budget: 6)'`.
 - **"stopped by the nesting guard …"**: one branch of the search nested
   more than 512 goals deep, or found a proof nested deeper than the
   checker can check. No parameter raises this guard; try a smaller goal or
-  prove an intermediate lemma first.
+  prove an intermediate lemma first. When the guard stopped the search
+  before it lifted its limit on cuts, the report also suggests
+  `auto? (cuts: 1)`: a goal with a branch that has no end keeps the
+  limited search deepening, and the search without the limit may find a
+  short proof.
 - **"stopped by the memory guard …"**: the goals the search had open and
   the proofs it remembered took more than 256 MiB. No parameter raises
   this guard either, and the advice is the same.
@@ -427,8 +440,8 @@ distinguishes the cases, because they call for different responses:
 In an editor, a failed `auto?` with a suggested retry also offers a
 **Retry with …** code action. It rewrites the placeholder's parameters to
 the suggested values, keeping its bindings and any other parameters;
-request code actions on the placeholder again to run the larger search.
-If that search fails too, its report suggests the next step up.
+request code actions on the placeholder again to run that search.
+If that search fails too, its report suggests the next step.
 `abc search --retry N` takes up to N of these steps by itself.
 
 Either kind of miss can add **"Some branches ran out of `obj` variables:
@@ -683,7 +696,8 @@ axiom or_elim (g h k: ctx) (a b c: wff):
 
 case-splits on a disjunction already in hand rather than on every formula
 it could guess. Only after that search has run out of proofs at every
-depth does the core search once more without the limit.
+depth does the core search once more without the limit, unless the call
+asks for that from the start with `cuts: 1`.
 
 The rule of thumb for annotations is *forward ⟺ elimination*. The
 mistake to avoid is `@auto forward` on an introduction rule: it just

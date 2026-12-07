@@ -675,7 +675,7 @@ pub fn build(b: *std.Build) void {
         "  --only THEOREM[:LABEL]\n" ++
         "                   Search only the markers of THEOREM, or of its line\n" ++
         "                   LABEL\n" ++
-        "  --retry N        Search a missed auto? again with the larger limits\n" ++
+        "  --retry N        Search a missed auto? again with the parameters\n" ++
         "                   its report advises, up to N times\n" ++
         "  --depth N        Depth limit for each auto? that does not set its own\n" ++
         "  --budget N       Work budget for each search that does not set its own\n" ++
@@ -840,8 +840,8 @@ pub fn build(b: *std.Build) void {
         "  why: no rule application closes this goal" });
     if (has_search) cli_smoke_step.dependOn(&abc_search_verbose.step);
 
-    // `--retry`: a miss whose report advises larger limits is searched
-    // again with them, and the find replaces the marker.
+    // `--retry`: a miss whose report advises a retry is searched
+    // again with its parameters, and the find replaces the marker.
     const abc_search_retry = b.addRunArtifact(compiler_exe);
     abc_search_retry.setCwd(b.path("tests/cli"));
     abc_search_retry.addArgs(&.{ "search", "--retry", "1", "retry.mm0", "retry.auf" });

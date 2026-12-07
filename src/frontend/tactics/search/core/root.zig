@@ -106,6 +106,11 @@ pub const Request = struct {
     /// Search only for proofs of one step, which every run tries first: a
     /// rule whose premises facts and closers close (`Prover.one_step`).
     one_step: bool = false,
+    /// Search without the limits on a passed cut from the first depth
+    /// (`Prover.relaxed`), which the run otherwise lifts only once the
+    /// search under them has run out of alternatives. A run a goal's
+    /// endless branch keeps deepening never gets there by itself.
+    relaxed: bool = false,
     /// When set, every proof the checker accepts is added here and the
     /// search goes on, as past a rejected one; the run then ends without
     /// one (`Result.missed`).
@@ -228,6 +233,7 @@ pub fn run(request: Request) !Result {
     if (request.one_step) return .{ .missed = .{ .exhausted = true } };
     prover.one_step = false;
     prover.forget();
+    if (request.relaxed) relax(&prover, request.counters);
 
     var depth: usize = 1;
     while (request.max_depth == null or depth <= request.max_depth.?) : (depth += 1) {
@@ -237,10 +243,17 @@ pub fn run(request: Request) !Result {
         }
         if (prover.depth_cut) continue;
         if (prover.relaxed) return .{ .missed = .{ .exhausted = true } };
-        prover.relax();
+        relax(&prover, request.counters);
         depth = 0;
     }
     return .{ .missed = .{ .exhausted = false } };
+}
+
+/// Lift the prover's limits on a passed cut, and note for the miss report
+/// that the run searched without them.
+fn relax(prover: *Prover, counters: ?*SearchCounters) void {
+    prover.relax();
+    if (counters) |c| c.core_relaxed = true;
 }
 
 /// The prover's plan for `outline`, on `arena`, or null when the core

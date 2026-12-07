@@ -1,4 +1,4 @@
-//! The parameters `auto?` takes: `depth:` and `budget:`.
+//! The parameters `auto?` takes: `depth:`, `budget:` and `cuts:`.
 
 const std = @import("std");
 const tunables = @import("../../tactic/tunables.zig");
@@ -17,9 +17,10 @@ pub const max_budget_value: u64 = 100_000;
 pub const specs = [_]ParamSpec{
     .{ .name = "depth", .min = 1, .max = max_depth_value },
     .{ .name = "budget", .min = 0, .max = max_budget_value },
+    .{ .name = "cuts", .min = 0, .max = 1 },
 };
 
-const Param = enum { depth, budget };
+const Param = enum { depth, budget, cuts };
 
 /// Overlay the valid parameters onto `options`. Unknown names and
 /// out-of-range values are skipped (never applied, never fatal) — they are
@@ -34,6 +35,7 @@ pub fn apply(options: *GenerateOptions, params: []const tunables.SearchParam) vo
                 null
             else
                 param.value * ticks_per_budget_unit,
+            .cuts => options.relaxed = param.value != 0,
         }
     }
 }

@@ -42,6 +42,14 @@ test "search tunables apply valid params and skip invalid ones" {
     // `budget: 0` disables the per-call cap entirely.
     search_tactic.params.apply(&gen, &.{testParam("budget", 0)});
     try std.testing.expectEqual(@as(?u64, null), gen.global_budget);
+
+    // `cuts: 1` lifts the limits on a passed cut, `cuts: 0` keeps them,
+    // and it takes no other value.
+    try std.testing.expect(!gen.relaxed);
+    search_tactic.params.apply(&gen, &.{ testParam("cuts", 1), testParam("cuts", 2) });
+    try std.testing.expect(gen.relaxed);
+    search_tactic.params.apply(&gen, &.{testParam("cuts", 0)});
+    try std.testing.expect(!gen.relaxed);
 }
 
 test "search tunables validate names, values, and placeholder kind" {
@@ -358,11 +366,13 @@ fn budgetDetail(counters: types.SearchCounters) ![]const u8 {
 }
 
 test "auto? budget truncation names the budget and where it ran out" {
-    // The budget ran out in the core at depth 4. The budget is raised; depth
-    // is not, since the core never got near the depth limit.
+    // The budget ran out in the core at depth 4, after it had lifted its
+    // limits on a passed cut. The budget is raised; depth is not, since the
+    // core never got near the depth limit.
     const detail = try budgetDetail(.{
         .work_budget_exhausted = true,
         .core_ran = true,
+        .core_relaxed = true,
         .gen_last_depth = 4,
         .core_end = .budget,
     });
@@ -383,6 +393,7 @@ test "auto? budget truncation past every core depth suggests more depth" {
     const detail = try budgetDetail(.{
         .work_budget_exhausted = true,
         .core_ran = true,
+        .core_relaxed = true,
         .gen_last_depth = 6,
         .core_end = .budget,
     });
@@ -401,13 +412,20 @@ test "auto? budget truncation past every core depth suggests more depth" {
 
 test "miss retry is null when no parameter can help" {
     const gen = search_tactic.GenerateOptions{};
-    // The guards are safety bounds; no parameter raises them.
+    // The guards are safety bounds; no parameter raises them, and these
+    // searches had already lifted their limits on a passed cut.
     for ([_]types.CoreEnd{ .nesting, .memory }) |end| {
         try std.testing.expectEqual(@as(?miss_mod.Retry, null), miss_mod.retryFor(
-            miss_mod.MissReport.of(&.{ .core_ran = true, .core_end = end }),
+            miss_mod.MissReport.of(&.{ .core_ran = true, .core_relaxed = true, .core_end = end }),
             gen,
         ));
     }
+    // The memory guard stopped a search under those limits: the search
+    // without them is the larger one.
+    try std.testing.expectEqual(@as(?miss_mod.Retry, null), miss_mod.retryFor(
+        miss_mod.MissReport.of(&.{ .core_ran = true, .core_end = .memory }),
+        gen,
+    ));
     // The search core never ran (an exact?-style miss).
     try std.testing.expectEqual(@as(?miss_mod.Retry, null), miss_mod.retryFor(
         miss_mod.MissReport.of(&.{ .work_budget_exhausted = true }),
@@ -424,6 +442,113 @@ test "miss retry is null when no parameter can help" {
         miss_mod.MissReport.of(&.{ .forward_saturation_exhausted = true, .core_ran = true }),
         gen,
     ));
+}
+
+test "miss retries alternate between lifting the limits on a passed cut and raising the budget" {
+    const budget_stop = types.SearchCounters{ .work_budget_exhausted = true, .core_ran = true, .core_end = .budget };
+    var lifted = budget_stop;
+    lifted.core_relaxed = true;
+
+    // The budget stopped the search before it lifted the limits: the same
+    // search without them comes first.
+    var gen = search_tactic.GenerateOptions{};
+    try std.testing.expectEqual(
+        @as(?miss_mod.Retry, .{ .cuts = 1 }),
+        miss_mod.retryFor(miss_mod.MissReport.of(&budget_stop), gen),
+    );
+    // So does it when the nesting guard stopped it.
+    try std.testing.expectEqual(
+        @as(?miss_mod.Retry, .{ .cuts = 1 }),
+        miss_mod.retryFor(miss_mod.MissReport.of(&.{ .core_ran = true, .core_end = .nesting }), gen),
+    );
+
+    // That search missed too: back under the limits, with the larger
+    // budget.
+    search_tactic.params.apply(&gen, &.{testParam("cuts", 1)});
+    try std.testing.expectEqual(
+        @as(?miss_mod.Retry, .{ .budget = 6, .cuts = 0 }),
+        miss_mod.retryFor(miss_mod.MissReport.of(&lifted), gen),
+    );
+
+    // So does a search asked to start without them that the budget stopped
+    // in the proofs of one step, before the core lifts them: the report
+    // never suggests the marker it was given.
+    try std.testing.expectEqual(
+        @as(?miss_mod.Retry, .{ .budget = 6, .cuts = 0 }),
+        miss_mod.retryFor(miss_mod.MissReport.of(&budget_stop), gen),
+    );
+
+    // And when that misses, without them at that budget.
+    search_tactic.params.apply(&gen, &.{ testParam("cuts", 0), testParam("budget", 6) });
+    try std.testing.expectEqual(
+        @as(?miss_mod.Retry, .{ .cuts = 1 }),
+        miss_mod.retryFor(miss_mod.MissReport.of(&budget_stop), gen),
+    );
+
+    // A search that lifted the limits by itself, having run out of
+    // alternatives under them, only has its budget raised.
+    try std.testing.expectEqual(
+        @as(?miss_mod.Retry, .{ .budget = 6 }),
+        miss_mod.retryFor(miss_mod.MissReport.of(&lifted), .{}),
+    );
+}
+
+/// `R` follows from the hypotheses by two modus ponens steps, the inner
+/// one on a goal that holds the outer one's cut, and `grow` gives every
+/// goal a branch with no end.
+const endless_branch_mm0 =
+    \\delimiter $ ( ) $;
+    \\strict provable sort wff;
+    \\term im (a b: wff): wff;
+    \\infixr im: $->$ prec 25;
+    \\term n (a: wff): wff;
+    \\prefix n: $~$ prec 40;
+    \\term m (a: wff): wff;
+    \\prefix m: $!$ prec 40;
+    \\axiom ax_mp (a b: wff): $ a -> b $ > $ a $ > $ b $;
+    \\axiom grow (a: wff): $ ~ a $ > $ a $;
+    \\axiom mk (a: wff): $ a $ > $ ! a $;
+    \\theorem t (P R S: wff): $ P -> ! S -> R $ > $ P $ > $ S $ > $ R $;
+;
+
+test "a search that never runs out of alternatives is retried without the limits on a passed cut" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    // Every pass is cut short along `grow`'s branch, so the search never
+    // lifts the limits by itself, and the budget stops it.
+    var counters = types.SearchCounters{};
+    var missed = try search_helpers.suggestionsAtNeedle(&arena, endless_branch_mm0,
+        \\t
+        \\----
+        \\l1: $ R $ by auto?
+    , "auto?", .{
+        .generate = .{ .enabled = true, .global_budget = 20_000_000 },
+        .status_detail = true,
+        .counters = &counters,
+    });
+    defer missed.deinit();
+    try std.testing.expectEqual(types.SearchStatus.budget_exhausted, missed.status);
+    try std.testing.expect(!counters.core_relaxed);
+    const detail = missed.status_detail orelse return error.MissingStatusDetail;
+    try std.testing.expect(std.mem.indexOf(u8, detail, "try 'auto? (cuts: 1)', which searches without it") != null);
+    const retry = missed.retry orelse return error.MissingRetry;
+    try std.testing.expectEqualStrings("Retry with cuts: 1", retry.title);
+    try std.testing.expectEqualStrings("auto? (cuts: 1)", retry.replacement);
+
+    // Without the limits the proof is two steps deep.
+    counters = .{};
+    var found = try search_helpers.suggestionsAtNeedle(&arena, endless_branch_mm0,
+        \\t
+        \\----
+        \\l1: $ R $ by auto? (cuts: 1)
+    , "auto?", .{
+        .generate = .{ .enabled = true, .global_budget = 20_000_000 },
+        .counters = &counters,
+    });
+    defer found.deinit();
+    try std.testing.expectEqual(types.SearchStatus.found, found.status);
+    try std.testing.expect(counters.core_relaxed);
 }
 
 test "miss retry leaves an uncapped budget uncapped" {
@@ -484,7 +609,7 @@ test "a search core miss at the call's depth limit suggests more depth" {
     try std.testing.expectEqualStrings("auto? (depth: 3, budget: 6)", retry.replacement);
 }
 
-test "the search core's nesting guard is reported, with no retry" {
+test "the search core's nesting guard is reported, with a retry that lifts the limits on a passed cut" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
@@ -504,7 +629,9 @@ test "the search core's nesting guard is reported, with no retry" {
     try std.testing.expectEqual(@as(?types.CoreEnd, .nesting), counters.core_end);
     const detail = stopped.status_detail orelse return error.MissingStatusDetail;
     try std.testing.expect(std.mem.indexOf(u8, detail, "stopped by the nesting guard at depth 1:") != null);
-    try std.testing.expectEqual(@as(?types.SourceSuggestion, null), stopped.retry);
+    // The guard stopped the search before it lifted those limits.
+    const retry = stopped.retry orelse return error.MissingRetry;
+    try std.testing.expectEqualStrings("auto? (cuts: 1)", retry.replacement);
 }
 
 /// A chain of rules from `c7` down to `c0`, each a safe step.
@@ -644,6 +771,7 @@ test "the search core's budget stop at the depth limit suggests more depth" {
     const at_limit = try budgetDetail(.{
         .work_budget_exhausted = true,
         .core_ran = true,
+        .core_relaxed = true,
         .gen_last_depth = 6,
         .core_end = .budget,
     });
@@ -655,6 +783,7 @@ test "the search core's budget stop at the depth limit suggests more depth" {
     const before = try budgetDetail(.{
         .work_budget_exhausted = true,
         .core_ran = true,
+        .core_relaxed = true,
         .gen_last_depth = 5,
         .core_end = .budget,
     });

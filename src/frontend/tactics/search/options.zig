@@ -19,6 +19,12 @@ pub const GenerateOptions = struct {
     /// A budget of `null` needs a finite limit, since a goal with no proof
     /// would otherwise deepen for ever (`coreDepth`).
     max_depth: ?usize = null,
+    /// Search without the limits on a passed cut from the start, the
+    /// `cuts:` parameter (`core.Request.relaxed`). Such a search reaches
+    /// proofs the limited one cannot within its budget and is far slower on
+    /// most goals, so it is what a miss suggests, not the default
+    /// (`miss.retryFor`).
+    relaxed: bool = false,
     /// Forward-saturation bounds. Saturation only runs at all when
     /// the theory declares `@auto forward` rules.
     forward: ForwardOptions = .{},

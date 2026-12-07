@@ -74,7 +74,8 @@
 //! run's memos hold only under the limits, so the second starts without
 //! them. The first run is the search as it would be without the second,
 //! which only adds proofs; a run the depth limit or the budget stops never
-//! gets one.
+//! gets one, unless the call asks for the limits to be off from the first
+//! depth (`root.Request.relaxed`).
 //!
 //! A proof of one step (`one_step`) applies a rule to the root goal, any
 //! rule, and closes its premises by facts and closers only. A safe rule

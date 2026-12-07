@@ -8,6 +8,15 @@
 //! budget before the search reached the proof. Re-running each of 282 misses
 //! with `retryFor`'s retry found 26 of the missed proofs, against 10 for the
 //! one-limit advice it replaced. The bench's `--retry-misses` re-measures it.
+//!
+//! So is the order of the retries. A search that the budget or the nesting
+//! guard stops has rarely lifted its limits on a passed cut, which it does
+//! only once it runs out of alternatives under them. Of 182 such misses
+//! (2026-12), the same search without those limits found 25, most in a
+//! fraction of the budget, and the larger budget under the limits found
+//! 30, only 3 of them among the 25. So the retries alternate: first
+//! without the limits, then with them and the larger budget, then without
+//! them at that budget. The three found 57 of the 182.
 
 const std = @import("std");
 const types = @import("../../tactic/types.zig");
@@ -30,6 +39,9 @@ pub const MissReport = struct {
     exhausted: bool,
     /// The deepest depth the core searched in full.
     core_depth_done: usize,
+    /// The core searched without the limits on a passed cut
+    /// (`SearchCounters.core_relaxed`).
+    relaxed: bool = false,
 
     pub fn of(counters: *const types.SearchCounters) MissReport {
         const core_end = counters.core_end;
@@ -52,6 +64,7 @@ pub const MissReport = struct {
                 counters.gen_last_depth
             else
                 counters.gen_last_depth -| 1,
+            .relaxed = counters.core_relaxed,
         };
     }
 
@@ -71,6 +84,9 @@ pub const MissReport = struct {
 pub const Retry = struct {
     depth: ?u64 = null,
     budget: ?u64 = null,
+    /// 1 searches without the limits on a passed cut from the start, 0
+    /// with them (`GenerateOptions.relaxed`).
+    cuts: ?u64 = null,
 
     /// The parameters the retry sets, as a marker carries them.
     pub fn params(self: Retry, allocator: std.mem.Allocator) ![]const ParamValue {
@@ -96,17 +112,27 @@ pub const Retry = struct {
     }
 };
 
-/// The parameters an `auto?` retry should raise after a miss, or null when
-/// no parameter can help: a guard stopped it, the search core never
-/// ran or exhausted its space, or every limit that was hit is
-/// already at its maximum.
+/// The parameters an `auto?` retry should set after a miss, or null when
+/// no parameter can help: the search core never ran or exhausted its
+/// space, a guard stopped a search that had lifted its limits on a passed
+/// cut, or every limit that was hit is already at its maximum.
+///
+/// A search the budget or the nesting guard stopped before it lifted those
+/// limits is first searched again without them, at the same budget: the
+/// proofs they hide are mostly short. A search that started without them
+/// and missed goes back to them with the limits below raised.
 ///
 /// Depth grows by 2 after a miss nothing cut short, and after one that
 /// searched every depth below a limit the call set in full; with none, the
 /// search core goes deeper by itself. The budget doubles when the budget ran
 /// out or the depth grows, since a deeper search spends more of it.
 pub fn retryFor(report: MissReport, gen: options.GenerateOptions) ?Retry {
-    if (report.stop == .nesting or report.stop == .memory or !report.core_ran or report.exhausted) return null;
+    if (!report.core_ran or report.exhausted) return null;
+    // A search asked to start without the limits has them off even when it
+    // stopped in the proofs of one step, before the core lifts them.
+    const limited = !report.relaxed and !gen.relaxed;
+    if (limited and (report.stop == .budget or report.stop == .nesting)) return .{ .cuts = 1 };
+    if (report.stop == .nesting or report.stop == .memory) return null;
     var retry = Retry{};
     const depth = gen.defaultDepth();
     if (!report.truncated() or (gen.max_depth != null and report.searchedBelowDepthLimit(depth))) {
@@ -120,6 +146,7 @@ pub fn retryFor(report: MissReport, gen: options.GenerateOptions) ?Retry {
         }
     }
     if (std.meta.eql(retry, Retry{})) return null;
+    if (gen.relaxed) retry.cuts = 0;
     return retry;
 }
 

@@ -147,6 +147,7 @@ fn writeStatusDetail(
                         "exist — try a smaller goal or prove an " ++
                         "intermediate lemma first.",
                 );
+                if (retry) |r| try writeRetryAdvice(w, keyword, r, false);
             } else {
                 // Every limit that was hit, not just the first: they bind
                 // together, and naming one sends the author from limit to
@@ -226,12 +227,33 @@ fn writeStatusDetail(
 
 /// " Try 'auto? (depth: 8, budget: 6)'." — on a cut-short miss, with
 /// the reason to raise the limits together and what to try if that fails.
+/// A retry that lifts the limit on unchosen cuts says what it lifts.
 fn writeRetryAdvice(
     w: anytype,
     keyword: []const u8,
     retry: miss.Retry,
     cut_short: bool,
 ) !void {
+    if (retry.cuts == 1) {
+        try w.print(
+            " The search kept its limit on goals that hold an unchosen " ++
+                "cut, which it lifts only once it runs out of proofs to " ++
+                "try under it: try '{s} ({f})', which searches without " ++
+                "it.",
+            .{ keyword, retry },
+        );
+        return;
+    }
+    if (retry.cuts == 0) {
+        try w.print(
+            " The search ran without its limit on goals that hold an " ++
+                "unchosen cut: try '{s} ({f})', which searches under it " ++
+                "again with the larger limits. If that fails too, try " ++
+                "proving an intermediate lemma first.",
+            .{ keyword, retry },
+        );
+        return;
+    }
     if (cut_short) {
         try w.writeAll(
             " These limits share one work budget, so raise them together:",

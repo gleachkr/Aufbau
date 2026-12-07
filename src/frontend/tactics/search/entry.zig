@@ -107,6 +107,7 @@ pub fn generateTopLevel(
         .outline = outline,
         .accept = accept,
         .max_depth = options.coreDepth(),
+        .relaxed = options.relaxed,
         .guards = options.guards,
         .budget = budget_ptr,
         .counters = counters,

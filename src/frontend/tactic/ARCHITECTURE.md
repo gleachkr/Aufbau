@@ -260,10 +260,18 @@ core stopped at its depth limit, one less otherwise. When the call set a
 `depth:` and the core searched every depth below it
 (`searchedBelowDepthLimit`), or nothing cut the miss short, `miss.retryFor`
 raises depth by 2. It doubles every limit that was hit and the budget with
-them, and returns null when nothing can help: a guard stopped it, the
+them, and returns null when nothing can help: a guard stopped a search
+that had lifted its limits on a passed cut, the
 core never ran (`exact?`, or an `auto?` the core abstained on), the core
 exhausted its space (`CoreEnd.exhausted`), or every hit limit is already at
 its maximum.
+
+Before any of that, a search the budget or the nesting guard stopped
+before it lifted those limits (`SearchCounters.core_relaxed`) is retried
+without them at the same budget, `cuts: 1` (`GenerateOptions.relaxed`,
+`core.Request.relaxed`). A search that started without them and missed
+gets the retry above with `cuts: 0`. So the retries alternate, and the
+cheap one comes first; `tactics/search/miss.zig` gives the measurement.
 
 ### The cost-weighted per-call budget (`GlobalBudget`)
 

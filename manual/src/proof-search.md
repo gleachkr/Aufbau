@@ -122,8 +122,10 @@ strategies. It does not mean that the goal is unprovable. Add useful
 references, or adjust the theory's search annotations. If a limit such as the
 work **budget** or the per-pass subgoal limit (`nodes`) cut the search short, it stopped before
 finishing that exploration. The report names
-every limit it hit and suggests a retry that raises them together, which
-editors also offer as a **Retry with …** code action. The report also lists
+every limit it hit and suggests a retry, which
+editors also offer as a **Retry with …** code action: first the same search
+without its limit on unchosen cuts (`cuts: 1`), then one that raises the
+limits it hit together. The report also lists
 the most-tried rules, which can reveal repeated unsuccessful attempts.
 
 You can allow more search work on a single line by passing parameters to

@@ -43,12 +43,17 @@ repeated, the last occurrence wins.
 |---|---|---|---|
 | `depth` | none | 1–64 | Iterative-deepening limit: maximum nesting of *generated* proof steps. `@auto eager` steps are exempt. Deepening stops at the shallowest depth that closes the goal. With no limit, the search core deepens until it closes the goal, the work budget runs out, or a pass leaves nothing unsearched. With `budget: 0` and no limit, it stops at depth 6. |
 | `budget` | ≈2.3 | 0–100 000 | Whole-call cap on cost-weighted work, in units of roughly one second of search effort (the default is 2.3 units). `budget: 0` is legal and disables the cap entirely. |
+| `cuts` | 0 | 0–1 | With `cuts: 1`, the search starts without its [limit on goals holding an unchosen cut](powering-search.md#witnesses-and-cuts). By default it lifts that limit only once it has run out of proofs to try under it, which a search the budget stops never does. Without the limit the search reaches proofs it otherwise cannot, and it is much slower on most goals. |
 
-When `auto?` fails, the failure report indicates which limits it hit and 
-suggests a retry that raises them together with the budget, e.g.
-`auto? (depth: 8, budget: 6)`. Retries are available in editors as a
-**Retry with …** code action, via `abc search --retry N`, which retries up to 
-`N` times.
+When `auto?` fails, the failure report indicates which limits it hit and
+suggests a retry. A search that the budget stopped before it lifted the
+limit on cuts is first retried without it, as `auto? (cuts: 1)`: the proofs
+that limit hides are mostly short. If that fails, the next retry goes back
+under the limit and raises the limits that were hit together with the
+budget, e.g. `auto? (budget: 6, cuts: 0)`, and the one after lifts the limit
+again at that budget. Retries are available in editors as a
+**Retry with …** code action, and via `abc search --retry N`, which retries
+up to `N` times.
 
 `abc search --depth N --budget N` adjusts the `depth` default for `auto?` and
 the `budget` default for every search. `exact?` takes no parameters, but runs

@@ -48,7 +48,7 @@ const usage_text =
     "  --only THEOREM[:LABEL]\n" ++
     "                   Search only the markers of THEOREM, or of its line\n" ++
     "                   LABEL\n" ++
-    "  --retry N        Search a missed auto? again with the larger limits\n" ++
+    "  --retry N        Search a missed auto? again with the parameters\n" ++
     "                   its report advises, up to N times\n" ++
     "  --depth N        Depth limit for each auto? that does not set its own\n" ++
     "  --budget N       Work budget for each search that does not set its own\n" ++

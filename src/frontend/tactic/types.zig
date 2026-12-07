@@ -311,6 +311,10 @@ pub const SearchCounters = struct {
     /// How the search core's run ended without a proof; null when it did
     /// not run, abstained, or found one. Read by `miss.MissReport`.
     core_end: ?CoreEnd = null,
+    /// The search core searched without the limits on a passed cut: the
+    /// call asked for that (`GenerateOptions.relaxed`), or the search
+    /// under them ran out of alternatives. Read by `miss.MissReport`.
+    core_relaxed: bool = false,
     /// Why the search core left the call's goal unsearched; null when it
     /// searched it. Read by the miss report.
     core_declined: ?CoreDeclined = null,
