@@ -238,9 +238,12 @@ stable across it and canonical bag order (`ExprId` order) is too
 the goal when it is ground and under its `tactics/search/core/keys.zig` key, up to renaming
 its witness variables, when not; goals holding shares are keyed with their
 splits (`sharedKey`); exact proof sets of a goal's own witness variables are
-kept as `Answers`. The deepening after the one-step pass, and the relaxed
-run, each start without the memos made before them (`Prover.forget`), which
-held only under the limits then in force. The prover header gives the conditions under which each is written; any new memo
+kept as `Answers`. A remembered proof that holds no witness variable is
+kept once: its goal's record becomes the kept copy, and a proof it is part
+of points at it where it would copy another (`Node.kept`). The deepening
+after the one-step pass, and the relaxed run, each start without the memos
+made before them (`Prover.forget`), which held only under the limits then
+in force. The prover header gives the conditions under which each is written; any new memo
 must hold for the whole run or say why it does not.
 
 ### How a miss is classified (`miss.zig`)

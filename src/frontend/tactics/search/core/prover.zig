@@ -194,6 +194,11 @@ pub const Node = struct {
     step: Step,
     /// One slot per premise, filled as the premise is proved.
     children: []?*const Node,
+    /// Not zero for a record the run keeps (`Prover.arena`) that holds no
+    /// wvar, and then how many steps deep it nests. Such a record never
+    /// changes and outlives every other, so a proof that holds it points
+    /// at it where it would copy another.
+    kept: usize = 0,
 };
 
 pub const Step = union(enum) {
@@ -604,6 +609,9 @@ const RuleWalk = struct {
 /// A goal's close marker the run went on from (`Prover.close`).
 const Closed = struct {
     frame: *Frame,
+    /// The goal's record when the marker was reached, which the goal's
+    /// slot holds again when the run goes back (`Prover.remember`).
+    record: *const Node,
     /// The signature of the proof when it constrained older wvars, on
     /// `records`; null for one that did not.
     sig: ?[]const u8,
@@ -895,6 +903,7 @@ pub const Prover = struct {
             },
             .close => |closed| {
                 self.pop();
+                closed.frame.goal.slot.* = closed.record;
                 // A rejected close-out may hinge on more than bindings (how
                 // many eigenvariables need names), so it neither cuts nor
                 // counts as seen.
@@ -1178,6 +1187,7 @@ pub const Prover = struct {
         // Bars do not count: a proof that only barred older
         // eigenvariables is reused with its bars (`reuse`).
         const constrained = self.wvars.constrainedOlderSince(frame.mark, frame.wvars);
+        const record = frame.goal.slot.*.?;
         // Such a proof is reused whole, and cuts the goal's others.
         if (!constrained) frame.tabulable = false;
         if (!constrained) try self.remember(frame);
@@ -1193,7 +1203,7 @@ pub const Prover = struct {
             if (frame.seen.contains(bytes.items)) return .failed;
             sig = try self.records.allocator().dupe(u8, bytes.items);
         }
-        _ = try self.push(.{ .close = .{ .frame = frame, .sig = sig } });
+        _ = try self.push(.{ .close = .{ .frame = frame, .record = record, .sig = sig } });
         return .{ .on = next };
     }
 
@@ -1228,7 +1238,7 @@ pub const Prover = struct {
             try self.wvars.collectUnbound(self.allocator, out.*.?, &held);
         }
         var height: usize = 0;
-        const node = try self.resolveNode(store, frame.goal.slot.*.?, &held, &height);
+        const node = try self.resolveNode(store, false, frame.goal.slot.*.?, &held, &height);
         for (held.items) |idx| {
             if (std.mem.indexOfScalar(u32, frame.order, idx) == null) return;
         }
@@ -1237,7 +1247,10 @@ pub const Prover = struct {
     }
 
     /// Remember the proof of `frame`'s goal just reached (W9), unless one at
-    /// the same or a smaller depth is known.
+    /// the same or a smaller depth is known. When what is remembered holds
+    /// no wvar, the goal's slot takes it for the goal's record, so a proof
+    /// the goal is part of is remembered without another copy of it; going
+    /// back through the goal's close marker undoes that (`Closed.record`).
     fn remember(self: *Prover, frame: *const Frame) Error!void {
         const depth = frame.goal.depth;
         if (!frame.keyed) {
@@ -1247,7 +1260,8 @@ pub const Prover = struct {
         var leftovers = std.ArrayListUnmanaged(u32).empty;
         defer leftovers.deinit(self.allocator);
         var height: usize = 0;
-        const node = try self.resolveNode(self.arena, frame.goal.slot.*.?, &leftovers, &height);
+        const node = try self.resolveNode(self.arena, true, frame.goal.slot.*.?, &leftovers, &height);
+        if (node.kept != 0) frame.goal.slot.* = node;
         std.mem.sort(u32, leftovers.items, {}, std.sort.asc(u32));
         var internals = std.ArrayListUnmanaged(Internal).empty;
         for (leftovers.items) |idx| {
@@ -1286,23 +1300,32 @@ pub const Prover = struct {
         }
     }
 
-    /// A copy of `node` on `allocator` with every binding resolved; the
-    /// unbound wvars it holds go to `leftovers`, and how many steps deep it
-    /// nests to `height`.
+    /// A copy of `node` on `allocator`, the run's arena when `lasting`,
+    /// with every binding resolved; the unbound wvars it holds go to
+    /// `leftovers`, and how many steps deep it nests to `height`. What is
+    /// kept of it already is not copied (`Node.kept`), and what a lasting
+    /// copy holds with no wvar is kept from now on.
     fn resolveNode(
         self: *Prover,
         allocator: std.mem.Allocator,
+        lasting: bool,
         node: *const Node,
         leftovers: *std.ArrayListUnmanaged(u32),
         height: *usize,
     ) Error!*const Node {
+        if (node.kept != 0) {
+            height.* = node.kept;
+            return node;
+        }
         const copy = try allocator.create(Node);
         const children = try allocator.alloc(?*const Node, node.children.len);
         var below: usize = 0;
+        var keep = lasting;
         for (children, node.children) |*out, child| {
             var under: usize = 0;
-            out.* = try self.resolveNode(allocator, child.?, leftovers, &under);
+            out.* = try self.resolveNode(allocator, lasting, child.?, leftovers, &under);
             below = @max(below, under);
+            if (out.*.?.kept == 0) keep = false;
         }
         height.* = below + 1;
         copy.* = .{ .step = node.step, .children = children };
@@ -1312,11 +1335,14 @@ pub const Prover = struct {
                 const bindings = try allocator.alloc(ExprId, step.bindings.len);
                 for (bindings, step.bindings) |*out, value| {
                     out.* = try self.wvars.deref(value, null);
+                    if (!try self.wvars.holdsWVar(out.*)) continue;
+                    keep = false;
                     try self.wvars.collectUnbound(self.allocator, out.*, leftovers);
                 }
                 copy.step = .{ .rule = .{ .rule_id = step.rule_id, .bindings = bindings } };
             },
         }
+        if (keep) copy.kept = height.*;
         return copy;
     }
 
@@ -1329,25 +1355,40 @@ pub const Prover = struct {
     fn keepAnswers(self: *Prover, answers: []const Answer) Error![]const Answer {
         const kept = try self.arena.alloc(Answer, answers.len);
         for (kept, answers) |*out, answer| out.* = .{
-            .node = try copyNode(self.arena, answer.node),
+            .node = try self.keepNode(answer.node),
             .height = answer.height,
             .values = try self.arena.dupe(?ExprId, answer.values),
         };
         return kept;
     }
 
-    fn copyNode(allocator: std.mem.Allocator, node: *const Node) Error!*const Node {
-        const copy = try allocator.create(Node);
-        const children = try allocator.alloc(?*const Node, node.children.len);
-        for (children, node.children) |*out, child| out.* = try copyNode(allocator, child.?);
+    /// A copy of an answer's record `node`, whose bindings are resolved,
+    /// on the run's arena, kept as `resolveNode` keeps a lasting copy.
+    fn keepNode(self: *Prover, node: *const Node) Error!*const Node {
+        if (node.kept != 0) return node;
+        const copy = try self.arena.create(Node);
+        const children = try self.arena.alloc(?*const Node, node.children.len);
+        var below: usize = 0;
+        var keep = true;
+        for (children, node.children) |*out, child| {
+            out.* = try self.keepNode(child.?);
+            below = @max(below, out.*.?.kept);
+            if (out.*.?.kept == 0) keep = false;
+        }
         copy.* = .{ .step = node.step, .children = children };
         switch (node.step) {
             .ref => {},
-            .rule => |step| copy.step = .{ .rule = .{
-                .rule_id = step.rule_id,
-                .bindings = try allocator.dupe(ExprId, step.bindings),
-            } },
+            .rule => |step| {
+                for (step.bindings) |value| {
+                    if (try self.wvars.holdsWVar(value)) keep = false;
+                }
+                copy.step = .{ .rule = .{
+                    .rule_id = step.rule_id,
+                    .bindings = try self.arena.dupe(ExprId, step.bindings),
+                } };
+            },
         }
+        if (keep) copy.kept = below + 1;
         return copy;
     }
 
@@ -1397,6 +1438,8 @@ pub const Prover = struct {
     /// Bar each eigenvariable of `order` that a bound binder of a step of
     /// `node`'s proof holds, as `freshBound` did when the step was made.
     fn rebar(self: *Prover, node: *const Node, order: []const u32) Error!bool {
+        // No eigenvariable is in it.
+        if (node.kept != 0) return true;
         switch (node.step) {
             .ref => {},
             .rule => |step| {
@@ -1415,12 +1458,15 @@ pub const Prover = struct {
         return true;
     }
 
+    /// A copy of `node` on `records` with each wvar `map` names replaced;
+    /// what is kept of it holds none, and is not copied (`Node.kept`).
     fn renameNode(
         self: *Prover,
         node: *const Node,
         map: *const std.AutoHashMapUnmanaged(u32, ExprId),
         memo: *std.AutoHashMapUnmanaged(ExprId, ExprId),
     ) Error!*const Node {
+        if (node.kept != 0) return node;
         const records = self.records.allocator();
         const copy = try records.create(Node);
         const children = try records.alloc(?*const Node, node.children.len);

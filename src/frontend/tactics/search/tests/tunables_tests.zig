@@ -595,6 +595,51 @@ test "the search core's memory guard is reported, with no retry" {
     try std.testing.expectEqual(@as(?types.SourceSuggestion, null), stopped.retry);
 }
 
+/// A chain of `n` safe steps from `c0` up to the hypothesis `F`, for the
+/// goal `c0 ∧ c0`.
+fn longChain(comptime n: usize) []const u8 {
+    comptime {
+        @setEvalBranchQuota(1_000_000);
+        var text: []const u8 =
+            \\delimiter $ ( ) $;
+            \\provable sort wff;
+            \\term F: wff;
+            \\term an (a b: wff): wff;
+            \\infixr an: $∧$ prec 35;
+            \\--| @auto eager
+            \\axiom ani (a b: wff): $ a $ > $ b $ > $ a ∧ b $;
+            \\
+        ;
+        for (0..n) |k| text = text ++ std.fmt.comptimePrint("term c{d}: wff;\n", .{k});
+        for (0..n) |k| {
+            const above = if (k + 1 == n) "F" else std.fmt.comptimePrint("c{d}", .{k + 1});
+            text = text ++ std.fmt.comptimePrint("--| @auto eager\naxiom s{d}: $ {s} $ > $ c{d} $;\n", .{ k, above, k });
+        }
+        return text ++ "theorem long: $ F $ > $ c0 ∧ c0 $;\n";
+    }
+}
+
+test "a long proof is remembered without a copy for each goal above it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const proof_src =
+        \\long
+        \\----
+        \\l1: $ c0 ∧ c0 $ by auto?
+    ;
+    const offset = std.mem.indexOf(u8, proof_src, "auto?").?;
+
+    // The proof of `c0` is 256 steps one under another, each remembered
+    // when its goal is closed. Kept once, with the goals still open they
+    // take under 1 MiB when the second `c0` is entered; a copy of each for
+    // every goal above it would take over 4 MiB.
+    var found = try search_tactic.suggestionsTuned(arena.allocator(), comptime longChain(256), proof_src, offset, .{
+        .generate = .{ .enabled = true, .guards = .{ .memory = 2 * 1024 * 1024 } },
+    });
+    defer found.deinit();
+    try std.testing.expectEqual(types.SearchStatus.found, found.status);
+}
+
 test "the search core's budget stop at the depth limit suggests more depth" {
     const at_limit = try budgetDetail(.{
         .work_budget_exhausted = true,

@@ -53,6 +53,9 @@ This file records notable user-facing changes to Aufbau. The project follows
   the report reads "stopped by the nesting guard". It stops when its open
   goals and remembered proofs take more than 256 MiB, and the report
   reads "stopped by the memory guard".
+- `auto?` remembers a proved goal once. It kept a copy of each part of a
+  proof for every goal above that part, which for a proof of tens of
+  thousands of goals was most of the memory the search held.
 - `auto?` and `exact?` on a line whose statement has a hole go on
   searching past a proof that fills the hole as a later line cannot take.
   Such a proof was dropped only after the search had ended, which could
