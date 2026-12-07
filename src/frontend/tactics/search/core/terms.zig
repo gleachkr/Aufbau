@@ -869,7 +869,8 @@ pub const Terms = struct {
     /// the sink stopped the enumeration; the wvar bindings of the match it
     /// stopped at then stay in force, for the caller to undo, but
     /// `bindings`, `postponed`, `split` and `invented` are the matcher's
-    /// and gone.
+    /// and gone. A sink with `last` is told when the match it stopped at
+    /// is the last there is.
     pub fn matchConclusion(
         self: *Terms,
         rule: *const RuleDecl,
@@ -883,12 +884,13 @@ pub const Terms = struct {
         @memset(bindings, null);
         var matcher = Matcher(Sink){ .terms = self, .rule = rule, .bindings = bindings, .sink = sink };
         try matcher.term(rule.concl, goal, null);
-        return matcher.stop;
+        return matcher.finish();
     }
 
     /// Call `sink.match(&.{})` for every unifier of `a` and `b`, until it
     /// returns true. Returns whether the sink stopped the enumeration; the
     /// unifier it stopped at then stays in force, for the caller to undo.
+    /// A sink with `last` is told as `matchConclusion`'s is.
     pub fn unify(
         self: *Terms,
         a: ExprId,
@@ -911,7 +913,7 @@ pub const Terms = struct {
     ) (Error || Sink.Error)!bool {
         var matcher = Matcher(Sink){ .terms = self, .rule = null, .bindings = &.{}, .sink = sink };
         try matcher.unify(a, b, null);
-        return matcher.stop;
+        return matcher.finish();
     }
 
     /// Whether no bindings let `a` and `b` unify: they differ where neither
@@ -1137,6 +1139,8 @@ fn Matcher(comptime Sink: type) type {
         bindings: []?ExprId,
         sink: *Sink,
         stop: bool = false,
+        /// The stop left an alternative untried (`cutShort`).
+        more: bool = false,
         /// The conclusion nodes postponed so far (`postpone`).
         postponed: ?*const Postponed = null,
         /// The cut wvars minted so far (`invent`).
@@ -1144,6 +1148,23 @@ fn Matcher(comptime Sink: type) type {
 
         const Self = @This();
         const MatchError = Error || Sink.Error;
+
+        /// Whether the sink stopped the enumeration, for a loop over
+        /// alternatives to return at; `left` says the loop has more to
+        /// try. These loops are the matcher's only choices, so a stop
+        /// that none of them notes as cut short is at the last match.
+        fn cutShort(self: *Self, left: bool) bool {
+            if (!self.stop) return false;
+            if (left) self.more = true;
+            return true;
+        }
+
+        /// End the enumeration: tell a sink with `last` when the match it
+        /// stopped at is the last there is, and return whether it stopped.
+        fn finish(self: *Self) bool {
+            if (self.stop and !self.more and @hasDecl(Sink, "last")) self.sink.last();
+            return self.stop;
+        }
 
         fn run(self: *Self, pending: ?*const Pending) MatchError!void {
             const node = pending orelse {
@@ -1506,7 +1527,7 @@ fn Matcher(comptime Sink: type) type {
                     if (!idempotent and state.paired & bit != 0) continue;
                     after.paired = state.paired | bit;
                     try self.unify(member, other, &cell);
-                    if (self.stop) return;
+                    if (self.cutShort(at + 1 < state.b.len)) return;
                 }
                 return;
             }
@@ -1534,9 +1555,9 @@ fn Matcher(comptime Sink: type) type {
                 after.absorbed |= bit;
                 return self.pairBags(after, next);
             }
-            for (state.a) |other| {
+            for (state.a, 0..) |other, idx| {
                 try self.unify(other, member, &cell);
-                if (self.stop) return;
+                if (self.cutShort(idx + 1 < state.a.len)) return;
             }
         }
 
@@ -1712,7 +1733,7 @@ fn Matcher(comptime Sink: type) type {
                 after.index += 1;
                 const cell = Pending{ .step = .{ .bag = &after }, .next = next };
                 try self.term(part, member, &cell);
-                if (self.stop) return;
+                if (self.cutShort(at + 1 < state.goal.len)) return;
             }
         }
 
@@ -1826,7 +1847,7 @@ fn Matcher(comptime Sink: type) type {
                 const value = (try state.combiner.build(self.terms.theorem, state.goal[state.at..][0..len])) orelse continue;
                 after.at = state.at + len;
                 try self.term(part, value, &cell);
-                if (self.stop) return;
+                if (self.cutShort(len < left - members)) return;
             }
         }
 

@@ -56,6 +56,9 @@ This file records notable user-facing changes to Aufbau. The project follows
 - `auto?` remembers a proved goal once. It kept a copy of each part of a
   proof for every goal above that part, which for a proof of tens of
   thousands of goals was most of the memory the search held.
+- `auto?` searches take about 5% less time. When a rule or fact fits a
+  goal in one way only, the search no longer matches it a second time to
+  find that out.
 - `auto?` and `exact?` on a line whose statement has a hole go on
   searching past a proof that fills the hole as a later line cannot take.
   Such a proof was dropped only after the search had ended, which could

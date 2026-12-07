@@ -640,7 +640,9 @@ const Unifier = struct {
 /// stopped: the matcher runs again from the start, and the matches it
 /// reported before, `skip` of them, are passed over. So no match stays on
 /// the call stack while the rest of the proof runs. Matching again costs
-/// time but no ticks: the search is charged for each match once.
+/// time but no ticks: the search is charged for each match once. An
+/// enumeration the matcher says stopped at its last match is not made
+/// again (`Applier.last`).
 const Tally = struct {
     /// The matches reported so far.
     seen: usize = 0,
@@ -1974,6 +1976,8 @@ pub const Prover = struct {
         /// which it passes over.
         tally: Tally = undefined,
         tried: usize = 0,
+        /// The match the enumeration stopped at was its last (`last`).
+        spent: bool = false,
         /// The one match to apply, by its place in the enumeration
         /// (`Alt.index`); null for every match.
         only: ?usize = null,
@@ -2017,6 +2021,12 @@ pub const Prover = struct {
             if (self.only) |index| if (self.tally.seen - 1 != index) return false;
             self.made = (try self.prover.prepare(self, bindings)) orelse return false;
             return true;
+        }
+
+        /// The matcher had nothing left to try when it stopped: matching
+        /// again would pass over every match and report none.
+        pub fn last(self: *Applier) void {
+            self.spent = true;
         }
     };
 
@@ -2094,6 +2104,7 @@ pub const Prover = struct {
         const applier = &expansion.applier;
         expansion.start = self.wvars.mark();
         expansion.records = self.records.mark();
+        if (applier.spent) return null;
         applier.tally = .after(applier.tried);
         const stopped = switch (expansion.against) {
             .fact => |fact| try self.terms.unify(fact, applier.target, Applier, applier),
