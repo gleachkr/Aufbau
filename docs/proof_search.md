@@ -486,7 +486,7 @@ bindings):
 l1: $ hard goal $ by auto? (depth: 8, budget: 6)
 ```
 
-The parameters (`depth` and `budget` for `auto?`; `iters` and `nodes` for
+The parameters (`depth`, `budget`, `cuts` and `new` for `auto?`; `iters` and `nodes` for
 `conversion?`), their defaults and their ranges are listed in the manual's
 [search parameters appendix](../manual/src/appendix-search-parameters.md).
 
@@ -652,6 +652,26 @@ chaining composes buried witnesses that backward search would otherwise
 have to invent from nothing. A forward rule that never joins
 anything is simply inert — it wastes a little budget, it does not corrupt
 anything.
+
+Saturation runs until it derives nothing more. It has no limit on how many
+steps a derivation takes, so a chain of twenty modus ponens steps through
+the hypotheses is found as readily as a chain of two. What stops it is a
+test on what each new fact *says*. A fact is kept when its statement
+already occurs in the facts saturation started from: as a subformula of
+one of them, as what a definition in one of them stands for, or as a
+subformula under a quantifier taken at a term written in them (from
+`∀ x (p x → q x)` and `p c`, the statement `q c`). A fact that states
+something else is kept too, but only three such facts may follow one
+another: the next fact on that derivation must state something that
+occurs, and the count then starts again. So a rule that feeds its own new
+results back to itself, such as an induction step applied to ever larger
+terms, stops after three rounds, where elimination steps through what was
+written do not stop at all. The three is `auto?`'s `new:` parameter:
+`auto? (new: 1)` allows one such fact at a time, `auto? (new: 0)` none.
+
+Forward saturation is charged to the same work budget as the rest of the
+search. If the budget runs out during it, the miss report says that
+forward saturation stopped before reaching a fixpoint.
 
 ### Rules the goal does not determine
 

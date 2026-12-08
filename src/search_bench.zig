@@ -40,13 +40,10 @@ const BenchOptions = struct {
     /// `GenerateOptions` default; 0 = disable the cap (uncapped calibration
     /// runs); N = override.
     global_budget: ?u64 = null,
+    fwd_new: ?usize = null,
     /// Optional overrides for the forward-saturation bounds (diagnostic; 0 =
     /// use the `ForwardOptions` defaults). Lets a depth-frontier run separate
     /// forward-saturation *incompleteness* from a *budget* floor.
-    fwd_facts: usize = 0,
-    fwd_layers: usize = 0,
-    fwd_attempts: usize = 0,
-    fwd_tuples: usize = 0,
     /// Print every frontier line result, not just misses/slow lines.
     verbose: bool = false,
     /// Re-run each theorem's first frontier miss with the retry its failure
@@ -340,20 +337,8 @@ fn parseOptions(
             options.global_budget = try std.fmt.parseInt(u64, arg["--global-budget=".len..], 10);
             continue;
         }
-        if (std.mem.startsWith(u8, arg, "--fwd-facts=")) {
-            options.fwd_facts = try std.fmt.parseInt(usize, arg["--fwd-facts=".len..], 10);
-            continue;
-        }
-        if (std.mem.startsWith(u8, arg, "--fwd-layers=")) {
-            options.fwd_layers = try std.fmt.parseInt(usize, arg["--fwd-layers=".len..], 10);
-            continue;
-        }
-        if (std.mem.startsWith(u8, arg, "--fwd-attempts=")) {
-            options.fwd_attempts = try std.fmt.parseInt(usize, arg["--fwd-attempts=".len..], 10);
-            continue;
-        }
-        if (std.mem.startsWith(u8, arg, "--fwd-tuples=")) {
-            options.fwd_tuples = try std.fmt.parseInt(usize, arg["--fwd-tuples=".len..], 10);
+        if (std.mem.startsWith(u8, arg, "--fwd-new=")) {
+            options.fwd_new = try std.fmt.parseInt(usize, arg["--fwd-new=".len..], 10);
             continue;
         }
         if (std.mem.eql(u8, arg, "--verbose") or std.mem.eql(u8, arg, "-v")) {
@@ -414,13 +399,11 @@ fn printUsage() !void {
         "usage: zig build bench-search -- [--compact|-c] [--filter=TEXT]\n" ++
             "       [--frontier=breadth|depth] [--files=MM0:AUF]...\n" ++
             "       [--exclude=TEXT[,TEXT...]] [--expect-miss=THM/LINE[,...]]\n" ++
-            "       [--marker=auto?|exact?] [--max-depth=N]\n" ++
+            "       [--marker=auto?|exact?] [--max-depth=N] [--fwd-new=N]\n" ++
             "       [--slow-ms=N] [--verbose|-v] [--counters] [--track-sites]\n" ++
             "       [--require-no-miss] [--retry-misses] [--max-k=N]\n" ++
             "       [--no-shape-cache]\n" ++
             "       [--global-budget=TICKS] [--alloc-trap=MIB]\n" ++
-            "       [--fwd-facts=N] [--fwd-layers=N] [--fwd-attempts=N]\n" ++
-            "       [--fwd-tuples=N]\n" ++
             "       [--sweep=FAMILY[:N1,N2,...]]\n" ++
             "\n" ++
             "frontier modes: per-line ablation (breadth)\n" ++
@@ -661,13 +644,10 @@ fn frontierGenerateOptions(options: BenchOptions) SearchTactic.GenerateOptions {
         var gen = SearchTactic.GenerateOptions{ .enabled = true, .max_depth = options.max_depth };
         gen.shape_cache = options.shape_cache;
         gen.relaxed = options.relaxed;
+        if (options.fwd_new) |n| gen.forward.max_new_in_row = n;
         if (options.global_budget) |budget| {
             gen.global_budget = if (budget == 0) null else budget;
         }
-        if (options.fwd_facts != 0) gen.forward.max_forward_facts = options.fwd_facts;
-        if (options.fwd_layers != 0) gen.forward.max_forward_layers = options.fwd_layers;
-        if (options.fwd_attempts != 0) gen.forward.max_forward_rule_attempts = options.fwd_attempts;
-        if (options.fwd_tuples != 0) gen.forward.max_forward_match_tuples = options.fwd_tuples;
         return gen;
     }
     return .{ .shape_cache = options.shape_cache };

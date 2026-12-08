@@ -1,4 +1,4 @@
-//! Bounded forward saturation with universal metas.
+//! Forward saturation with universal metas.
 //!
 //! For each `@auto forward` rule, the saturation pass matches the rule's
 //! (view) hypotheses against tuples of sources — pool refs, or refs derived
@@ -11,11 +11,15 @@
 //! `@recover`-derived applied shape (the matched matrix with the recover hole
 //! swapped for the meta — one structural leaf swap, no rewrite rule fires).
 //!
-//! Saturation runs in layers. Layer N fires tuples that use at
-//! least one fact from layer N-1's frontier (so no tuple is re-attempted),
-//! bounded by `ForwardOptions.max_forward_{layers,facts,rule_attempts,
-//! match_tuples}`; stopping at a budget is reported distinctly from a clean
-//! fixpoint (`DerivedPool.budget_exhausted`). Derived-from-derived recipes
+//! Saturation runs in layers to a fixpoint. Layer N fires tuples that use at
+//! least one fact from layer N-1's frontier (so no tuple is re-attempted).
+//! What ends it is that a fact is kept only when its statement already
+//! occurs among the pool sources (`forward_occurs.zig`), or follows at most
+//! `ForwardOptions.max_new_in_row` facts whose statements do not: a chain of
+//! steps through what was written to begin with runs to any length, a rule
+//! feeding its own new results back to itself stops. The work is charged to
+//! the search call's budget; running out of it is reported distinctly from
+//! a fixpoint (`DerivedPool.budget_exhausted`). Derived-from-derived recipes
 //! share holes through the single pool store: firing a rule on `p ?t → q ?t`
 //! derives `q ?t` with the *same* `?t`, so one use-time solve instantiates
 //! every layer of the nested recipe consistently.
@@ -54,6 +58,7 @@ const MetaStore = @import("../../tactic/meta_store.zig").MetaStore;
 const pretty_print = @import("../../pretty_print.zig");
 const interner_view = @import("../../interner_view.zig");
 const AutoRules = @import("./auto_rules.zig").AutoRules;
+const Occurs = @import("./forward_occurs.zig").Occurs;
 
 const Context = types.Context;
 const SearchCounters = types.SearchCounters;
@@ -70,20 +75,22 @@ const max_premise_unfold_layers: usize = 4;
 
 const zero_span = Span{ .start = 0, .end = 0 };
 
-/// Run bounded forward saturation over `pool`, deriving refs into a fresh
+/// Run forward saturation over `pool`, deriving refs into a fresh
 /// `DerivedPool`. Shapes and metas are interned into `theorem` (the search
 /// driver's work theorem), so their ids stay valid in every per-candidate
 /// COW clone taken afterwards. Only universal metas are ever minted here, so
 /// no derived ref can carry an unsolved existential. When `ref_index` is
 /// present (the session's clipper-backed index, already built for backward
 /// search) it pre-filters pool sources per premise slot; derived sources are
-/// scanned linearly (bounded by `max_forward_facts`).
+/// scanned linearly. `budget` is the search call's: the pass stops when it
+/// runs out.
 pub fn saturate(
     context: *const Context,
     theorem: *TheoremContext,
     pool: []const refs_mod.RefPoolEntry,
     ref_index: ?*const ref_index_mod.Index,
     options: ForwardOptions,
+    budget: ?*types.GlobalBudget,
     counters: ?*SearchCounters,
 ) !DerivedPool {
     var result = DerivedPool{
@@ -97,7 +104,9 @@ pub fn saturate(
         .theorem = theorem,
         .ref_index = ref_index,
         .options = options,
+        .budget = budget,
         .counters = counters,
+        .occurs = try Occurs.init(context, theorem),
         .store = &result.store,
         .arena = result.arena.allocator(),
         .scratch = context.allocator,
@@ -122,7 +131,8 @@ pub fn saturate(
             .expr = expr,
             .depth = 0,
         });
-        _ = try sat.seen.getOrPut(sat.scratch, try sat.shapeKey(expr));
+        try sat.seen.put(sat.scratch, try sat.shapeKey(expr), no_fact);
+        try sat.occurs.add(expr);
     }
     sat.pool_count = sat.sources.items.len;
 
@@ -133,7 +143,7 @@ pub fn saturate(
     const auto_rules = AutoRules.of(context.provider_states);
     var frontier_start: usize = 0;
     var layer: usize = 1;
-    saturation: while (layer <= options.max_forward_layers) : (layer += 1) {
+    saturation: while (true) : (layer += 1) {
         result.layers_run = layer;
         const layer_sources = sat.sources.items.len;
         const facts_before = sat.derived.items.len;
@@ -143,7 +153,10 @@ pub fn saturate(
             sat.fireRule(rule_id, frontier_start, layer_sources) catch |err|
                 switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
-                    error.ForwardBudgetExhausted => break :saturation,
+                    error.SearchBudgetExhausted => {
+                        sat.exhausted = true;
+                        break :saturation;
+                    },
                 };
         }
         // Fixpoint: a full pass over the frontier derived nothing new.
@@ -156,11 +169,6 @@ pub fn saturate(
             });
         }
         frontier_start = layer_sources;
-        if (layer == options.max_forward_layers) {
-            // Stopped by the layer cap while the frontier was still
-            // productive: not a fixpoint.
-            sat.exhausted = true;
-        }
     }
 
     result.budget_exhausted = sat.exhausted;
@@ -173,7 +181,10 @@ pub fn saturate(
     return result;
 }
 
-const FireError = error{ OutOfMemory, ForwardBudgetExhausted };
+const FireError = error{ OutOfMemory, SearchBudgetExhausted };
+
+/// In `Saturator.seen`: a key that is not a derived fact's shape.
+const no_fact = std.math.maxInt(u32);
 
 /// Saturation state for one `saturate` run. `arena` is the result pool's
 /// arena (derived refs, recipe slices, dedupe key bytes — everything that
@@ -183,7 +194,12 @@ const Saturator = struct {
     theorem: *TheoremContext,
     ref_index: ?*const ref_index_mod.Index,
     options: ForwardOptions,
+    budget: ?*types.GlobalBudget,
     counters: ?*SearchCounters,
+    /// What the pool sources state, for the test that ends saturation.
+    occurs: Occurs,
+    /// How much of the match cache's unfold log `occurs` has taken in.
+    unfolds_noted: usize = 0,
     store: *MetaStore,
     arena: std.mem.Allocator,
     scratch: std.mem.Allocator,
@@ -204,10 +220,9 @@ const Saturator = struct {
     /// length and restored on backtrack, like the binding array.
     groundings: std.ArrayListUnmanaged(types.MetaAssignment) = .empty,
     /// Dedupe set over recipe keys (rule + source tuple) and canonical shape
-    /// keys.
-    seen: std.StringHashMapUnmanaged(void) = .empty,
-    attempts: usize = 0,
-    tuples: usize = 0,
+    /// keys. A derived fact's shape key maps to its index in `derived`,
+    /// every other key to `no_fact`.
+    seen: std.StringHashMapUnmanaged(u32) = .empty,
     exhausted: bool = false,
 
     const SourceEntry = struct {
@@ -222,6 +237,7 @@ const Saturator = struct {
         self.groundings.deinit(self.scratch);
         self.scratch.free(self.pool_source_idx);
         self.match_cache.deinit();
+        self.occurs.deinit();
         self.* = undefined;
     }
 
@@ -367,12 +383,9 @@ const Saturator = struct {
             // Semi-naive layering: every tuple must use at least one
             // frontier source, or it was already attempted last layer.
             if (last and !used_frontier and !in_frontier) continue;
-            self.attempts += 1;
             if (self.counters) |c| c.forward_rule_attempts += 1;
-            if (self.attempts > self.options.max_forward_rule_attempts) {
-                self.exhausted = true;
-                return error.ForwardBudgetExhausted;
-            }
+            ExprModule.work_ticks_core +%= types.forward_attempt_weight;
+            if (self.budget) |budget| try budget.check();
             @memcpy(snapshot, bindings);
             const groundings_mark = self.groundings.items.len;
             const matched = try matchForwardTemplate(
@@ -418,12 +431,7 @@ const Saturator = struct {
         bindings: []const ?ExprId,
         chosen: []const usize,
     ) FireError!void {
-        self.tuples += 1;
         if (self.counters) |c| c.forward_match_tuples += 1;
-        if (self.tuples > self.options.max_forward_match_tuples) {
-            self.exhausted = true;
-            return error.ForwardBudgetExhausted;
-        }
 
         // Dedupe on recipe identity (rule + source tuple). Derivation is
         // deterministic given these, so this subsumes the shape / meta
@@ -432,11 +440,8 @@ const Saturator = struct {
         const recipe_key = try self.recipeKey(rule_id, chosen);
         const recipe_gop = try self.seen.getOrPut(self.scratch, recipe_key);
         if (recipe_gop.found_existing) return;
-
-        if (self.derived.items.len >= self.options.max_forward_facts) {
-            self.exhausted = true;
-            return error.ForwardBudgetExhausted;
-        }
+        recipe_gop.value_ptr.* = no_fact;
+        ExprModule.work_ticks_core +%= types.forward_tuple_weight;
 
         const mark = self.store.mark();
         const maybe_dref = self.derive(
@@ -462,12 +467,51 @@ const Saturator = struct {
         // occurrence) — or one merely restating a pool fact — adds nothing
         // for search; the earliest (shallowest) derivation wins.
         const shape_key = try self.shapeKey(dref.shape);
+        ExprModule.work_ticks_core +%= types.forward_shape_weight * shape_key.len;
         const shape_gop = try self.seen.getOrPut(self.scratch, shape_key);
         if (shape_gop.found_existing) {
+            // Reached again along a route with fewer new statements in a
+            // row: the fact keeps the lower count. What an earlier, higher
+            // count already refused to derive from it is not tried again.
+            if (shape_gop.value_ptr.* != no_fact) {
+                const known = &self.derived.items[shape_gop.value_ptr.*];
+                known.new_run = @min(known.new_run, dref.new_run);
+            }
             self.store.rollbackTo(mark);
             return;
         }
+        shape_gop.value_ptr.* = @intCast(self.derived.items.len);
         try self.derived.append(self.arena, dref);
+    }
+
+    /// How many facts in a row, ending with one stating `shape` derived from
+    /// `chosen`, state something that does not occur among the pool sources:
+    /// 0 when `shape` occurs.
+    fn newRun(self: *Saturator, shape: ExprId, chosen: []const usize) Occurs.Error!usize {
+        try self.noteUnfoldings();
+        if (try self.occurs.statement(shape)) return 0;
+        var run: usize = 0;
+        for (chosen) |src_idx| switch (self.sources.items[src_idx].source) {
+            .pool => {},
+            .derived => |child_idx| run = @max(run, self.derived.items[child_idx].new_run),
+        };
+        return run + 1;
+    }
+
+    /// What premise matching unfolded of a definition occurs as much as the
+    /// expression it unfolded. For an instance of a pattern that is the
+    /// unfolding of the pattern, so that no part comes from a derived fact.
+    fn noteUnfoldings(self: *Saturator) Occurs.Error!void {
+        while (self.unfolds_noted < self.match_cache.unfold_log.items.len) : (self.unfolds_noted += 1) {
+            const unfolded = self.match_cache.unfold_log.items[self.unfolds_noted];
+            if (self.occurs.isPart(unfolded.from)) {
+                try self.occurs.add(unfolded.to);
+                continue;
+            }
+            const pattern = (try self.occurs.patternOf(unfolded.from)) orelse continue;
+            // Logged in turn, with a part as its `from`.
+            _ = try unfoldConcreteHeadOnce(self.context, self.theorem, &self.match_cache, pattern);
+        }
     }
 
     /// Build the derived ref for one matched premise tuple: defer `@recover`
@@ -595,6 +639,9 @@ const Saturator = struct {
             .placeholder => |pid| if (store.info(pid) != null) return null,
             else => {},
         }
+        // What ends saturation: too many new statements in a row.
+        const new_run = try self.newRun(shape, chosen);
+        if (new_run > self.options.max_new_in_row) return null;
 
         // Project the solved/deferred values into rule-binder space for the
         // recipe's explicit bindings (ascending arg order for stable
@@ -716,6 +763,7 @@ const Saturator = struct {
             ),
             .has_universal_meta = shape_metas.items.len != 0,
             .source_depth = depth,
+            .new_run = new_run,
         };
     }
 
@@ -964,10 +1012,15 @@ const MatchCache = struct {
     unfold: std.AutoHashMapUnmanaged(ExprId, ?ExprId) = .empty,
     /// Binder value -> its ACUI-canonical form (`canonicalBinderValue`).
     canonical: std.AutoHashMapUnmanaged(ExprId, ExprId) = .empty,
+    /// The unfoldings made, in order.
+    unfold_log: std.ArrayListUnmanaged(Unfolding) = .empty,
+
+    const Unfolding = struct { from: ExprId, to: ExprId };
 
     fn deinit(self: *MatchCache) void {
         self.unfold.deinit(self.allocator);
         self.canonical.deinit(self.allocator);
+        self.unfold_log.deinit(self.allocator);
     }
 };
 
@@ -1281,6 +1334,7 @@ fn unfoldConcreteHeadOnce(
         else => null,
     };
     try cache.unfold.put(cache.allocator, expr_id, result);
+    if (result) |to| try cache.unfold_log.append(cache.allocator, .{ .from = expr_id, .to = to });
     return result;
 }
 

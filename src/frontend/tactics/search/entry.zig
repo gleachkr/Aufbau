@@ -84,13 +84,13 @@ pub fn generateTopLevel(
     var work_theorem = try theorem.clone();
     defer work_theorem.deinit();
 
-    // Bounded multi-layer forward saturation over the ref pool before the
-    // core runs. Skipped entirely (no cost) when the theory declares no
+    // Forward saturation over the ref pool before the core runs, on the
+    // same budget. Skipped entirely (no cost) when the theory declares no
     // `@auto forward` rules.
     var derived_pool: ?types.DerivedPool = null;
     defer if (derived_pool) |*dpool| dpool.deinit();
     if (AutoRules.of(session.context.provider_states).forwardCount() > 0) {
-        derived_pool = try saturateForward(session, theorem, &work_theorem, options);
+        derived_pool = try saturateForward(session, theorem, &work_theorem, options, budget_ptr);
     }
 
     const counters = session.effectiveCounters(null);
@@ -256,6 +256,7 @@ fn saturateForward(
     theorem: *const TheoremContext,
     work_theorem: *TheoremContext,
     options: GenerateOptions,
+    budget: ?*types.GlobalBudget,
 ) !types.DerivedPool {
     const ref_pool = try session.getReferencePool(
         theorem,
@@ -271,6 +272,7 @@ fn saturateForward(
         ref_pool,
         ref_index,
         options.forward,
+        budget,
         session.effectiveCounters(null),
     );
 }

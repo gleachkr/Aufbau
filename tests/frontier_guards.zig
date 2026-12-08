@@ -24,13 +24,6 @@ pub const FrontierGuard = struct {
     // frontier to reach this cap rather than the whole proof.
     max_k: ?usize = null,
     global_budget: ?u64 = null,
-    // Per-guard forward-saturation budget overrides (null = bench default).
-    // Same rationale as the generation budgets: a guard for a genuinely deep
-    // forward chain can raise these without touching the conservative global
-    // forward defaults (which bound the no-result `forward_stress` case).
-    fwd_facts: ?usize = null,
-    fwd_attempts: ?usize = null,
-    fwd_layers: ?usize = null,
     // Breadth: comma-separated `theorem/label` lines known to miss
     // (`--expect-miss`). The guard fails when one of them is found, so the
     // pin is dropped with the gap it marks.
@@ -240,13 +233,9 @@ pub const guards = [_]FrontierGuard{
     // DEFAULT forward bounds — the forward-saturation capability floor; if a
     // change regresses forward derivation or its dedupe, it drops below FULL.
     // `skip_ladder` guards the dedupe path specifically (Fibonacci-many
-    // shared-subpath routes). `reach24` regenerates FULL only with the
-    // forward budget raised (attempts 1024→16384, facts 64→128, layers
-    // untouched) — the completeness-at-budget check pinning the bound order
-    // attempts→facts (raising facts alone does nothing). The global forward
-    // defaults stay conservative (they bound the no-result `forward_stress`
-    // case); the budget is scoped here, exactly as the additive guards above
-    // scope generation budget.
+    // shared-subpath routes). `reach24` is the long case: saturation has no
+    // bound on its layers or facts, and every fact of the closure states a
+    // relation among nodes that were written, so the chain runs to its end.
     .{
         .filter = "reach16",
         .files = "tests/search_bench_cases/transitive_closure.mm0:" ++
@@ -264,8 +253,6 @@ pub const guards = [_]FrontierGuard{
         .files = "tests/search_bench_cases/transitive_closure.mm0:" ++
             "tests/search_bench_cases/transitive_closure.auf",
         .mode = "depth",
-        .fwd_attempts = 16384,
-        .fwd_facts = 128,
     },
     // The minimal ND theory: both theorems regenerate their whole proof from
     // the bare goal and an empty ref pool, through elimination rules whose
@@ -522,10 +509,8 @@ pub const guards = [_]FrontierGuard{
         .mode = "depth",
     },
     // Deeper stress probes layered on the fixes above. `triple_compound_ex`
-    // adds a THIRD same-family forward layer (witness under three `f`s):
-    // capability is present but the third saturation layer needs
-    // `fwd_layers=4` (default is 3 — enough for `deep_compound_ex`'s two
-    // layers, not three). `diag_compound_ex` is `diag_ex` with a COMPOUND
+    // adds a THIRD same-family forward layer (witness under three `f`s).
+    // `diag_compound_ex` is `diag_ex` with a COMPOUND
     // diagonal witness (`f c` read consistently off both `R y y` slots).
     // `forward_nested_ex` feeds a FORWARD-derived relational fact (`R c d`,
     // no such hypothesis) into the nested-`ex_intro` carried-witness path,
@@ -535,7 +520,6 @@ pub const guards = [_]FrontierGuard{
         .files = "tests/search_bench_cases/quantifier_alternation.mm0:" ++
             "tests/search_bench_cases/quantifier_alternation.auf",
         .mode = "depth",
-        .fwd_layers = 4,
     },
     .{
         .filter = "diag_compound_ex",
@@ -574,22 +558,17 @@ pub const guards = [_]FrontierGuard{
         .max_depth = 10,
     },
     .{
-        // #2 transitive closure (forward saturation): reach24/reach32 need the
-        // forward budget raised (attempts 16384, facts 128); reach32 is NOT
+        // #2 transitive closure (forward saturation): reach32 is NOT
         // individually guarded, so this total is its only FULL check.
         .files = "tests/search_bench_cases/transitive_closure.mm0:" ++
             "tests/search_bench_cases/transitive_closure.auf",
         .mode = "depth",
-        .fwd_attempts = 16384,
-        .fwd_facts = 128,
     },
     .{
-        // #3 quantifier alternation (forward join): triple_compound_ex needs a
-        // 4th saturation layer; everything else is FULL at the default budget.
+        // #3 quantifier alternation (forward join).
         .files = "tests/search_bench_cases/quantifier_alternation.mm0:" ++
             "tests/search_bench_cases/quantifier_alternation.auf",
         .mode = "depth",
-        .fwd_layers = 4,
     },
     // ── Tait one-sided (Schütte) sequent calculus: backward search over a
     // single ACUI succedent `⊢ Δ` (see tait.mm0's header). A classical FOL

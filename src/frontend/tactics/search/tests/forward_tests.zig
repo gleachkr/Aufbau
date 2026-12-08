@@ -782,7 +782,7 @@ const fwd_loop_mm0 =
     \\theorem t: $ P K $ > $ R $;
 ;
 
-test "layer bound stops a self-feeding forward loop" {
+test "a self-feeding forward loop stops at the count of new statements in a row" {
     const proof_src =
         \\t
         \\----
@@ -800,21 +800,21 @@ test "layer bound stops a self-feeding forward loop" {
     );
     defer suggestions.deinit();
 
-    // No proof exists; saturation stops at the layer cap with the frontier
-    // still productive, and reports that as exhaustion — distinct from the
-    // chain test's clean fixpoint.
+    // No proof exists. `P (f K)`, `P (f (f K))`, … state nothing that was
+    // written, each built on the one before: saturation keeps as many in a
+    // row as it allows and reaches a fixpoint, with no budget spent out.
     try std.testing.expectEqual(@as(usize, 0), suggestions.items.len);
-    const default_layers = (types.ForwardOptions{}).max_forward_layers;
-    try std.testing.expectEqual(default_layers, counters.derived_ref_count);
-    try std.testing.expectEqual(default_layers, counters.forward_layers_run);
-    try std.testing.expect(counters.forward_saturation_exhausted);
+    const allowed = (types.ForwardOptions{}).max_new_in_row;
+    try std.testing.expectEqual(allowed, counters.derived_ref_count);
+    try std.testing.expectEqual(allowed + 1, counters.forward_layers_run);
+    try std.testing.expect(!counters.forward_saturation_exhausted);
 }
 
-test "fact bound stops a forward explosion" {
+test "the count of new statements in a row is what bounds a forward loop" {
     const proof_src =
         \\t
         \\----
-        \\l1: $ R $ by auto?
+        \\l1: $ R $ by auto? (new: 1)
     ;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -824,19 +824,110 @@ test "fact bound stops a forward explosion" {
         fwd_loop_mm0,
         proof_src,
         "auto?",
+        .{ .counters = &counters, .generate = .{ .enabled = true } },
+    );
+    defer suggestions.deinit();
+
+    // The count is the `new:` parameter of the invocation.
+    try std.testing.expectEqual(@as(usize, 0), suggestions.items.len);
+    try std.testing.expectEqual(@as(usize, 1), counters.derived_ref_count);
+    try std.testing.expect(!counters.forward_saturation_exhausted);
+}
+
+// Eight modus ponens steps from `A0`. Every fact on the way is the
+// consequent of a hypothesis, so nothing new is ever stated.
+const fwd_long_chain_mm0 =
+    \\delimiter $ ( ) $;
+    \\provable sort wff;
+    \\term imp (a b: wff): wff;
+    \\infixr imp: $→$ prec 25;
+    \\term A0: wff;
+    \\term A1: wff;
+    \\term A2: wff;
+    \\term A3: wff;
+    \\term A4: wff;
+    \\term A5: wff;
+    \\term A6: wff;
+    \\term A7: wff;
+    \\term A8: wff;
+    \\--| @auto forward
+    \\axiom mp (p q: wff): $ p → q $ > $ p $ > $ q $;
+    \\theorem t: $ A0 $ > $ A0 → A1 $ > $ A1 → A2 $ > $ A2 → A3 $ > $ A3 → A4 $ >
+    \\  $ A4 → A5 $ > $ A5 → A6 $ > $ A6 → A7 $ > $ A7 → A8 $ > $ A8 $;
+;
+
+test "a chain through statements that occur runs to its end" {
+    const proof_src =
+        \\t
+        \\----
+        \\l1: $ A8 $ by auto?
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var counters = types.SearchCounters{};
+    var suggestions = try suggestionsAtNeedle(
+        &arena,
+        fwd_long_chain_mm0,
+        proof_src,
+        "auto?",
         .{
             .counters = &counters,
-            .generate = .{
-                .enabled = true,
-                .forward = .{ .max_forward_facts = 1 },
-            },
+            // No new statement is needed, so none is allowed.
+            .generate = .{ .enabled = true, .forward = .{ .max_new_in_row = 0 } },
         },
     );
     defer suggestions.deinit();
 
+    try expectOffered(suggestions.items, &.{
+        "mp [#9, mp [#8, mp [#7, mp [#6, mp [#5, mp [#4, mp [#3, mp [#2, #1]]]]]]]]",
+    });
+    try std.testing.expectEqual(@as(usize, 8), counters.derived_ref_count);
+    try std.testing.expectEqual(@as(usize, 9), counters.forward_layers_run);
+    try std.testing.expect(!counters.forward_saturation_exhausted);
+}
+
+// A step that feeds itself: from `P x` (here `pair f x = pair x f`) to `P`
+// of a larger term.
+const fwd_step_mm0 = fwd_twice_mm0 ++
+    \\--| @auto forward
+    \\axiom mp (p q: wff): $ p → q $ > $ p $ > $ q $;
+    \\theorem step {x: obj} (f c: obj):
+    \\  $ ∀ x ((pair f x = pair x f) → (pair f (pair f x) = pair (pair f x) f)) $ >
+    \\  $ pair f c = pair c f $ > $ pair c c = c $;
+;
+
+fn stepFactCount(max_new_in_row: usize) !usize {
+    const proof_src =
+        \\step
+        \\----
+        \\l1: $ pair c c = c $ by auto?
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var counters = types.SearchCounters{};
+    var suggestions = try suggestionsAtNeedle(
+        &arena,
+        fwd_step_mm0,
+        proof_src,
+        "auto?",
+        .{
+            .counters = &counters,
+            .generate = .{ .enabled = true, .forward = .{ .max_new_in_row = max_new_in_row } },
+        },
+    );
+    defer suggestions.deinit();
     try std.testing.expectEqual(@as(usize, 0), suggestions.items.len);
-    try std.testing.expectEqual(@as(usize, 1), counters.derived_ref_count);
-    try std.testing.expect(counters.forward_saturation_exhausted);
+    try std.testing.expect(!counters.forward_saturation_exhausted);
+    return counters.derived_ref_count;
+}
+
+test "a pattern's bound variable stands for what was written, one level" {
+    // What occurs: the step with a meta for `x`, and its consequent at `c`
+    // and at `pair f c`, the two terms the hypotheses write. The consequent
+    // at `pair f (pair f c)` is a new statement, and so is each one after.
+    try std.testing.expectEqual(@as(usize, 3), try stepFactCount(0));
+    try std.testing.expectEqual(@as(usize, 4), try stepFactCount(1));
+    try std.testing.expectEqual(@as(usize, 6), try stepFactCount(3));
 }
 
 test "two-layer derived ref solves a shared hole in both recipe layers" {

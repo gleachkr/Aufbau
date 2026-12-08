@@ -50,6 +50,22 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Changed
 
+- Forward saturation, the pass that runs a theory's `@auto forward` rules
+  over the hypotheses and earlier lines before `auto?` searches, no longer
+  stops after three layers or sixty-four facts. It runs until it derives
+  nothing more, so `auto?` finds proofs that need a long chain of forward
+  steps. From hypotheses `∀ x (q0 x → q1 x)`, …, `∀ x (q23 x → q24 x)`
+  and `q0 c`, among sixteen more that lead nowhere, it now proves `q24 c`;
+  it found such chains up to four steps. What ends it is a test on what each fact
+  states. A fact is kept when its statement already occurs in the facts
+  the pass started from (a subformula, what a definition there stands for,
+  or a quantified subformula at a term written there), and at most three
+  facts in a row may state something that does not; `auto?` takes that
+  number as a new parameter, `auto? (new: 1)`. The pass is now
+  charged to the search's work budget. A forward rule that builds a new
+  statement from two unrelated facts, such as conjunction introduction,
+  now runs until the budget stops it, where the fact limit stopped it at
+  once; `docs/proof_search.md` says which rules to mark.
 - A failed `auto?` that the work budget stopped before it lifted its limit
   on goals holding an unchosen cut now suggests `auto? (cuts: 1)` as its
   first retry, where it suggested a larger budget. The proofs the limit

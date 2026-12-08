@@ -31,14 +31,14 @@ term R: wff;
 -- kept), but re-firing on that derived fact yields `P (g K1 K2)` again, whose
 -- shape is already seen and dropped. The recipe key keeps the rule from
 -- re-firing on a source it already consumed. Together they must close the loop
--- at a fixpoint (exhausted = false), NOT spin to the layer/fact budget.
+-- at a fixpoint (exhausted = false), NOT spin until the budget runs out.
 --| @auto forward
 axiom comm (x y: obj): $ P (g x y) $ > $ P (g y x) $;
 
 -- Mutual regeneration: `ping`/`pong` build an ever-deeper `h`-tower
--- (`S K1` -> `T (h K1)` -> `S (h (h K1))` -> ...). Genuinely unbounded, so the
--- frontier stays productive at every layer and the run must stop on the budget
--- with exhaustion reported (exhausted = true).
+-- (`S K1` -> `T (h K1)` -> `S (h (h K1))` -> ...). Genuinely unbounded, and
+-- no fact of it states anything the hypotheses wrote, so the run stops at the
+-- number of such facts saturation keeps in a row: a fixpoint, three facts.
 --| @auto forward
 axiom ping (x: obj): $ S x $ > $ T (h x) $;
 --| @auto forward

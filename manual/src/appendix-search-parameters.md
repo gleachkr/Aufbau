@@ -43,6 +43,7 @@ repeated, the last occurrence wins.
 |---|---|---|---|
 | `depth` | none | 1–64 | Iterative-deepening limit: maximum nesting of *generated* proof steps. `@auto eager` steps are exempt. Deepening stops at the shallowest depth that closes the goal. With no limit, the search core deepens until it closes the goal, the work budget runs out, or a pass leaves nothing unsearched. With `budget: 0` and no limit, it stops at depth 6. |
 | `budget` | ≈2.3 | 0–100 000 | Whole-call cap on cost-weighted work, in units of roughly one second of search effort (the default is 2.3 units). `budget: 0` is legal and disables the cap entirely. |
+| `new` | 3 | 0–64 | How many facts in a row the forward pass (the theory's `@auto forward` rules, run over the hypotheses and earlier lines before the search) may keep whose statements occur nowhere in the facts it started from. A fact whose statement does occur there, as a subformula or as a quantified subformula at a term written there, is always kept and starts the count again. A lower value makes the pass cheaper when a forward rule keeps producing new statements. |
 | `cuts` | 0 | 0–1 | With `cuts: 1`, the search starts without its [limit on goals holding an unchosen cut](powering-search.md#witnesses-and-cuts). By default it lifts that limit only once it has run out of proofs to try under it, which a search the budget stops never does. Without the limit the search reaches proofs it otherwise cannot, and it is much slower on most goals. |
 
 When `auto?` fails, the failure report indicates which limits it hit and

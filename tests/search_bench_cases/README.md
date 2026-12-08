@@ -30,7 +30,7 @@ Flags (after `--`):
 | `--marker=TEXT`   | Frontier search marker (`auto?` default; `exact?` disables generation). |
 | `--max-depth=N`   | Frontier `auto?` generation depth (default 6). |
 | `--global-budget=TICKS` | Override the per-call work budget in weighted ticks; `0` disables it. |
-| `--fwd-facts=N`, `--fwd-layers=N`, `--fwd-attempts=N`, `--fwd-tuples=N` | Override the forward-saturation bounds (0 = the `ForwardOptions` default). |
+| `--fwd-new=N` | Frontier mode: how many facts in a row forward saturation may keep whose statements do not already occur among its sources (`ForwardOptions.max_new_in_row`). |
 | `--slow-ms=N`     | Breadth lines slower than this (warm search) are flagged SLOW (default 2). |
 | `--verbose`, `-v` | Print every frontier line/theorem, not just misses, SLOW lines, and nonzero frontiers. Depth rows also give `trim=`, the part of the search time spent trimming the suggestion's bindings (checker runs, no ticks), marked `UNTRIMMED` when the binding oracle could not trim the suggestion. Any untrimmed suggestion, in any mode, fails the run. |
 | `--counters`      | Under each breadth MISS/SLOW row, print key counters (tryCandidate calls/rejects, pool sizes, core nodes, shape-cache and lookup times). |

@@ -428,6 +428,15 @@ pub const core_compare_weight: u64 = 14;
 pub const core_match_weight: u64 = 31;
 pub const core_wvar_weight: u64 = 9;
 pub const core_key_weight: u64 = 5;
+/// Forward saturation's work beyond the interning it does: matching one
+/// premise against one source, deriving a fact from a matched tuple, and
+/// the rest of that per byte of the fact's shape key (the size of its
+/// statement, context included). Fit on chains of 2 to 24 steps under
+/// contexts of 1 to 42 members and on a rule that pairs every two facts,
+/// within a factor of two of 1.2 ns a tick.
+pub const forward_attempt_weight: u64 = 80;
+pub const forward_tuple_weight: u64 = 800;
+pub const forward_shape_weight: u64 = 6;
 /// The bag work, fit on searches over long sums and products (Cardano),
 /// where it is most of the cost: resolving an expression under the current
 /// bindings, which mostly finds it ground, and reading a member of a bag.
@@ -625,16 +634,20 @@ pub const DerivedRef = struct {
     /// 1 for a fact derived from pool refs only; 1 + max(source depths)
     /// otherwise (the saturation layer that produced it).
     source_depth: usize = 1,
+    /// How many facts in a row on this one's derivation, ending with it,
+    /// state something that does not occur among the pool sources
+    /// (`forward_occurs.zig`). 0 for a fact whose statement occurs.
+    new_run: usize = 0,
 };
 
-/// Bounds for forward saturation. Saturation stops at the
-/// first bound it hits and reports that distinctly from a clean fixpoint
-/// (`DerivedPool.budget_exhausted`).
+/// What ends forward saturation. A derived fact whose statement does not
+/// already occur among the pool sources is kept only while at most this
+/// many such facts come in a row on its derivation; a fact whose statement
+/// occurs starts the count again. Three is the number of layers saturation
+/// ran before it had this rule, so it keeps what that found. `auto?` takes
+/// it as its `new:` parameter.
 pub const ForwardOptions = struct {
-    max_forward_layers: usize = 3,
-    max_forward_facts: usize = 64,
-    max_forward_rule_attempts: usize = 1024,
-    max_forward_match_tuples: usize = 2048,
+    max_new_in_row: usize = 3,
 };
 
 /// Branch-shared pool of derived refs plus the metavariable store their
@@ -648,9 +661,8 @@ pub const DerivedPool = struct {
     /// Saturation layers actually run (a layer that derives nothing ends the
     /// loop early — a clean fixpoint).
     layers_run: usize = 0,
-    /// True when saturation stopped at a budget (layers while the frontier
-    /// was still productive, facts, rule attempts, or match tuples) rather
-    /// than reaching a fixpoint. Distinct from a clean no-result: an absent
+    /// True when the search call's budget ran out before saturation
+    /// reached a fixpoint. Distinct from a clean no-result: an absent
     /// derived fact is inconclusive when this is set.
     budget_exhausted: bool = false,
 

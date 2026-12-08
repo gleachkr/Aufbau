@@ -50,6 +50,14 @@ test "search tunables apply valid params and skip invalid ones" {
     try std.testing.expect(gen.relaxed);
     search_tactic.params.apply(&gen, &.{testParam("cuts", 0)});
     try std.testing.expect(!gen.relaxed);
+
+    // `new: N` is how many new statements in a row forward saturation
+    // keeps; `new: 0` is legal and keeps none.
+    try std.testing.expectEqual(@as(usize, 3), gen.forward.max_new_in_row);
+    search_tactic.params.apply(&gen, &.{ testParam("new", 1), testParam("new", 65) });
+    try std.testing.expectEqual(@as(usize, 1), gen.forward.max_new_in_row);
+    search_tactic.params.apply(&gen, &.{testParam("new", 0)});
+    try std.testing.expectEqual(@as(usize, 0), gen.forward.max_new_in_row);
 }
 
 test "search tunables validate names, values, and placeholder kind" {

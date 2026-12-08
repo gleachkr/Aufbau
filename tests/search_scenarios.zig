@@ -953,10 +953,11 @@ pub const scenarios = [_]Scenario{
     },
     .{
         // STAGE 8 saturation-loop stress (bounded, no result). `step` and
-        // `join` feed on their own output, so the derived pool grows until
-        // the fact budget stops it; the goal `R` is unprovable. Asserts the
-        // loop stays bounded (budget exhaustion reported, no suggestion
-        // invented) and the backward side stays cheap.
+        // `join` feed on their own output, and `join` pairs every two facts:
+        // each layer of new statements squares the pool, so the three in a
+        // row that saturation allows are more than the call's budget pays
+        // for. The goal `R` is unprovable. Asserts the budget stops the loop
+        // (exhaustion reported, no suggestion invented).
         .name = "forward saturation loop stress auto? (bounded, no result)",
         .mm0_path = "tests/search_bench_cases/forward_stress.mm0",
         .proof_path = "tests/search_bench_cases/forward_stress.auf",
@@ -965,6 +966,7 @@ pub const scenarios = [_]Scenario{
         .generate = .{ .enabled = true, .max_depth = 6 },
         .expect_result = false,
         .expected_suggestion_count = 0,
+        .expect_saturation_exhausted = true,
     },
     .{
         // STAGE 8 nested re-grounding guard. A six-fact transitivity chain
@@ -993,10 +995,6 @@ pub const scenarios = [_]Scenario{
         .generate = .{
             .enabled = true,
             .max_depth = 6,
-            .forward = .{
-                .max_forward_layers = 9,
-                .max_forward_rule_attempts = 4096,
-            },
         },
     },
     .{
@@ -1018,10 +1016,11 @@ pub const scenarios = [_]Scenario{
     },
     .{
         // Adversarial saturation. Mutual regeneration: `ping`/`pong` build an
-        // unbounded `h`-tower, so the frontier stays productive at every layer
-        // and saturation must stop on the budget with exhaustion REPORTED
-        // (exhausted = true) rather than looping forever. Goal unprovable.
-        .name = "adversarial mutual regeneration auto? (exhausts, no result)",
+        // unbounded `h`-tower. No fact of the tower states anything that was
+        // written, so saturation keeps the three in a row it allows and
+        // reaches a FIXPOINT (exhausted = false) rather than looping forever.
+        // Goal unprovable.
+        .name = "adversarial mutual regeneration auto? (stops, no result)",
         .mm0_path = "tests/search_bench_cases/adversarial_saturation.mm0",
         .proof_path = "tests/search_bench_cases/adversarial_mutual_regen.auf",
         .marker = "auto?",
@@ -1029,7 +1028,8 @@ pub const scenarios = [_]Scenario{
         .generate = .{ .enabled = true, .max_depth = 6 },
         .expect_result = false,
         .expected_suggestion_count = 0,
-        .expect_saturation_exhausted = true,
+        .expect_saturation_exhausted = false,
+        .expect_derived_refs = 3,
     },
     .{
         // Adversarial saturation. Confluence: `viaA`/`viaB` derive the identical

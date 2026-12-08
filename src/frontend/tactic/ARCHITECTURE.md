@@ -251,7 +251,7 @@ must hold for the whole run or say why it does not.
 `miss.MissReport` reads a failed search's counters once; `source/report.zig`'s
 status and detail, the retry code action, and the bench's miss causes all use
 it. A miss is *truncated* when a limit cut it short: the global budget, the
-nesting or memory guard (`CoreEnd.nesting`, `CoreEnd.memory`), or forward saturation stopping at its bounds
+nesting or memory guard (`CoreEnd.nesting`, `CoreEnd.memory`), or the budget running out during forward saturation
 (`SearchCounters.forward_saturation_exhausted`). A truncated miss reports
 `budget_exhausted` status; only an untruncated one reads as a miss.
 
@@ -467,9 +467,15 @@ only enrolled rules. A forward rule matches its **hypotheses** against the
 ref pool and earlier layers (transparent-def unfolding allowed), solves the
 ordinary binders, leaves any binder the premises don't determine as a
 **universal metavariable** (a *family* fact), and records a
-`@recover`-derived shape. Bounded by `ForwardOptions`
-(`max_forward_layers/facts/rule_attempts/match_tuples`); stopping at a bound
-is reported (`forward_saturation_exhausted`) and makes a miss truncated. The
+`@recover`-derived shape. Saturation runs to a fixpoint, with no bound on
+its layers or facts. What ends it is the test in `forward_occurs.zig`: a
+fact is kept when its statement already occurs among the pool sources (a
+subexpression of one, or of what the pass unfolds of a definition; or such a
+subexpression with a source term for each bound variable, one level), or
+when at most `ForwardOptions.max_new_in_row` facts in a row on its
+derivation, itself included, state something that does not. The pass is
+charged to the search call's budget; running out during it is reported
+(`forward_saturation_exhausted`) and makes a miss truncated. The
 core takes the derived facts that hold no universal meta, each standing for
 its materialized recipe (`forward.materializeApplication`); a family fact is
 not one of its facts.
