@@ -424,6 +424,27 @@ test "the search core introduces eigenvariables and closes later witnesses with 
     try std.testing.expectEqual(@as(usize, 0), counters.core_rejects);
 }
 
+test "a goal reached by opening its existentials in another order is the same goal" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var counters = types.SearchCounters{};
+    // Nothing proves `⊥` here within depth 1. The four existentials open in
+    // 24 orders, each leaving the same goal up to the names of the fresh
+    // variables: its failure is remembered once (348 goals otherwise).
+    var suggestions = try ndFolSearch(
+        &arena,
+        "theorem opened {x: obj}: $ (∃ x P x) , (∃ x Q x) , (∃ x R x x) , (∃ x (¬ Q x)) ⊢ ⊥ $;\n",
+        "opened",
+        "(∃ x P x) , (∃ x Q x) , (∃ x R x x) , (∃ x (¬ Q x)) ⊢ ⊥",
+        &counters,
+        .{ .max_depth = 1 },
+    );
+    defer suggestions.deinit();
+
+    try std.testing.expectEqual(@as(usize, 0), suggestions.items.len);
+    try std.testing.expect(counters.core_nodes <= 80);
+}
+
 test "the search core names a witness the proof leaves open" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

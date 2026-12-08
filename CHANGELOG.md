@@ -72,6 +72,11 @@ This file records notable user-facing changes to Aufbau. The project follows
 - `auto?` searches take about 5% less time. When a rule or fact fits a
   goal in one way only, the search no longer matches it a second time to
   find that out.
+- `auto?` no longer repeats a failed search for each order in which a
+  goal's fresh variables can be introduced. A goal with six existential
+  assumptions was opened in 720 orders and searched afresh after each. The
+  search now knows the opened goal as one goal whichever assumption was
+  opened first. On the Pelletier problems it takes about 6% less work.
 - `auto?` and `exact?` on a line whose statement has a hole go on
   searching past a proof that fills the hole as a later line cannot take.
   Such a proof was dropped only after the search had ended, which could

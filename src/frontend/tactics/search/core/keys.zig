@@ -19,11 +19,18 @@
 //!   introduction goal bars a variable it mentions or holds a theorem
 //!   variable depending on; and which of the goal's other wvars it must
 //!   stay out of (its introduction goal, or what it is kept fresh in,
-//!   bars included, mentions them); a bound name also, which of them
-//!   other than bound names are of a lower level (the eigenvariables it
-//!   may merge with, the γ wvars that narrow it by holding it), and
-//!   whether a wvar holds it, which keeps it from merging with any
-//!   eigenvariable introduced later.
+//!   bars included, mentions them). Two eigenvariables are kept apart
+//!   when either must stay out of the other: they then neither merge
+//!   (`WVars.merge`) nor share a name (`CloseOut.nameEigens`), whichever
+//!   was introduced first, so each is written as kept out of the other,
+//!   and a goal reached by introducing them in another order has the
+//!   same key. A bound name also, which of them other than bound names
+//!   are of a lower level (the eigenvariables it may merge with, the γ
+//!   wvars that narrow it by holding it), and whether a wvar holds it,
+//!   which keeps it from merging with any eigenvariable introduced
+//!   later. A variable a bound name took stays open to the other wvars,
+//!   so with a bound name it matters which of the two must stay out of
+//!   the other, and that is written as it stands.
 //!
 //! Last come the variables already an eigenvariable's name among those
 //! the goal or a fact mentions: no eigenvariable the goal's search
@@ -64,11 +71,15 @@ pub const Keys = struct {
     order: std.ArrayListUnmanaged(u32) = .empty,
     visited: std.AutoHashMapUnmanaged(ExprId, void) = .empty,
     bytes: std.ArrayListUnmanaged(u8) = .empty,
+    /// Per pair of positions in `order`, whether the first wvar must stay
+    /// out of the second (`staysOut`).
+    stays_out: std.ArrayListUnmanaged(bool) = .empty,
 
     pub fn deinit(self: *Keys) void {
         self.shapes.deinit(self.allocator);
         self.var_sets.deinit(self.allocator);
         self.order.deinit(self.allocator);
+        self.stays_out.deinit(self.allocator);
         self.visited.deinit(self.allocator);
         self.bytes.deinit(self.allocator);
         self.* = undefined;
@@ -83,11 +94,13 @@ pub const Keys = struct {
         try self.collect(goal);
         try self.write(goal, &self.bytes);
         try self.put(@intCast(self.order.items.len));
+        try self.staysOut();
 
+        const count = self.order.items.len;
         const goal_vars = try self.variables(goal);
         var list = std.ArrayListUnmanaged(ExprId).empty;
         defer list.deinit(self.allocator);
-        for (self.order.items) |idx| {
+        for (self.order.items, 0..) |idx, own| {
             const wvar = self.wvars.vars.items[idx];
             list.clearRetainingCapacity();
             if (wvar.introduced_at) |at| {
@@ -113,11 +126,14 @@ pub const Keys = struct {
                 try self.putSet(list.items);
                 // The goal's other wvars it must stay out of: whether it
                 // may merge with one is part of what the goal can prove.
+                // Another eigenvariable that must stay out of this one is
+                // kept apart from it all the same.
                 for (self.order.items, 0..) |other, pos| {
                     if (other == idx) continue;
-                    const kept_out = for (wvar.fresh_in orelse &.{at}) |expr| {
-                        if (self.wvars.mentions(expr, self.wvars.vars.items[other].expr)) break true;
-                    } else false;
+                    const theirs = self.wvars.vars.items[other];
+                    const both_eigen = !wvar.name and theirs.introduced_at != null and !theirs.name;
+                    const kept_out = self.stays_out.items[own * count + pos] or
+                        (both_eigen and self.stays_out.items[pos * count + own]);
                     if (kept_out) try self.put(@intCast(pos));
                 }
                 try self.put(std.math.maxInt(u32));
@@ -142,6 +158,25 @@ pub const Keys = struct {
         try self.taken(goal_vars, &list);
         try self.putSet(list.items);
         return self.bytes.items;
+    }
+
+    /// Fill `stays_out` for the wvars of `order`: an eigenvariable or bound
+    /// name must stay out of each wvar its introduction goal, or what it is
+    /// kept fresh in, mentions.
+    fn staysOut(self: *Keys) Error!void {
+        const count = self.order.items.len;
+        try self.stays_out.resize(self.allocator, count * count);
+        @memset(self.stays_out.items, false);
+        for (self.order.items, 0..) |idx, own| {
+            const wvar = self.wvars.vars.items[idx];
+            const at = wvar.introduced_at orelse continue;
+            for (self.order.items, 0..) |other, pos| {
+                if (other == idx) continue;
+                self.stays_out.items[own * count + pos] = for (wvar.fresh_in orelse &.{at}) |expr| {
+                    if (self.wvars.mentions(expr, self.wvars.vars.items[other].expr)) break true;
+                } else false;
+            }
+        }
     }
 
     /// The positions of the goal's wvars other than bound names whose
