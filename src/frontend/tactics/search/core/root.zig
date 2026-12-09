@@ -45,6 +45,7 @@ const NameExprMap = types.NameExprMap;
 const SearchCounters = types.SearchCounters;
 const refs_mod = @import("../../../tactic/refs.zig");
 const forward = @import("../forward.zig");
+const Occurs = @import("../forward_occurs.zig").Occurs;
 const candidate_mod = @import("../../../tactic/candidate.zig");
 const catalog_mod = @import("./catalog.zig");
 const Terms = @import("./terms.zig").Terms;
@@ -94,6 +95,8 @@ pub const Request = struct {
     /// Facts forward saturation derived from the pool; those forward rules
     /// derived that hold no universal meta join the pool facts.
     derived: ?*types.DerivedPool = null,
+    /// What stops the forward rules: of the catalog's too (`forwardFacts`).
+    forward: types.ForwardOptions = .{},
     /// A concrete or holey goal; the core abstains on an implicit one.
     goal: types.Goal,
     /// What the goal's line already says of its proof; the core abstains
@@ -175,7 +178,9 @@ pub fn run(request: Request) !Result {
     if (request.outline) |outline| {
         root_plan = (try plan(request, &terms, &catalog, outline, arena.allocator())) orelse return .{ .abstained = .unread };
     }
-    const facts = try poolFacts(request, &theorem, &terms, arena.allocator());
+    var sources: usize = 0;
+    const pool_facts = try poolFacts(request, &theorem, &terms, arena.allocator(), &sources);
+    const facts = try forwardFacts(request, &theorem, &terms, &wvars, &catalog, pool_facts, sources, arena.allocator());
     var fact_index = try TermIndex.init(request.scratch, facts.len);
     defer fact_index.deinit();
     for (facts) |fact| try fact_index.addExpr(&terms, fact.expr);
@@ -390,7 +395,7 @@ fn mintHole(wvars: *WVars, _: *TheoremContext, sort_name: []const u8, _: ?[]cons
 /// ground facts forward rules derived, each standing for its recipe. Of
 /// several facts stating one expression only the first is kept: the others
 /// give the same proofs, citing another reference.
-fn poolFacts(request: Request, theorem: *TheoremContext, terms: *Terms, arena: std.mem.Allocator) ![]const prover_mod.Fact {
+fn poolFacts(request: Request, theorem: *TheoremContext, terms: *Terms, arena: std.mem.Allocator, sources: *usize) ![]const prover_mod.Fact {
     var facts = std.ArrayListUnmanaged(prover_mod.Fact).empty;
     var stated = std.AutoHashMapUnmanaged(ExprId, void).empty;
     defer stated.deinit(request.scratch);
@@ -398,8 +403,9 @@ fn poolFacts(request: Request, theorem: *TheoremContext, terms: *Terms, arena: s
         const expr = refs_mod.sourceRefExpr(request.context, request.pool_theorem, entry.ref) catch continue;
         const canonical = (try canonicalOf(terms, expr)) orelse continue;
         if ((try stated.getOrPut(request.scratch, canonical)).found_existing) continue;
-        try facts.append(arena, .{ .expr = canonical, .ref = entry.ref, .shape = try terms.shape(canonical) });
+        try facts.append(arena, .{ .expr = canonical, .shape = try terms.shape(canonical), .proof = .{ .ref = entry.ref } });
     }
+    sources.* = facts.items.len;
     if (request.derived) |dpool| for (dpool.refs) |*dref| {
         if (dref.has_universal_meta) continue;
         if (!try terms.supported(dref.shape)) continue;
@@ -419,10 +425,132 @@ fn poolFacts(request: Request, theorem: *TheoremContext, terms: *Terms, arena: s
         )) orelse continue;
         try facts.append(arena, .{
             .expr = canonical,
-            .ref = .{ .application = application },
             .shape = try terms.shape(canonical),
+            .proof = .{ .ref = .{ .application = application } },
         });
     };
+    return facts.items;
+}
+
+/// `given` with what the catalog's forward rules (`Catalog.forward`) state
+/// of each fact, and of what they state in turn: the eliminations of the
+/// facts in hand, taken once before the search and never at a goal. A
+/// derived fact stands for its proof (`Fact.proof`). A binder of the rule
+/// that the fact it starts from leaves open (`all_elim`'s `t`) is a wvar
+/// of the derived fact (`Fact.vars`), and of what is derived from it.
+///
+/// What stops it is what stops forward saturation (`forward_occurs.zig`):
+/// a fact whose statement does not occur among the first `sources` facts,
+/// the pool's, is kept only while few such facts come in a row
+/// (`ForwardOptions.max_new_in_row`).
+fn forwardFacts(
+    request: Request,
+    theorem: *TheoremContext,
+    terms: *Terms,
+    wvars: *WVars,
+    catalog: *const catalog_mod.Catalog,
+    given: []const prover_mod.Fact,
+    sources: usize,
+    arena: std.mem.Allocator,
+) ![]const prover_mod.Fact {
+    if (catalog.forward.len == 0) return given;
+    var facts = std.ArrayListUnmanaged(prover_mod.Fact).empty;
+    try facts.appendSlice(arena, given);
+    var occurs = Occurs.init(request.context, theorem);
+    defer occurs.deinit();
+    for (given[0..sources]) |fact| try occurs.add(fact.expr);
+    // Per fact, how many facts in a row up to it state something new.
+    var new_runs = std.ArrayListUnmanaged(usize).empty;
+    try new_runs.appendNTimes(arena, 0, given.len);
+    var stated = std.AutoHashMapUnmanaged(ExprId, void).empty;
+    defer stated.deinit(request.scratch);
+    for (given) |fact| try stated.put(request.scratch, fact.expr, {});
+    const Sink = struct {
+        pub const Error = error{OutOfMemory};
+        arena: std.mem.Allocator,
+        found: std.ArrayListUnmanaged([]const ?ExprId) = .empty,
+        pub fn match(self: *@This(), bindings: []const ?ExprId) Error!bool {
+            try self.found.append(self.arena, try self.arena.dupe(?ExprId, bindings));
+            return false;
+        }
+    };
+    var at: usize = 0;
+    while (at < facts.items.len) : (at += 1) {
+        for (catalog.forward) |made| {
+            const fact = facts.items[at];
+            // The rule's one premise, matched as a conclusion would be.
+            var probe = made.statement;
+            probe.concl = made.statement.hyps[0];
+            probe.hyps = &.{};
+            var sink = Sink{ .arena = arena };
+            _ = terms.matchConclusion(&probe, fact.expr, Sink, &sink) catch |err| switch (err) {
+                error.Unsupported => continue,
+                else => |e| return e,
+            };
+            each: for (sink.found.items) |bindings| {
+                const values = try arena.alloc(ExprId, bindings.len);
+                var vars = std.ArrayListUnmanaged(ExprId).empty;
+                try vars.appendSlice(arena, fact.vars);
+                for (values, bindings, made.statement.args) |*out, bound, arg| {
+                    if (bound) |value| {
+                        out.* = value;
+                    } else {
+                        if (arg.bound) continue :each;
+                        out.* = try wvars.mint(arg.sort_name, &.{}, false);
+                        try vars.append(arena, out.*);
+                    }
+                }
+                const raw = terms.instantiate(made.statement.concl, values) catch |err| switch (err) {
+                    error.Unsupported => continue,
+                    else => |e| return e,
+                };
+                const normal = (try terms.openNormalForm(raw)) orelse raw;
+                // A redex left standing states nothing yet.
+                if (terms.headOf(normal)) |head| if (terms.isRewritten(head)) continue;
+                if (!try terms.supported(normal)) continue;
+                const canonical = terms.canonical(normal) catch |err| switch (err) {
+                    error.Unsupported => continue,
+                    else => |e| return e,
+                };
+                // Nor does a bare unknown.
+                if (wvars.of(canonical) != null) continue;
+                if (stated.contains(canonical)) continue;
+                const new_run = if (try occurs.statement(canonical)) 0 else new_runs.items[at] + 1;
+                if (new_run > request.forward.max_new_in_row) continue;
+                try stated.put(request.scratch, canonical, {});
+                // The rules the forward rule is made of, the innermost
+                // first, each proving the major premise of the next.
+                var below: ?*const Node = null;
+                var from: ?*?*const Node = null;
+                for (made.layers, 0..) |layer, n| {
+                    const layer_bindings = try arena.alloc(ExprId, layer.args.len);
+                    for (layer_bindings, layer.args) |*out, arg| out.* = try terms.instantiate(arg, values);
+                    const children = try arena.alloc(?*const Node, layer.premises);
+                    @memset(children, null);
+                    if (layer.major) |major| children[major] = below;
+                    if (made.slots[0].layer == n) from = &children[made.slots[0].child];
+                    const node = try arena.create(Node);
+                    node.* = .{ .step = .{ .rule = .{ .rule_id = layer.rule_id, .bindings = layer_bindings } }, .children = children };
+                    below = node;
+                }
+                from.?.* = switch (fact.proof) {
+                    .derived => |node| node,
+                    .ref => |ref| leaf: {
+                        const leaf = try arena.create(Node);
+                        leaf.* = .{ .step = .{ .ref = ref }, .children = &.{} };
+                        break :leaf leaf;
+                    },
+                };
+                try facts.append(arena, .{
+                    .expr = canonical,
+                    .shape = try terms.shape(canonical),
+                    .proof = .{ .derived = below.? },
+                    .vars = vars.items,
+                });
+                try new_runs.append(arena, new_run);
+            }
+        }
+    }
     return facts.items;
 }
 

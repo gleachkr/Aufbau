@@ -17,6 +17,7 @@ term emp: ctx;
 --| @acui ctx_assoc ctx_comm emp ctx_idem
 term join (g h: ctx): ctx;
 term hyp (a: wff): ctx;
+--| @auto judgement a
 term nd (g: ctx) (a: wff): wff;
 
 --| @relation wff iff iff_refl iff_trans iff_sym iff_mp

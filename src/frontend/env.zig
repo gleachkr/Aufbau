@@ -72,6 +72,8 @@ pub const RuleDecl = struct {
 pub const GlobalEnv = struct {
     allocator: std.mem.Allocator,
     sort_names: std.StringHashMap(u8),
+    /// The sorts declared `provable`, by sort id.
+    provable_sorts: std.StaticBitSet(256) = .empty,
     term_names: std.StringHashMap(u32),
     rule_names: std.StringHashMap(u32),
     terms: std.ArrayListUnmanaged(TermDecl) = .empty,
@@ -105,6 +107,7 @@ pub const GlobalEnv = struct {
             return error.TooManySorts;
         };
         try self.sort_names.put(stmt.name, sort_id);
+        if (stmt.modifiers.provable) self.provable_sorts.set(sort_id);
     }
 
     pub fn addTerm(self: *GlobalEnv, stmt: TermStmt) !void {

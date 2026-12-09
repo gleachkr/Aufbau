@@ -13,6 +13,7 @@ infixl join: $,$ prec 5;
 term hyp (a: wff): ctx;
 coercion hyp: wff > ctx;
 term mark (g: ctx): ctx;
+--| @auto judgement a
 term seq (g: ctx) (a: wff): wff;
 infixl seq: $⇒$ prec 0;
 

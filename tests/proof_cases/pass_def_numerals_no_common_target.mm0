@@ -30,6 +30,7 @@ def k12: cls = $ suc k11 $;
 
 term ceq (a b: cls): wff;
 infixl ceq: $=$ prec 50;
+--| @auto judgement p
 term nd (g: ctx) (p: wff): wff;
 infixl nd: $⊢$ prec 0;
 

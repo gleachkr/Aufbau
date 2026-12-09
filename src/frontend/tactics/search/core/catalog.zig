@@ -57,6 +57,10 @@
 //! forms instead. It is applied only where a line writes it
 //! (`Rule.written_only`).
 //! Rules with `@fresh` variables wait for the later stages.
+//!
+//! Beside the theory's rules stand the **combined** rules made of them
+//! (`combined.zig`): each mp-like rule applied ahead of time to the rules
+//! whose conclusion fits its major premise.
 
 const std = @import("std");
 const TemplateExpr = @import("../../../rules.zig").TemplateExpr;
@@ -70,6 +74,9 @@ const Context = @import("../../../tactic/types.zig").Context;
 const Terms = @import("./terms.zig").Terms;
 const TermIndex = @import("./term_index.zig").TermIndex;
 const AutoRules = @import("../auto_rules.zig").AutoRules;
+const ArenaAllocator = @import("../../../arena_allocator.zig").ArenaAllocator;
+const combined = @import("./combined.zig");
+pub const Combined = combined.Combined;
 
 pub const Role = enum { closer, bridge, safe, unsafe };
 
@@ -98,10 +105,14 @@ pub const Rule = struct {
     specificity: u8 = 0,
     /// Applied only as a step a line writes (`Prover` `Plan`).
     written_only: bool = false,
+    /// For a combined rule, the rules it is made of; `rule_id` is then
+    /// the innermost.
+    combined: ?*const Combined = null,
 
-    /// The statement the core matches and proves: an abstraction's view,
-    /// else the rule itself.
+    /// The statement the core matches and proves: a combined rule's, an
+    /// abstraction's view, else the rule itself.
     pub fn statement(self: *const Rule, context: *const Context) *const RuleDecl {
+        if (self.combined) |made| return &made.statement;
         if (self.abstraction) |*abstraction| return &abstraction.statement;
         return &context.env.rules.items[self.rule_id];
     }
@@ -114,7 +125,7 @@ pub const Rule = struct {
         return false;
     }
 
-    fn deinit(self: Rule, allocator: std.mem.Allocator) void {
+    pub fn deinit(self: Rule, allocator: std.mem.Allocator) void {
         allocator.free(self.witnesses);
         allocator.free(self.cuts);
         allocator.free(self.shares);
@@ -185,6 +196,13 @@ pub const Catalog = struct {
     /// apply it (`cb_prefixed X := cb_step X ⊆ X` for `⊆`): a goal with the
     /// head meets those rules too, the match unfolding their conclusion.
     folds: std.AutoHashMapUnmanaged(u32, std.ArrayListUnmanaged(u32)) = .empty,
+    /// The combined rules applied to the facts a search holds, once,
+    /// before it starts (`combined.zig`).
+    forward: []const *const Combined = &.{},
+    /// Holds the combined rules' records.
+    records: ArenaAllocator,
+    /// The theory's `@auto` annotations.
+    auto_rules: *const AutoRules,
 
     pub fn deinit(self: *Catalog) void {
         var it = self.by_head.valueIterator();
@@ -199,6 +217,7 @@ pub const Catalog = struct {
         var folds = self.folds.valueIterator();
         while (folds.next()) |list| list.deinit(self.allocator);
         self.folds.deinit(self.allocator);
+        self.records.deinit();
         self.* = undefined;
     }
 
@@ -207,12 +226,12 @@ pub const Catalog = struct {
         return self.by_head.get(term_id) orelse &.{};
     }
 
-    /// The entry of rule `rule_id`, when the core applies it.
+    /// The entry of rule `rule_id` itself, when the core applies it.
     pub fn entryOf(self: *const Catalog, rule_id: u32) ?*const Rule {
         var it = self.by_head.valueIterator();
         while (it.next()) |rules| {
             for (rules.*) |*rule| {
-                if (rule.rule_id == rule_id) return rule;
+                if (rule.rule_id == rule_id and rule.combined == null) return rule;
             }
         }
         return null;
@@ -236,6 +255,8 @@ pub fn build(allocator: std.mem.Allocator, context: *const Context, terms: *cons
     }
     const count = @min(context.available_rule_count, context.env.rules.items.len);
     const auto_rules = AutoRules.of(context.provider_states);
+    var plain = std.ArrayListUnmanaged(u32).empty;
+    defer plain.deinit(allocator);
     for (0..count) |idx| {
         const rule_id: u32 = @intCast(idx);
         var entry = (try admit(allocator, context, rule_id)) orelse continue;
@@ -243,7 +264,7 @@ pub fn build(allocator: std.mem.Allocator, context: *const Context, terms: *cons
         entry.written_only = context.registry.isRelationTransport(context.env, rule_id);
         const rule = &context.env.rules.items[rule_id];
         const concl = entry.statement(context).concl;
-        entry.specificity = @intCast(@min(rigidApps(context, concl), std.math.maxInt(u8)));
+        entry.specificity = specificity(context, concl);
         if (rule.hyps.len == 0) {
             entry.role = .closer;
         } else if (auto_rules.isBridge(rule_id)) {
@@ -252,17 +273,17 @@ pub fn build(allocator: std.mem.Allocator, context: *const Context, terms: *cons
             entry.role = .safe;
             entry.priority = priority;
         }
-        const head = switch (concl) {
-            .app => |app| if (terms.isRewritten(app.term_id)) bare_head else app.term_id,
-            .binder => bare_head,
-        };
-        const gop = try lists.getOrPut(allocator, head);
+        if (combined.isPlain(context, &entry)) try plain.append(allocator, rule_id);
+        const gop = try lists.getOrPut(allocator, headOf(terms, concl));
         if (!gop.found_existing) gop.value_ptr.* = .empty;
         try gop.value_ptr.append(allocator, entry);
     }
 
-    var catalog = Catalog{ .allocator = allocator };
+    var catalog = Catalog{ .allocator = allocator, .records = ArenaAllocator.init(allocator), .auto_rules = auto_rules };
     errdefer catalog.deinit();
+    var forward = std.ArrayListUnmanaged(*const Combined).empty;
+    try combined.add(allocator, catalog.records.allocator(), context, terms, &lists, plain.items, count, &forward);
+    catalog.forward = forward.items;
     var it = lists.iterator();
     while (it.next()) |entry| {
         const rules = try allocator.dupe(Rule, entry.value_ptr.items);
@@ -296,10 +317,67 @@ pub fn build(allocator: std.mem.Allocator, context: *const Context, terms: *cons
     return catalog;
 }
 
+/// The head a rule concluding `concl` is listed under.
+pub fn headOf(terms: *const Terms, concl: TemplateExpr) u32 {
+    return switch (concl) {
+        .app => |app| if (terms.isRewritten(app.term_id)) bare_head else app.term_id,
+        .binder => bare_head,
+    };
+}
+
+/// A rule before the combined rules it is the innermost of, those by the
+/// number of rules they are made of.
 fn ruleLessThan(_: void, lhs: Rule, rhs: Rule) bool {
     if (lhs.role != rhs.role) return @backingInt(lhs.role) < @backingInt(rhs.role);
     if (lhs.priority != rhs.priority) return lhs.priority < rhs.priority;
-    return lhs.rule_id < rhs.rule_id;
+    if (lhs.rule_id != rhs.rule_id) return lhs.rule_id < rhs.rule_id;
+    return layersOf(lhs) < layersOf(rhs);
+}
+
+fn layersOf(rule: Rule) usize {
+    return if (rule.combined) |made| made.layers.len else 0;
+}
+
+/// The entry of a combined rule's statement `decl`, whose innermost rule
+/// is `origin`, or null when the core does not apply it; as `admit` does
+/// a rule without a view. The caller owns the cut and share lists.
+pub fn admitStatement(allocator: std.mem.Allocator, context: *const Context, decl: *const RuleDecl, origin: u32) !?Rule {
+    const concl_mask = Rules.templateBinderMask(decl.concl);
+    if (concl_mask.overflow) return null;
+    if (!templateSupported(context, decl.args, decl.concl, .conclusion)) return null;
+    for (decl.hyps) |hyp| {
+        if (!templateSupported(context, decl.args, hyp, .premise)) return null;
+    }
+    var shares = std.ArrayListUnmanaged(usize).empty;
+    errdefer shares.deinit(allocator);
+    try collectShares(allocator, context, decl.args, decl.concl, &shares);
+    const owned_cuts = try cutsOf(allocator, context, decl);
+    errdefer allocator.free(owned_cuts);
+    return .{
+        .rule_id = origin,
+        .role = .unsafe,
+        .premises = decl.hyps,
+        .cuts = owned_cuts,
+        .shares = try shares.toOwnedSlice(allocator),
+        .specificity = specificity(context, decl.concl),
+    };
+}
+
+/// The binders the conclusion of `decl`, a statement without a view,
+/// does not fix.
+fn cutsOf(allocator: std.mem.Allocator, context: *const Context, decl: *const RuleDecl) ![]const Cut {
+    var cuts = std.ArrayListUnmanaged(Cut).empty;
+    errdefer cuts.deinit(allocator);
+    const rigid = rigidBinders(context, decl.concl);
+    for (decl.args, 0..) |arg, idx| {
+        if ((rigid >> @intCast(idx)) & 1 != 0) continue;
+        // A bound one is δ even when other binders may depend on it
+        // (`ex_elim`'s `x`, with `G H: ctx x`): a fresh variable is
+        // a value those binders allow too.
+        const kind: Kind = if (arg.bound) .delta else .gamma;
+        try cuts.append(allocator, .{ .kind = kind, .arg = idx });
+    }
+    return cuts.toOwnedSlice(allocator);
 }
 
 /// The catalog entry for `rule_id` (role still unset), or null when the
@@ -335,18 +413,7 @@ fn admit(allocator: std.mem.Allocator, context: *const Context, rule_id: u32) !?
         for (rule.hyps) |hyp| {
             if (!templateSupported(context, rule.args, hyp, .premise)) return null;
         }
-        var cuts = std.ArrayListUnmanaged(Cut).empty;
-        errdefer cuts.deinit(allocator);
-        const rigid = rigidBinders(context, rule.concl);
-        for (rule.args, 0..) |arg, idx| {
-            if ((rigid >> @intCast(idx)) & 1 != 0) continue;
-            // A bound one is δ even when other binders may depend on it
-            // (`ex_elim`'s `x`, with `G H: ctx x`): a fresh variable is
-            // a value those binders allow too.
-            const kind: Kind = if (arg.bound) .delta else .gamma;
-            try cuts.append(allocator, .{ .kind = kind, .arg = idx });
-        }
-        const owned_cuts = try cuts.toOwnedSlice(allocator);
+        const owned_cuts = try cutsOf(allocator, context, rule);
         errdefer allocator.free(owned_cuts);
         return .{
             .rule_id = rule_id,
@@ -537,7 +604,7 @@ fn templateSupported(
 
 /// The binders `template` holds outside the applications of terms some
 /// `@rewrite` rule rewrites.
-fn rigidBinders(context: *const Context, template: TemplateExpr) u64 {
+pub fn rigidBinders(context: *const Context, template: TemplateExpr) u64 {
     return switch (template) {
         .binder => |idx| @as(u64, 1) << @intCast(idx),
         .app => |app| blk: {
@@ -547,6 +614,11 @@ fn rigidBinders(context: *const Context, template: TemplateExpr) u64 {
             break :blk mask;
         },
     };
+}
+
+/// How much the conclusion `concl` says about a goal (`Rule.specificity`).
+fn specificity(context: *const Context, concl: TemplateExpr) u8 {
+    return @intCast(@min(rigidApps(context, concl), std.math.maxInt(u8)));
 }
 
 /// The applications of `template` outside its bags.

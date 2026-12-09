@@ -30,6 +30,7 @@ term join (G H: hyps): hyps;
 infixl join: $,$ prec 5;
 term hyp (p: fml): hyps;
 coercion hyp: fml > hyps;
+--| @auto judgement p
 term nd (G: hyps) (p: fml): wff;
 infixl nd: $⇒$ prec 0;
 term seq_eq (s t: wff): wff;

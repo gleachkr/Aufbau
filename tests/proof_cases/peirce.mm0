@@ -21,6 +21,7 @@ term join (g h: ctx): ctx;
 infixl join: $,$ prec 5;
 term hyp (a: wff): ctx;
 coercion hyp: wff > ctx;
+--| @auto judgement a
 term seq (g: ctx) (a: wff): wff;
 infixl seq: $==>$ prec 0;
 

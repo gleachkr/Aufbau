@@ -212,6 +212,33 @@ variables and bare-binder conclusions of a bound binder or of a view rule.
 A relation's transport (`mpbi`) is in the catalog, but the search takes no
 step with it of its own (`Rule.written_only`).
 
+The catalog also holds **combined rules** (`tactics/search/core/combined.zig`).
+What a template states is read off the theory's `@auto judgement`
+(`combined.Reading`): a bare unknown states nothing, and neither does a
+declared judgement whose statement arguments are all unknowns (`g ⊢ ?a`).
+A rule is like modus ponens when one premise states nothing and the
+conclusion does not fix it, exactly one other premise (the major) states
+something and holds that unknown, no binder is bound, and the conclusion
+states less than the major (`Reading.majorOf`, `statesLess`). Such a rule
+is applied ahead of time at its major to every plain rule whose conclusion
+fits, and to the results in turn (`combined.add`); the size test is what
+ends the chain. A combined rule whose conclusion states something is a rule
+goals try, unless one of its premises holds a statement binder the
+conclusion does not fix (that would be a cut the lemma as written already
+offers). One whose conclusion states nothing over a single premise that
+states something is a forward rule (`Catalog.forward`):
+`root.forwardFacts` applies these to the facts once before the search,
+stopping by the test in `forward_occurs.zig`, and each use of a derived
+fact takes a fresh copy of its open wvars (`Prover.freshCopy`). Any other
+is dropped. A step by a combined rule is recorded as the rules it is made
+of (`Combined.layers` and `slots`, `Prover.combinedNodes`), so the checker
+sees the theory's own rules. The catalog, and so the combining, is built
+for each search.
+
+Among a rule's premises, one that states nothing is proved after a sibling
+that states something and holds one of its unknowns (`orderPremises`), and
+it counts as open when the prover scores a goal's rule alternatives.
+
 A goal may come with a plan (`Request.outline`, the prover's `Plan`): the
 rule a line writes, the bindings it writes, the facts it cites, and a hole
 for each slot left to the search. A planned goal takes only its rule or its
@@ -416,7 +443,13 @@ Exactly one mode is required (`error.InvalidAutoAnnotation` otherwise; `eager`
 takes an optional priority ≥ 1). `@auto` is a directive of the search
 provider (`auto_rules.zig`): its handler records into the theory's
 `AutoRules`, which the search reads through `AutoRules.of` (`isForward` /
-`eagerPriority` / `isBridge` / `forwardCount`). Annotating a rule never
+`eagerPriority` / `isBridge` / `forwardCount` / `statementArgs`).
+One mode goes on a term: `@auto judgement p` above
+`term nd (g: ctx) (p: wff): wff` names the arguments the term states, by
+binder name (one or more, each once, none bound;
+`error.InvalidJudgementAnnotation` otherwise); its other arguments are the
+context. The core reads it to tell a premise that states nothing
+(`tactics/search/core/combined.zig`). Annotating a rule never
 changes *validity* (every proof still re-validates through the checker); it
 only changes the *search*, and `@auto eager` narrows it under the user's
 invertibility declaration, which the search trusts.
@@ -469,9 +502,13 @@ ordinary binders, leaves any binder the premises don't determine as a
 **universal metavariable** (a *family* fact), and records a
 `@recover`-derived shape. Saturation runs to a fixpoint, with no bound on
 its layers or facts. What ends it is the test in `forward_occurs.zig`: a
-fact is kept when its statement already occurs among the pool sources (a
+fact is kept when its statement (under a declared `@auto judgement`, the
+arguments the judgement states, over a context whose members occur)
+already occurs among the pool sources (a
 subexpression of one, or of what the pass unfolds of a definition; or such a
-subexpression with a source term for each bound variable, one level), or
+subexpression with a source term for each bound variable, one level; or an
+application with no argument of a sort of formulas, a sort declared
+`provable` or stated by a judgement, whose arguments occur), or
 when at most `ForwardOptions.max_new_in_row` facts in a row on its
 derivation, itself included, state something that does not. The pass is
 charged to the search call's budget; running out during it is reported
@@ -657,6 +694,7 @@ Notes:
 | `tactics/search/entry.zig` | `auto?` and `exact?` entries (`generateTopLevel`, `exactTopLevel`): the `@vars` pool clone, forward saturation, `runCore`/`endCore`, copying the proof out |
 | `tactics/search/core/root.zig` | the search core, in a discarded clone of the work theorem: entry, abstention, facts, the one-step pass and deepening, close-out (name leftover eigenvariables, then witnesses, from `@vars`, render every binding explicitly, one `probe`) |
 | `tactics/search/core/catalog.zig` | the rules the core applies, by role (closer, bridge = `@auto bridge`, safe = `@auto eager`, unsafe), indexed by conclusion head; quantifier rules' witnesses (γ, δ) read off their `@view`/`@recover`; cuts, shares, abstractions |
+| `tactics/search/core/combined.zig` | rules like modus ponens applied ahead of time at their major premise: what a template states under the declared judgement, the combined statements and the record of the rules each is made of, which become goal rules and which forward rules |
 | `tactics/search/core/terms.zig` | canonical ACUI bags, conclusion matching and unification through witness variables (bag members as choice points), unfolding and normal forms, premise building, the view's leaf swap (none where the pattern holds a variable that depends on the hole, or while a premise is still to fix the pattern: the core then reads the witness off the closed premise with the checker's `@recover`) |
 | `tactics/search/core/wvars.zig` | witness variables (σ, one undo log) and eigenvariables, named only when a binding or the close-out needs one: level, capture and occurs checks at binding; the W5 signature of a goal's effect on older witnesses |
 | `tactics/search/core/keys.zig` | failure-memo keys for goals holding witness variables, up to renaming them |

@@ -7,6 +7,7 @@ term imp (a b: wff): wff;
 infixr imp: $->$ prec 25;
 def alias (a: wff): wff = $ a -> a $;
 
+--| @auto judgement p
 term nd (g: ctx) (p: wff): wff;
 
 axiom raw (g: ctx) (p: wff): $ nd g (p -> p) $;

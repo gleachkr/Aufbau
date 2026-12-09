@@ -385,6 +385,77 @@ test "compiler rejects auto bridge on a hypothesis-free rule" {
     );
 }
 
+test "compiler records an auto judgement and its statement arguments" {
+    try mm0.CompilerSupport.Tactics.require("search");
+    const mm0_src =
+        \\provable sort wff;
+        \\sort ctx;
+        \\--| @auto judgement p
+        \\term nd (g: ctx) (p: wff): wff;
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var metadata = try processAnnotatedMetadata(arena.allocator(), mm0_src);
+    const term_id = metadata.env.term_names.get("nd") orelse return error.MissingTerm;
+    try std.testing.expectEqual(
+        @as(?u64, 0b10),
+        metadata.states.get(AutoRules).?.statementArgs(term_id),
+    );
+}
+
+test "compiler rejects malformed auto judgement annotations" {
+    try mm0.CompilerSupport.Tactics.require("search");
+    const Case = struct { src: []const u8, err: anyerror };
+    const cases = [_]Case{
+        // No statement argument.
+        .{ .err = error.InvalidJudgementAnnotation, .src =
+        \\provable sort wff;
+        \\sort ctx;
+        \\--| @auto judgement
+        \\term nd (g: ctx) (p: wff): wff;
+        },
+        // No argument of that name.
+        .{ .err = error.InvalidJudgementAnnotation, .src =
+        \\provable sort wff;
+        \\sort ctx;
+        \\--| @auto judgement q
+        \\term nd (g: ctx) (p: wff): wff;
+        },
+        // An argument named twice.
+        .{ .err = error.InvalidJudgementAnnotation, .src =
+        \\provable sort wff;
+        \\sort ctx;
+        \\--| @auto judgement p p
+        \\term nd (g: ctx) (p: wff): wff;
+        },
+        // A bound variable states nothing.
+        .{ .err = error.InvalidJudgementAnnotation, .src =
+        \\provable sort wff;
+        \\sort nat;
+        \\--| @auto judgement x
+        \\term all {x: nat} (p: wff x): wff;
+        },
+        // A rule is no judgement.
+        .{ .err = error.InvalidAutoAnnotation, .src =
+        \\provable sort wff;
+        \\term top: wff;
+        \\--| @auto judgement
+        \\axiom top_i: $ top $;
+        },
+        // A term takes no rule mode.
+        .{ .err = error.InvalidAutoAnnotation, .src =
+        \\provable sort wff;
+        \\--| @auto forward
+        \\term top: wff;
+        },
+    };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    for (cases) |case| {
+        try std.testing.expectError(case.err, processAnnotatedMetadata(arena.allocator(), case.src));
+    }
+}
+
 test "compiler accepts tab-separated auto forward annotations" {
     try mm0.CompilerSupport.Tactics.require("search");
     const mm0_src =
@@ -425,7 +496,7 @@ test "compiler rejects malformed auto annotations" {
     try std.testing.expectEqual(mm0.CompilerDiagnosticSource.mm0, diag.source);
     try std.testing.expectEqualStrings("top_i", diag.name.?);
     try std.testing.expectEqualStrings(
-        "@auto expects one mode: forward, eager [PRIORITY >= 1], or bridge",
+        "@auto expects one mode: forward, eager [PRIORITY >= 1], or bridge on a rule; judgement on a term",
         mm0.compilerDiagnosticSummary(diag),
     );
     const span = diag.span orelse return error.ExpectedDiagnosticSpan;

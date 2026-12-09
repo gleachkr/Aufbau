@@ -886,6 +886,112 @@ test "a chain through statements that occur runs to its end" {
     try std.testing.expect(!counters.forward_saturation_exhausted);
 }
 
+// The same chain under a context. What a fact `G ⊢ A1` states is `A1`,
+// which was written; the fact as a whole was not. The theory's
+// `@auto judgement` is what says so.
+fn judgementChainFacts(comptime mark: []const u8) !usize {
+    const mm0 =
+        \\delimiter $ ( ) $;
+        \\provable sort wff;
+        \\sort ctx;
+        \\term imp (a b: wff): wff;
+        \\infixr imp: $→$ prec 25;
+        \\
+    ++ mark ++
+        \\term nd (g: ctx) (a: wff): wff;
+        \\infixl nd: $⊢$ prec 0;
+        \\term G: ctx;
+        \\term A0: wff;
+        \\term A1: wff;
+        \\term A2: wff;
+        \\term A3: wff;
+        \\term A4: wff;
+        \\--| @auto forward
+        \\axiom mp (g: ctx) (p q: wff): $ g ⊢ p → q $ > $ g ⊢ p $ > $ g ⊢ q $;
+        \\theorem t: $ G ⊢ A0 $ > $ G ⊢ A0 → A1 $ > $ G ⊢ A1 → A2 $ > $ G ⊢ A2 → A3 $ >
+        \\  $ G ⊢ A3 → A4 $ > $ G ⊢ A4 $;
+    ;
+    const proof_src =
+        \\t
+        \\----
+        \\l1: $ G ⊢ A4 $ by auto?
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var counters = types.SearchCounters{};
+    var suggestions = try suggestionsAtNeedle(
+        &arena,
+        mm0,
+        proof_src,
+        "auto?",
+        .{
+            .counters = &counters,
+            .generate = .{ .enabled = true, .forward = .{ .max_new_in_row = 0 } },
+        },
+    );
+    defer suggestions.deinit();
+    try std.testing.expect(!counters.forward_saturation_exhausted);
+    return counters.derived_ref_count;
+}
+
+test "under a declared judgement a fact states the judgement's statement arguments" {
+    try std.testing.expectEqual(@as(usize, 4), try judgementChainFacts("--| @auto judgement a\n"));
+    // Unmarked, each fact is a formula of its own, written nowhere.
+    try std.testing.expectEqual(@as(usize, 0), try judgementChainFacts(""));
+}
+
+test "a judgement's statement sort is a sort of formulas, whatever sort is provable" {
+    // The judgement has a sort of its own, so `wff` is not provable. `=`
+    // relates terms: `A = C` is nothing new. `∧` joins formulas: no
+    // conjunction of the hypotheses is kept.
+    const mm0 =
+        \\delimiter $ ( ) $;
+        \\sort wff;
+        \\sort tm;
+        \\sort ctx;
+        \\provable sort seq;
+        \\term eq (a b: tm): wff;
+        \\infixl eq: $=$ prec 50;
+        \\term and (a b: wff): wff;
+        \\infixr and: $∧$ prec 30;
+        \\--| @auto judgement a
+        \\term nd (g: ctx) (a: wff): seq;
+        \\infixl nd: $⊢$ prec 0;
+        \\term G: ctx;
+        \\term A: tm;
+        \\term B: tm;
+        \\term C: tm;
+        \\term R: wff;
+        \\--| @auto forward
+        \\axiom eq_trans (g: ctx) (a b c: tm): $ g ⊢ a = b $ > $ g ⊢ b = c $ > $ g ⊢ a = c $;
+        \\--| @auto forward
+        \\axiom and_intro (g: ctx) (a b: wff): $ g ⊢ a $ > $ g ⊢ b $ > $ g ⊢ a ∧ b $;
+        \\theorem t: $ G ⊢ A = B $ > $ G ⊢ B = C $ > $ G ⊢ R $;
+    ;
+    const proof_src =
+        \\t
+        \\----
+        \\l1: $ G ⊢ R $ by auto?
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var counters = types.SearchCounters{};
+    var suggestions = try suggestionsAtNeedle(
+        &arena,
+        mm0,
+        proof_src,
+        "auto?",
+        .{
+            .counters = &counters,
+            .generate = .{ .enabled = true, .forward = .{ .max_new_in_row = 0 } },
+        },
+    );
+    defer suggestions.deinit();
+    try std.testing.expectEqual(@as(usize, 0), suggestions.items.len);
+    try std.testing.expectEqual(@as(usize, 1), counters.derived_ref_count);
+    try std.testing.expect(!counters.forward_saturation_exhausted);
+}
+
 // A step that feeds itself: from `P x` (here `pair f x = pair x f`) to `P`
 // of a larger term.
 const fwd_step_mm0 = fwd_twice_mm0 ++

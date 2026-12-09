@@ -89,6 +89,7 @@ term is_ty (A: ty): jdg;
 prefix is_ty: $Ty$ prec 60;
 term has_ty (t: tm) (A: ty): jdg;
 infixl has_ty: $:$ prec 40;
+--| @auto judgement J
 term nd (g: ctx) (J: jdg): jdg;
 infixl nd: $⊢$ prec 0;
 

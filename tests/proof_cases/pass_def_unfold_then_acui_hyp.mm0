@@ -8,6 +8,7 @@ prefix all: $A.$ prec 41;
 term eq (a b: obj): wff;
 infixl eq: $=$ prec 35;
 
+--| @auto judgement a
 term nd (g: ctx) (a: wff): wff;
 infixl nd: $|-$ prec 0;
 

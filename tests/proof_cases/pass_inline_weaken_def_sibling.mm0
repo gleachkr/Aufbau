@@ -19,6 +19,7 @@ infixl join: $,$ prec 5;
 
 term hyp (a: fml): ctx;
 coercion hyp: fml > ctx;
+--| @auto judgement a
 term nd (g: ctx) (a: fml): wff;
 infixl nd: $|-$ prec 0;
 

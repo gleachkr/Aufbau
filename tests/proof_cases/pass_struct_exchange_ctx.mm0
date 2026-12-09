@@ -11,6 +11,7 @@ term join (g h: ctx): ctx;
 infixl join: $,$ prec 5;
 term decl (v: obj) (T: ty): ctx;
 term mark (x y: obj): ctx;
+--| @auto judgement p
 term nd (g: ctx) (p: wff): wff;
 
 --| @relation ctx ctx_eq ctx_refl ctx_trans ctx_sym _

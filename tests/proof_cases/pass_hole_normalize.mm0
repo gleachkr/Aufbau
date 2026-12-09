@@ -8,6 +8,7 @@ term mor_eq (f g: mor): wff;
 infixl mor_eq: $~$ prec 15;
 term ctx_eq (g h: ctx): wff;
 term emp: ctx;
+--| @auto judgement a
 term nd (g: ctx) (a: wff): wff;
 infixl nd: $⊢$ prec 0;
 term comp (f g: mor): mor;

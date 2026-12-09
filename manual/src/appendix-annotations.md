@@ -32,7 +32,7 @@ files without Aufbau's annotations still show the text.
 | `@acui` | term | canonicalize a combiner (assoc/comm/unit/idem) | [Equality and normalization](equality-and-normalization.md) |
 | `@conversion` | assertion or def | enroll an equation for `conversion?` | [Computation](computation.md) |
 | `@compute` | assertion | enroll a directed computation rule for `conversion?` | [Computation](computation.md) |
-| `@auto` | assertion | enroll a rule for `auto?` search | [Powering search](powering-search.md) |
+| `@auto` | assertion or term | enroll a rule for `auto?` search; mark the theory's judgement | [Powering search](powering-search.md) |
 | `@view` / `@recover` / `@abstract` | assertion | alternative surface shape + binder recovery | [Views and recovery](views-and-recovery.md) |
 | `@vars` | sort | pool of on-demand proof variables | [Ergonomics](ergonomics.md) |
 | `@fresh` / `@freshen` / `@alpha` | assertion | fresh-binder selection and alpha repair | [Ergonomics](ergonomics.md) |
@@ -223,6 +223,21 @@ proofs.
 only from the reference pool and forward-derived facts. This is intended to 
 accommodate weakening and similar rules , where a generating application would 
 enumerate every subset of the context. A bridge rule must have a hypothesis.
+
+One mode annotates a term:
+
+```text
+--| @auto judgement p
+term nd (g: ctx) (p: wff): wff;
+```
+
+`judgement` marks a term that states its named arguments under the
+others, as `g ⊢ p` states `p` under the context `g`. It names one or more
+arguments, each once, none a bound variable. Search reads a premise that
+is the judgement over unknown statements as stating nothing: it proves
+such a premise last, and it applies a rule like modus ponens ahead of
+time to the lemmas that fit its major premise. A theory without contexts
+needs no mark.
 
 More details are available in [Powering search](powering-search.md).
 

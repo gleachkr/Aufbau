@@ -75,6 +75,7 @@ term hyp (a: wff): ctx;
 coercion hyp: wff > ctx;
 
 -- The ND judgement: formula `a` follows from the assumptions `g`.
+--| @auto judgement a
 term nd (g: ctx) (a: wff): wff;
 infixl nd: $⊢$ prec 1;
 

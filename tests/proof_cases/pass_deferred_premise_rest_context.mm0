@@ -21,6 +21,7 @@ infixl eq: $=$ prec 50;
 term P (t: tm): wff;
 term all {x: var} (p: wff x): wff;
 notation all {x: var} (p: wff x): wff = ($A.$:41) x p;
+--| @auto judgement p
 term nd (g: ctx) (p: wff): wff;
 infixl nd: $⊢$ prec 0;
 

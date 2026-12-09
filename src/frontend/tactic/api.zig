@@ -142,6 +142,11 @@ pub const Directive = struct {
     assertion: bool = false,
     /// Handed back to `handle`.
     ctx: ?*anyopaque = null,
+    /// The part of an annotation's text (`DirectiveSite.args`) that names
+    /// binders of the annotated declaration, so that the editor's index
+    /// finds and renames them. Null when the directive names none, or
+    /// this annotation does not.
+    binder_names: ?*const fn (args: []const u8) ?[]const u8 = null,
     /// Validate and record one annotation. An error rejects the
     /// declaration.
     handle: *const fn (ctx: ?*anyopaque, site: *const DirectiveSite) anyerror!void,

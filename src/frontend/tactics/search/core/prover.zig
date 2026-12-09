@@ -209,13 +209,29 @@ pub const Step = union(enum) {
     ref: ProofScript.Ref,
 };
 
-/// A pool ref, or the recipe of a fact forward saturation derived, and
-/// the canonical expression it states.
+/// A fact the search may close a goal with: the canonical expression it
+/// states, and what proves it.
 pub const Fact = struct {
     expr: ExprId,
-    ref: ProofScript.Ref,
     shape: terms_mod.Shape,
+    proof: Proof,
+    /// The wvars standing for what a derived fact leaves open (`∀ x p`
+    /// gives `[t/x] p` for any `t`). Each use takes a copy with wvars of
+    /// its own (`Prover.freshCopy`), so that two uses may differ.
+    vars: []const ExprId = &.{},
+
+    pub const Proof = union(enum) {
+        /// A pool ref, or the recipe of a fact forward saturation derived.
+        ref: ProofScript.Ref,
+        /// The proof of a fact a combined forward rule derived
+        /// (`root.forwardFacts`).
+        derived: *const Node,
+    };
 };
+
+/// A copy of a fact that leaves binders open, and its wvars in the order
+/// of the fact's.
+const Copy = struct { expr: ExprId, vars: []const ExprId };
 
 /// Called once the agenda is empty, with the root of the finished proof
 /// record; true when the checker accepts the proof.
@@ -380,6 +396,9 @@ const Attempt = struct {
     /// (`Prover.orderPremises`).
     firsts: []const usize,
     children: []?*const Node,
+    /// For a combined rule, where each premise's proof goes: a premise of
+    /// one of the rules it is made of (`Prover.combinedNodes`).
+    slots: ?[]const *?*const Node = null,
     after: *const Agenda,
     split: ?*const Split,
     abstract: ?*const Abstract,
@@ -772,6 +791,54 @@ pub const Prover = struct {
     /// a failure depend on the path, and then it is not memoized.
     prune_floor: usize = no_prune,
     stats: Stats = .{},
+    /// The copies made of each fact that leaves binders open, by the
+    /// fact's statement.
+    copies: std.AutoHashMapUnmanaged(ExprId, std.ArrayListUnmanaged(Copy)) = .empty,
+
+    /// Whether `expr` is an unbound wvar a closure may fix; it goes to
+    /// `out`.
+    fn unknown(self: *Prover, expr: ExprId, out: ?*std.ArrayListUnmanaged(u32)) Error!bool {
+        const idx = self.wvars.of(self.wvars.resolve(expr)) orelse return false;
+        if (self.wvars.isEigen(idx)) return false;
+        if (out) |list| try list.append(self.allocator, idx);
+        return true;
+    }
+
+    /// Whether `expr` states nothing, so that every fact fits it: an
+    /// unknown, or an `@auto judgement` whose statement arguments are
+    /// unknowns, whatever its context. The unknowns go to `out`.
+    fn statesNothing(self: *Prover, expr: ExprId, out: ?*std.ArrayListUnmanaged(u32)) Error!bool {
+        if (try self.unknown(expr, out)) return true;
+        const app = switch (self.terms.theorem.interner.node(self.wvars.resolve(expr)).*) {
+            .app => |app| app,
+            else => return false,
+        };
+        const stated = self.catalog.auto_rules.statementArgs(app.term_id) orelse return false;
+        for (app.args, 0..) |arg, idx| {
+            if (idx >= 64 or (stated >> @intCast(idx)) & 1 == 0) continue;
+            if (!try self.unknown(arg, out)) return false;
+        }
+        return true;
+    }
+
+    /// The same of a premise `template` under a match's `bindings`.
+    fn premiseStatesNothing(self: *Prover, template: TemplateExpr, bindings: []const ?ExprId) Error!bool {
+        const app = switch (template) {
+            .binder => |idx| return if (bindings[idx]) |value| self.statesNothing(value, null) else true,
+            .app => |app| app,
+        };
+        const stated = self.catalog.auto_rules.statementArgs(app.term_id) orelse return false;
+        for (app.args, 0..) |arg, idx| {
+            if (idx >= 64 or (stated >> @intCast(idx)) & 1 == 0) continue;
+            switch (arg) {
+                .app => return false,
+                .binder => |binder| if (bindings[binder]) |value| {
+                    if (!try self.unknown(value, null)) return false;
+                },
+            }
+        }
+        return true;
+    }
 
     /// Lift the limits on a passed cut for the rest of the run, and forget
     /// what the search under them remembered.
@@ -1600,15 +1667,23 @@ pub const Prover = struct {
                     // Except at the root, whose close by a fact is no proof
                     // line (`CloseOut.tryRoot`).
                     if (goal.bridged) |bridged| if (goal.path.?.level != 0 and try self.states(fact.expr, bridged)) continue;
+                    const copy: ?Copy = if (fact.vars.len != 0) try self.freshCopy(fact) else null;
                     expansion.applier = .{
                         .prover = self,
                         .frame = frame,
                         .target = target,
-                        .how = .{ .ref = fact.ref },
+                        .how = switch (fact.proof) {
+                            .ref => |ref| .{ .ref = ref },
+                            .derived => |node| .{ .derived = .{
+                                .node = node,
+                                .from = fact.vars,
+                                .to = if (copy) |made| made.vars else &.{},
+                            } },
+                        },
                         .close = &expansion.close,
                         .path = &expansion.path,
                     };
-                    expansion.against = .{ .screened = fact.expr };
+                    expansion.against = .{ .screened = if (copy) |made| made.expr else fact.expr };
                     return true;
                 }
                 expansion.picks = null;
@@ -1930,6 +2005,12 @@ pub const Prover = struct {
                     open += 1;
                     continue;
                 }
+                // Every fact fits a premise that states nothing, and none
+                // says what it is.
+                if (try prover.premiseStatesNothing(hyp, bindings)) {
+                    open += 1;
+                    continue;
+                }
                 for (prover.facts) |fact| {
                     if (try prover.terms.mightFit(hyp, bindings, fact.expr)) break;
                 } else open += 1;
@@ -1962,7 +2043,13 @@ pub const Prover = struct {
         frame: *Frame,
         /// The frame's goal, or the conversion of it the step proves.
         target: ExprId,
-        how: union(enum) { rule: *const catalog_mod.Rule, ref: ProofScript.Ref },
+        how: union(enum) {
+            rule: *const catalog_mod.Rule,
+            ref: ProofScript.Ref,
+            /// A fact a forward rule derived: its proof, and the wvars
+            /// `to` of the copy in use for the fact's own `from`.
+            derived: struct { node: *const Node, from: []const ExprId, to: []const ExprId },
+        },
         premise_depth: usize = 0,
         close: *const Agenda,
         /// The goals the step's premises are reached through.
@@ -1998,7 +2085,7 @@ pub const Prover = struct {
         pub fn mayInvent(self: *const Applier, binder: usize) bool {
             return switch (self.how) {
                 .rule => |entry| inventable(entry, binder),
-                .ref => false,
+                .ref, .derived => false,
             };
         }
 
@@ -2007,7 +2094,7 @@ pub const Prover = struct {
         pub fn shareMembers(self: *const Applier, idx: u32, out: *AcuiBag.ExprBag) ProveError!?AcuiBag.Combiner {
             return switch (self.how) {
                 .rule => self.prover.shareMembers(idx, out),
-                .ref => null,
+                .ref, .derived => null,
             };
         }
 
@@ -2165,8 +2252,15 @@ pub const Prover = struct {
         applier.pins = &.{};
         applier.read = &.{};
         const invented = self.terms.invented;
+        // The proof a derived fact stands for, in place of a step.
+        var proved: ?*const Node = null;
         switch (applier.how) {
             .ref => |ref| step = .{ .ref = ref },
+            .derived => |derived| {
+                const node = (try self.renamedNode(derived.node, derived.from, derived.to)) orelse return null;
+                step = node.step;
+                proved = node;
+            },
             .rule => |entry| {
                 if (entry.role != .closer and entry.role != .bridge and !try self.bindsCut(applier.frame.cuts)) {
                     // A cut rule passing the goal's cut on would stack one
@@ -2289,10 +2383,20 @@ pub const Prover = struct {
         applier.matched = true;
 
         const frame = applier.frame;
-        const children = try self.records.allocator().alloc(?*const Node, premises.len);
-        @memset(children, null);
+        const children = if (proved) |made| made.children else none: {
+            const none = try self.records.allocator().alloc(?*const Node, premises.len);
+            @memset(none, null);
+            break :none none;
+        };
         const node = try self.records.allocator().create(Node);
         node.* = .{ .step = step, .children = children };
+        var slots: ?[]const *?*const Node = null;
+        if (applier.how == .rule) if (applier.how.rule.combined) |combined| {
+            slots = self.combinedNodes(combined, values, node) catch |err| switch (err) {
+                error.Unsupported => return null,
+                else => |e| return e,
+            };
+        };
         frame.goal.slot.* = node;
 
         const exprs = try self.records.allocator().alloc(ExprId, premises.len);
@@ -2309,7 +2413,7 @@ pub const Prover = struct {
         const order = try self.records.allocator().alloc(usize, premises.len);
         var firsts = std.ArrayListUnmanaged(usize).empty;
         defer firsts.deinit(self.allocator);
-        try self.orderPremises(exprs, order, applier.plan != null, &firsts);
+        try self.orderPremises(exprs, order, &firsts);
         // The facts a line cites go first: each closes its premise in one
         // way, and fixes what the holes share with it.
         if (applier.plan) |plan| {
@@ -2339,11 +2443,85 @@ pub const Prover = struct {
             .order = order,
             .firsts = try self.records.allocator().dupe(usize, firsts.items),
             .children = children,
+            .slots = slots,
             .after = head,
             .split = split,
             .abstract = abstract,
         };
         return ready;
+    }
+
+    /// The record of a step by the combined rule `combined` with binder
+    /// `values`: one node per rule it is made of, the outermost in `node`,
+    /// each proving the major premise of the one above. Returns where the
+    /// proof of each of the combined rule's premises goes.
+    fn combinedNodes(self: *Prover, combined: *const catalog_mod.Combined, values: []const ExprId, node: *Node) Error![]const *?*const Node {
+        const allocator = self.records.allocator();
+        const kids = try allocator.alloc([]?*const Node, combined.layers.len);
+        var below: ?*const Node = null;
+        for (combined.layers, kids, 0..) |layer, *children, at| {
+            const bindings = try allocator.alloc(ExprId, layer.args.len);
+            for (bindings, layer.args) |*out, arg| out.* = try self.terms.instantiate(arg, values);
+            children.* = try allocator.alloc(?*const Node, layer.premises);
+            @memset(children.*, null);
+            if (layer.major) |major| children.*[major] = below;
+            const made = if (at + 1 == combined.layers.len) node else try allocator.create(Node);
+            made.* = .{ .step = .{ .rule = .{ .rule_id = layer.rule_id, .bindings = bindings } }, .children = children.* };
+            below = made;
+        }
+        const slots = try allocator.alloc(*?*const Node, combined.slots.len);
+        for (slots, combined.slots) |*out, slot| out.* = &kids[slot.layer][slot.child];
+        return slots;
+    }
+
+    /// A copy of `fact`, which leaves binders open, that no step in force
+    /// has fixed: one made before whose wvars are all unbound again, or a
+    /// new one.
+    fn freshCopy(self: *Prover, fact: Fact) Error!Copy {
+        const gop = try self.copies.getOrPut(self.arena, fact.expr);
+        if (!gop.found_existing) gop.value_ptr.* = .empty;
+        search: for (gop.value_ptr.items) |copy| {
+            for (copy.vars) |variable| {
+                if (self.wvars.resolve(variable) != variable) continue :search;
+            }
+            return copy;
+        }
+        const vars = try self.arena.alloc(ExprId, fact.vars.len);
+        var expr = fact.expr;
+        for (vars, fact.vars) |*out, old| {
+            out.* = try self.wvars.mint(self.wvars.sortOf(old) orelse return error.Unsupported, &.{}, false);
+            expr = (try self.terms.swap(expr, old, out.*)) orelse expr;
+        }
+        const copy = Copy{ .expr = expr, .vars = vars };
+        try gop.value_ptr.append(self.arena, copy);
+        return copy;
+    }
+
+    /// The proof `node` of a derived fact with the fact's wvars `from`
+    /// replaced by a copy's `to`, on `records`; null when a binding does
+    /// not take the replacement.
+    fn renamedNode(self: *Prover, node: *const Node, from: []const ExprId, to: []const ExprId) Error!?*const Node {
+        if (from.len == 0) return node;
+        const allocator = self.records.allocator();
+        const children = try allocator.alloc(?*const Node, node.children.len);
+        for (children, node.children) |*child, old| {
+            child.* = if (old) |below| (try self.renamedNode(below, from, to)) orelse return null else null;
+        }
+        const step: Step = switch (node.step) {
+            .ref => node.step,
+            .rule => |rule| step: {
+                const bindings = try allocator.alloc(ExprId, rule.bindings.len);
+                for (bindings, rule.bindings) |*value, old| {
+                    var at = old;
+                    for (from, to) |was, now| at = (try self.terms.swap(at, was, now)) orelse return null;
+                    value.* = at;
+                }
+                break :step .{ .rule = .{ .rule_id = rule.rule_id, .bindings = bindings } };
+            },
+        };
+        const out = try allocator.create(Node);
+        out.* = .{ .step = step, .children = children };
+        return out;
     }
 
     /// An agenda cell on `records`.
@@ -2658,7 +2836,7 @@ pub const Prover = struct {
                 .item = .{ .goal = .{
                     .expr = exprs[idx],
                     .depth = applier.premise_depth,
-                    .slot = &made.children[idx],
+                    .slot = if (made.slots) |slots| slots[idx] else &made.children[idx],
                     .path = applier.path,
                     .bridged = if (applier.bridges()) applier.target else null,
                     .pass = applier.pass,
@@ -2683,13 +2861,10 @@ pub const Prover = struct {
     /// earlier it goes (`or_elim`'s major premise fixes what both minor
     /// ones take). A fact that might close a premise only once a
     /// definition unfolds (`cb_branch` for `p ∨ q`) breaks no tie. A
-    /// premise that is an unbound wvar goes last when such a sibling holds
-    /// it, since any fact fits the wvar: closing it first only guesses what
-    /// the sibling fixes. Behind a sibling no fact closes, which may need a
-    /// rule that leaves the wvar open, only a lone such premise goes first:
-    /// with several, each fact one guesses meets every fact the others do
-    /// before the sibling is tried; under `patient`, a step to plan, whose
-    /// wvars the siblings' rules may fix, such a premise always waits. The
+    /// premise that states nothing (`statesNothing`: `mp`'s `p`) goes
+    /// last when a sibling that states something holds one of its
+    /// unknowns: any fact fits it, so closing it first only guesses what
+    /// the sibling fixes. The
     /// other premises a fact might close that hold
     /// an unbound cut wvar of the first go to `firsts`, to go first in its
     /// stead if it fails, and so does one no fact might close that holds
@@ -2699,13 +2874,12 @@ pub const Prover = struct {
         self: *Prover,
         exprs: []const ExprId,
         order: []usize,
-        patient: bool,
         firsts: *std.ArrayListUnmanaged(usize),
     ) Error!void {
         const Rank = struct {
-            /// 0: a fact might close the premise; 1: none might; 2: an
-            /// unbound wvar such a sibling holds, or one of several a
-            /// sibling holds that none might close.
+            /// 0: a fact might close the premise; 1: none might; 2: it
+            /// states nothing, and a sibling that states something holds
+            /// one of its unknowns.
             class: u2,
             cuts: usize,
             /// A fact might close it without unfolding.
@@ -2742,22 +2916,26 @@ pub const Prover = struct {
                 if (self.wvars.vars.items[idx].cut) rank.cuts += 1;
             }
         }
-        for (ranks, exprs, 0..) |*rank, expr, idx| {
-            const wvar = self.wvars.of(self.wvars.resolve(expr)) orelse continue;
-            for (exprs, ranks, 0..) |sibling, sibling_rank, sibling_idx| {
-                if (sibling_idx == idx) continue;
-                if (self.wvars.of(self.wvars.resolve(sibling)) != null) continue;
+        // A premise that states nothing waits for any sibling that says
+        // something of one of its unknowns.
+        const nothing = try self.allocator.alloc(bool, exprs.len);
+        defer self.allocator.free(nothing);
+        for (nothing, exprs) |*flag, expr| flag.* = try self.statesNothing(expr, null);
+        var unknowns = std.ArrayListUnmanaged(u32).empty;
+        defer unknowns.deinit(self.allocator);
+        for (ranks, exprs, nothing, 0..) |*rank, expr, waits, idx| {
+            if (!waits) continue;
+            unknowns.clearRetainingCapacity();
+            _ = try self.statesNothing(expr, &unknowns);
+            siblings: for (exprs, nothing, 0..) |sibling, also, sibling_idx| {
+                if (sibling_idx == idx or also) continue;
                 held.clearRetainingCapacity();
                 try self.wvars.collectUnbound(self.allocator, sibling, &held);
-                if (std.mem.indexOfScalar(u32, held.items, wvar) == null) continue;
-                const waits = patient or sibling_rank.class == 0 or for (exprs, 0..) |other, other_idx| {
-                    if (other_idx == idx or other_idx == sibling_idx) continue;
-                    const other_wvar = self.wvars.of(self.wvars.resolve(other)) orelse continue;
-                    if (std.mem.indexOfScalar(u32, held.items, other_wvar) != null) break true;
-                } else false;
-                if (!waits) continue;
-                rank.class = 2;
-                break;
+                for (unknowns.items) |wvar| {
+                    if (std.mem.indexOfScalar(u32, held.items, wvar) == null) continue;
+                    rank.class = 2;
+                    break :siblings;
+                }
             }
         }
         for (order, 0..) |*slot, idx| slot.* = idx;

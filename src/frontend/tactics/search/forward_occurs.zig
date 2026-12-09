@@ -17,12 +17,14 @@
 //! `p (s (s c))` after it.
 //!
 //! A statement occurs when its formula does. The formula is the fact itself,
-//! or, for a fact stated under a context (a root with an argument whose sort
-//! has an `@acui` combiner), each argument that is not a context; the context
-//! must be made of members that occur. A formula occurs when it is a part or
-//! an instance of one, or when it is atomic (no argument of a provable sort)
-//! and its arguments occur: a relation among existing terms is not a new
-//! formula, a new connective over existing formulas is.
+//! or, for a fact whose root is a declared judgement (`@auto judgement`),
+//! each argument the judgement states; its other arguments, the context,
+//! must occur, as a context does when its members do. A formula occurs when it is a part or
+//! an instance of one, or when it is atomic (no argument of a sort of
+//! formulas) and its arguments occur: a relation among existing terms is not
+//! a new formula, a new connective over existing formulas is. A sort of
+//! formulas is one declared `provable`, or the sort of an argument a declared
+//! judgement states (`wff` under `term nd (g: ctx) (a: wff): seq`).
 
 const std = @import("std");
 const ArenaAllocator = @import("../../arena_allocator.zig").ArenaAllocator;
@@ -31,6 +33,7 @@ const ExprModule = @import("../../expr.zig");
 const ExprId = ExprModule.ExprId;
 const TheoremContext = ExprModule.TheoremContext;
 const Context = types.Context;
+const AutoRules = @import("./auto_rules.zig").AutoRules;
 
 pub const Occurs = struct {
     context: *const Context,
@@ -48,8 +51,8 @@ pub const Occurs = struct {
     /// The values a pattern's bound variables take in the match under way;
     /// a nested match works above the outer one's entries.
     values: std.ArrayListUnmanaged(Value) = .empty,
-    context_sorts: std.ArrayListUnmanaged([]const u8) = .empty,
-    provable_sorts: std.ArrayListUnmanaged([]const u8) = .empty,
+    /// The sorts of formulas (`isFormulaSort`), by sort id.
+    formula_sorts: std.StaticBitSet(256),
     /// Parts were added since the memos were last valid.
     grew: bool = false,
     /// A part already indexed turned out to be a bound variable: the
@@ -59,49 +62,35 @@ pub const Occurs = struct {
     const Value = struct { variable: ExprId, value: ExprId };
     pub const Error = error{OutOfMemory};
 
-    pub fn init(context: *const Context, theorem: *TheoremContext) Error!Occurs {
+    pub fn init(context: *const Context, theorem: *TheoremContext) Occurs {
         var self = Occurs{
             .context = context,
             .theorem = theorem,
             .arena = ArenaAllocator.init(context.allocator),
+            .formula_sorts = context.env.provable_sorts,
         };
-        errdefer self.deinit();
         const terms = context.env.terms.items;
-        var combiners = context.registry.acui_by_head.keyIterator();
-        while (combiners.next()) |head| {
-            if (head.* >= terms.len) continue;
-            try addName(&self.context_sorts, self.arena.allocator(), terms[head.*].ret_sort_name);
-        }
-        // A sort is provable when a rule concludes in it.
-        const rule_limit = @min(context.available_rule_count, context.env.rules.items.len);
-        for (context.env.rules.items[0..rule_limit]) |rule| {
-            const head = switch (rule.concl) {
-                .app => |app| app.term_id,
-                .binder => continue,
-            };
-            if (head >= terms.len) continue;
-            try addName(&self.provable_sorts, self.arena.allocator(), terms[head].ret_sort_name);
+        var judgements = AutoRules.of(context.provider_states).judgements.iterator();
+        while (judgements.next()) |entry| {
+            if (entry.key_ptr.* >= terms.len) continue;
+            for (terms[entry.key_ptr.*].args, 0..) |arg, idx| {
+                if (idx >= 64 or (entry.value_ptr.* >> @intCast(idx)) & 1 == 0) continue;
+                if (context.env.sort_names.get(arg.sort_name)) |sort_id| self.formula_sorts.set(sort_id);
+            }
         }
         return self;
+    }
+
+    /// Whether `name` is a sort of formulas: one declared `provable`, or
+    /// the sort of an argument some judgement states.
+    fn isFormulaSort(self: *const Occurs, name: []const u8) bool {
+        const sort_id = self.context.env.sort_names.get(name) orelse return false;
+        return self.formula_sorts.isSet(sort_id);
     }
 
     pub fn deinit(self: *Occurs) void {
         self.arena.deinit();
         self.* = undefined;
-    }
-
-    fn addName(
-        list: *std.ArrayListUnmanaged([]const u8),
-        allocator: std.mem.Allocator,
-        name: []const u8,
-    ) Error!void {
-        if (hasName(list.items, name)) return;
-        try list.append(allocator, name);
-    }
-
-    fn hasName(names: []const []const u8, name: []const u8) bool {
-        for (names) |have| if (std.mem.eql(u8, have, name)) return true;
-        return false;
     }
 
     /// Take `expr` and its subexpressions as parts.
@@ -142,17 +131,13 @@ pub const Occurs = struct {
             .app => |app| app,
             else => return true,
         };
-        const term = &self.context.env.terms.items[app.term_id];
-        var framed = false;
-        for (term.args) |info| {
-            if (hasName(self.context_sorts.items, info.sort_name)) framed = true;
-        }
-        if (!framed or term.args.len != app.args.len) return self.formula(fact);
-        for (app.args, term.args) |arg, info| {
-            const ok = if (hasName(self.context_sorts.items, info.sort_name))
-                try self.occurs(arg)
+        const stated = AutoRules.of(self.context.provider_states).statementArgs(app.term_id) orelse
+            return self.formula(fact);
+        for (app.args, 0..) |arg, idx| {
+            const ok = if (idx < 64 and (stated >> @intCast(idx)) & 1 != 0)
+                try self.formula(arg)
             else
-                try self.formula(arg);
+                try self.occurs(arg);
             if (!ok) return false;
         }
         return true;
@@ -164,7 +149,7 @@ pub const Occurs = struct {
         const app = self.theorem.interner.node(expr).app;
         const term = &self.context.env.terms.items[app.term_id];
         for (term.args) |info| {
-            if (hasName(self.provable_sorts.items, info.sort_name)) return false;
+            if (self.isFormulaSort(info.sort_name)) return false;
         }
         for (app.args) |arg| if (!try self.occurs(arg)) return false;
         return true;

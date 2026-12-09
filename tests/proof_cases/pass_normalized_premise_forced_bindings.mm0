@@ -36,6 +36,7 @@ notation sb_f {x: nat} (t: nat x) (p: wff x): wff = ($[$:41) x ($/$:0) t ($]$:0)
 term sb_c {x: nat} (t: nat x) (a: cls x): cls;
 notation sb_c {x: nat} (t: nat x) (a: cls x): cls = ($⟦$:41) x ($/$:0) t ($⟧$:0) a;
 
+--| @auto judgement p
 term nd (g: ctx) (p: wff): wff;
 infixl nd: $⊢$ prec 0;
 

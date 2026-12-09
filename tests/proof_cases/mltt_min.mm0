@@ -21,6 +21,7 @@ term join (g h: ctx): ctx;
 infixl join: $,$ prec 5;
 term hyp (J: jdg): ctx;
 coercion hyp: jdg > ctx;
+--| @auto judgement J
 term nd (g: ctx) (J: jdg): jdg;
 infixl nd: $⊢$ prec 0;
 

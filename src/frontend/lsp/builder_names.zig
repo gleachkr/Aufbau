@@ -7,6 +7,7 @@ const source = @import("source.zig");
 const markdown = @import("markdown.zig");
 const Types = @import("types.zig");
 const support = @import("builder_support.zig");
+const tactic = @import("../tactic/api.zig");
 
 const DocumentId = Types.DocumentId;
 const BinderDecl = Types.BinderDecl;
@@ -40,12 +41,14 @@ pub fn indexSignature(
 /// Index a declaration's annotations: the rules, terms and sorts they name,
 /// and the declaration's own binders. A `@view` declares binders of its
 /// own; one named like a rule binder stands for it. The `@recover` and
-/// `@abstract` lines after a `@view` name its binders.
+/// `@abstract` lines after a `@view` name its binders. A tactic provider's
+/// directive says itself which binders it names (`Directive.binder_names`).
 pub fn indexAnnotations(
     self: anytype,
     document: DocumentId,
     decl_index: usize,
     annotations: []const []const u8,
+    directives: []const tactic.Directive,
 ) !void {
     const binders = self.declarations.items[decl_index].binders;
     var view: []const BinderDecl = &.{};
@@ -70,6 +73,11 @@ pub fn indexAnnotations(
             std.mem.eql(u8, directive, "@abstract"))
         {
             try indexViewArgs(self, document, args, decl_index, view);
+        } else for (directives) |provided| {
+            if (!std.mem.eql(u8, directive, provided.name)) continue;
+            const names = provided.binder_names orelse break;
+            if (names(args)) |named| try indexViewArgs(self, document, named, decl_index, binders);
+            break;
         }
     }
 }

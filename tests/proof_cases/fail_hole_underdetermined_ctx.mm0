@@ -4,6 +4,7 @@ provable sort wff;
 sort ctx;
 
 term hyp (a: wff): ctx;
+--| @auto judgement a
 term nd (g: ctx) (a: wff): wff;
 
 axiom ax_ctx (g: ctx) (a: wff): $ nd g a $;

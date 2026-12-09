@@ -61,6 +61,7 @@ axiom eq_tm_sym (s t: tm): $ s ≈ t $ > $ t ≈ s $;
 
 term has_ty (t: tm) (A: ty): jdg;
 infixl has_ty: $:$ prec 12;
+--| @auto judgement J
 term nd (g: ctx) (J: jdg): jdg;
 infixl nd: $⊢$ prec 0;
 

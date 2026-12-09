@@ -30,6 +30,7 @@ term emp: ctx; notation emp: ctx = ($_$:max);
 --| @acui ctx_assoc _ emp _
 term join (g h: ctx): ctx; infixl join: $,$ prec 5;
 term hyp (a: wff): ctx; coercion hyp: wff > ctx;
+--| @auto judgement a
 term nd (g: ctx) (a: wff): seq;
 infixl nd: $|-$ prec 0;
 infixl nd: $⊢$ prec 0;

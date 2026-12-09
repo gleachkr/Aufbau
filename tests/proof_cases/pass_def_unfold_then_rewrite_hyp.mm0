@@ -25,6 +25,7 @@ notation sb_f {x: mor} (t: mor x) (p: wff x): wff =
 
 notation emp: ctx = ($_$:max);
 
+--| @auto judgement a
 term nd (g: ctx) (a: wff): wff;
 infixl nd: $|-$ prec 0;
 

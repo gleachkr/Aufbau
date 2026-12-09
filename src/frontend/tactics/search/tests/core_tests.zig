@@ -34,6 +34,7 @@ const nd_rules =
     \\infixl join: $,$ prec 5;
     \\term hyp (a: wff): ctx;
     \\coercion hyp: wff > ctx;
+    \\--| @auto judgement a
     \\term nd (g: ctx) (a: wff): wff;
     \\infixl nd: $⊢$ prec 1;
     \\--| @relation wff bi biid bitr bisym mpbi
@@ -858,21 +859,24 @@ test "the search core unfolds a rule's definition to match a goal" {
 
 // `all_p` stated by an axiom: proving `∀ x P x` from it unfolds the
 // axiom's conclusion, whose dummy the core has no binder for
-// (`Terms.unfoldTemplate`). Once the search relaxes, the core goes around
-// it: `imp_elim` cuts `all_p → P u`, a premise only a rule closes.
+// (`Terms.unfoldTemplate`). The way around is a cut, `imp_elim` on
+// `all_p → P u` with `all_p` read off the axiom. That needs `imp_elim`'s
+// premise `g ⊢ ?a` proved first, and a premise that states nothing waits
+// for the sibling `g ⊢ ?a → P u` that holds its unknown; nothing fixes it
+// there, so the search misses.
 const all_p_axiom =
     "def all_p {.y: obj}: wff = $ ∀ y P y $;\n" ++
     "axiom all_p_ax (g: ctx): $ g ⊢ all_p $;\n" ++
     "theorem all_p_x {x: obj}: $ ∅ ⊢ ∀ x P x ∧ ∀ x P x $;\n";
 
-test "a goal that needs a rule's definition with a dummy unfolded is proved through a cut" {
+test "a goal that needs a rule's definition with a dummy unfolded is missed" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var counters = types.SearchCounters{};
     var suggestions = try ndFolSearch(&arena, all_p_axiom, "all_p_x", "∅ ⊢ ∀ x P x ∧ ∀ x P x", &counters, .{});
     defer suggestions.deinit();
 
-    try std.testing.expect(suggestions.items.len > 0);
+    try std.testing.expectEqual(@as(usize, 0), suggestions.items.len);
     try std.testing.expectEqual(@as(usize, 0), counters.core_rejects);
 }
 
@@ -2300,4 +2304,76 @@ test "a definition's dummy takes a theorem's bound variable when its sort has no
         "all_elim [all_elim (t := $ u $, p := $ ∀ a (pair f b = pair f a → b = a) $) [#1]]",
     });
     try std.testing.expectEqual(@as(usize, 0), counters.core_rejects);
+}
+
+const mp_rules =
+    \\delimiter $ ( ) $;
+    \\strict provable sort wff;
+    \\term im (a b: wff): wff; infixr im: $→$ prec 25;
+    \\term an (a b: wff): wff; infixl an: $∧$ prec 35;
+    \\term A: wff;
+    \\term B: wff;
+    \\term C: wff;
+    \\axiom mp (a b: wff): $ a → b $ > $ a $ > $ b $;
+    \\
+;
+
+fn hilbertSearch(
+    arena: *std.heap.ArenaAllocator,
+    comptime theory: []const u8,
+    comptime proof: []const u8,
+) !types.SourceSuggestions {
+    return suggestionsAtNeedle(arena, mp_rules ++ theory, proof, "auto?", .{
+        .generate = .{ .enabled = true },
+    });
+}
+
+test "a lemma that implies is tried at the goals it concludes, as modus ponens on it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var suggestions = try hilbertSearch(&arena,
+        \\axiom abc: $ A → B → C $;
+        \\theorem thm: $ A $ > $ B $ > $ C $;
+    ,
+        \\thm
+        \\---
+        \\l1: $ C $ by auto?
+    );
+    defer suggestions.deinit();
+    try expectOffered(suggestions.items, &.{"mp [mp [abc [], #1], #2]"});
+}
+
+test "a lemma that eliminates is applied to the facts in hand" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var suggestions = try hilbertSearch(&arena,
+        \\axiom an_left (a b: wff): $ a ∧ b → a $;
+        \\axiom ab: $ A → B $;
+        \\theorem thm: $ A ∧ C $ > $ B $;
+    ,
+        \\thm
+        \\---
+        \\l1: $ B $ by auto?
+    );
+    defer suggestions.deinit();
+    try expectOffered(suggestions.items, &.{"mp [ab [], mp [an_left [], #1]]"});
+}
+
+test "under a judgement a lemma that implies is tried at the goals it concludes" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var counters = types.SearchCounters{};
+    var suggestions = try search(&arena,
+        \\term A: wff;
+        \\term B: wff;
+        \\axiom imp_elim (g h: ctx) (a b: wff): $ g ⊢ a → b $ > $ h ⊢ a $ > $ g , h ⊢ b $;
+        \\axiom ab: $ ∅ ⊢ A → B $;
+        \\theorem thm (g: ctx): $ g ⊢ A $ > $ g ⊢ B $;
+    ,
+        \\thm
+        \\---
+        \\l1: $ g ⊢ B $ by auto?
+    , &counters);
+    defer suggestions.deinit();
+    try expectOffered(suggestions.items, &.{"imp_elim [ab [], #1]"});
 }

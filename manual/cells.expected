@@ -35,6 +35,7 @@ powering-search.md cell1: ok after search
 powering-search.md cell2: ok after search
 powering-search.md cell3: ok after search
 powering-search.md cell4: ok after search
+powering-search.md cell5: ok after search
 programs-and-correctness.md doc:hoare: ok
 proof-blocks-and-lines.md doc:blocks: ok
 proof-blocks-and-lines.md cell1: sorry

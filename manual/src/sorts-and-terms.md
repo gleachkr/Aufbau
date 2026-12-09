@@ -137,6 +137,7 @@ provable sort wff;
 sort ctx;
 term hyp (a: wff): ctx;
 coercion hyp: wff > ctx;
+--| @auto judgement a
 term nd (g: ctx) (a: wff): wff;
 axiom ax (a: wff): $ nd a a $;
 ```

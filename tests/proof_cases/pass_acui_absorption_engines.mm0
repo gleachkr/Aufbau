@@ -26,6 +26,7 @@ axiom ctx_unit (g: ctx): $ ctx_eq (emp , g) g $;
 --| @congr
 axiom join_congr (g1 g2 h1 h2: ctx):
   $ ctx_eq g1 g2 $ > $ ctx_eq h1 h2 $ > $ ctx_eq (g1 , h1) (g2 , h2) $;
+--| @auto judgement a
 term seq (g: ctx) (a: wff): wff; infixl seq: $=>$ prec 0;
 --| @congr
 axiom seq_congr (g h: ctx) (a b: wff):

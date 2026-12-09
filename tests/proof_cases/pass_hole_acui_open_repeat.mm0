@@ -33,6 +33,7 @@ sort obj;
 term P (a: obj): ctx;
 term E (a b: obj): ctx;
 term mem (a: obj): wff;
+--| @auto judgement c
 term pf (g: ctx) (c: wff): wff;
 
 --| @congr

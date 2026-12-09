@@ -9,6 +9,7 @@ const model = @import("model.zig");
 const completion = @import("completion.zig");
 const notation = @import("notation.zig");
 const support = @import("builder_support.zig");
+const tactic = @import("../tactic/api.zig");
 
 const DocumentId = Types.DocumentId;
 const SourceRange = Types.SourceRange;
@@ -188,8 +189,11 @@ pub const Builder = struct {
     }
 
     fn indexPendingAnnotations(self: *Builder, document: DocumentId) !void {
+        if (self.pending_annotations.items.len == 0) return;
+        var registry = try tactic.Registry.initBuiltin(self.allocator);
+        defer registry.deinit();
         for (self.pending_annotations.items) |pending| {
-            try self.indexAnnotations(document, pending.decl_index, pending.annotations);
+            try self.indexAnnotations(document, pending.decl_index, pending.annotations, registry.directives.items);
         }
         self.pending_annotations.clearRetainingCapacity();
     }

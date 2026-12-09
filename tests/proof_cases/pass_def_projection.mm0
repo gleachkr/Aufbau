@@ -2,6 +2,7 @@ delimiter $ ( ) $;
 provable sort wff;
 sort ctx;
 term and (a b: wff): wff; infixr and: $/\$ prec 30;
+--| @auto judgement a
 term nd (g: ctx) (a: wff): wff; infixl nd: $|-$ prec 0;
 
 -- Defs whose bodies unfold to a bare argument: def compression must not

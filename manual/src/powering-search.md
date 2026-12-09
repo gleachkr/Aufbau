@@ -132,6 +132,59 @@ A search that the work budget stops has usually not got that far. Its
 failure report then suggests `auto? (cuts: 1)`, which searches without the
 restriction from the start.
 
+## `@auto judgement`: what the turnstile states
+
+A theory with contexts states each theorem under one: `g ⊢ a` says that `a`
+holds under `g`. `@auto judgement` goes on the term that does this and names
+the arguments that are the statement. Every other argument is context. The
+preludes of this manual carry the mark:
+
+```mm0
+--| @auto judgement a
+term nd (g: ctx) (a: wff): seq;
+```
+
+The mark lets search tell a premise that states something from one that
+states nothing. Only a disjunction meets `or_elim`'s premise `g ⊢ a ∨ b`.
+Every fact meets `imp_elim`'s premise `h ⊢ a` while `a` is unknown. Search
+treats a premise that states nothing in two ways.
+
+- It proves such a premise after a sibling premise that states something
+  about the same unknown: for `imp_elim`, the implication first, then its
+  antecedent.
+- It applies a rule like `imp_elim` ahead of time to every rule and lemma
+  whose conclusion fits the premise that states something. From a lemma
+  `_ ⊢ A → B` this gives the derived rule "from `h ⊢ A`, conclude
+  `h ⊢ B`", which a goal `h ⊢ B` tries directly.
+
+```aufbau-proof prelude=nd-base,nd-rules
+@@mm0
+term A: wff; term B: wff; term C: wff;
+axiom ab: $ _ ⊢ A → B $;
+axiom bc: $ _ ⊢ B → C $;
+@@auf
+lemma use: $ _ ⊢ A $ > $ _ ⊢ C $
+----
+l1: $ _ ⊢ C $ by auto?
+```
+
+The suggestion is `imp_elim [bc [], imp_elim [ab [], #1]]`. The proof
+applies the theory's own rules, with each lemma as the implication.
+
+A derived rule that concludes an unknown statement from one premise is an
+elimination: a lemma `_ ⊢ a ∧ b → a` gives "from `h ⊢ a ∧ b`, conclude
+`h ⊢ a`". Search applies these to the facts in hand once, before it
+starts, and never at a goal.
+
+[Forward search](#auto-forward) reads the mark as well: it takes a derived
+fact `g ⊢ a` to state `a`, which lets it tell a fact that restates
+something already written from one that says something new.
+
+The annotation takes one or more argument names, each once, none a bound
+variable. A theory whose theorems are bare formulas needs no mark: there a
+bare unknown, such as the premise `a` of modus ponens, is what states
+nothing.
+
 ## `@auto forward`
 
 Use `@auto forward` for **elimination rules** and other rules that extract

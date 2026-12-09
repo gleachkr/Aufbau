@@ -103,6 +103,7 @@ pub fn generateTopLevel(
         .pool_theorem = theorem,
         .pool = try session.getReferencePool(theorem, counters),
         .derived = if (derived_pool) |*dpool| dpool else null,
+        .forward = options.forward,
         .goal = goal,
         .outline = outline,
         .accept = accept,

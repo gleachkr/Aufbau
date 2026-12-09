@@ -6,6 +6,7 @@ sort ctx;
 term emp: ctx;
 term cons (g: ctx) (a: wff): ctx;
 infixl cons: $,$ prec 5;
+--| @auto judgement a
 term pf (g: ctx) (a: wff): wff;
 infixl pf: $|-$ prec 2;
 term imp (a b: wff): wff;

@@ -609,12 +609,16 @@ axiom rim ...              -- an invertible step, taken without alternatives
 Each `@auto` line names exactly one mode — `forward`, `eager` (with an
 optional priority), or `bridge`; anything else on that line is a compile
 error. The modes are *per line*, not per rule: a rule may carry several
-`@auto` lines.
+`@auto` lines. One more mode, `judgement`, goes on a term, not a rule:
+it marks the theory's turnstile (see below).
 
 Enrollment is **entirely manual** — there is no automatic classifier that
-guesses which rules to promote. Annotating a rule never affects
-*validity* (every proposed line is still re-checked); it only changes
-*what the search will try*.
+guesses which rules to promote. What the search does with a rule
+unannotated follows from the rule's statement alone (see
+[Implications applied ahead of time](#implications-applied-ahead-of-time)
+and [Rules the goal does not determine](#rules-the-goal-does-not-determine)).
+Annotating a rule never affects *validity* (every proposed line is still
+re-checked); it only changes *what the search will try*.
 
 ### `@auto forward` — enrich the fact pool first
 
@@ -660,7 +664,12 @@ test on what each new fact *says*. A fact is kept when its statement
 already occurs in the facts saturation started from: as a subformula of
 one of them, as what a definition in one of them stands for, or as a
 subformula under a quantifier taken at a term written in them (from
-`∀ x (p x → q x)` and `p c`, the statement `q c`). A fact that states
+`∀ x (p x → q x)` and `p c`, the statement `q c`). A relation among terms
+that were written occurs too: `a = c`, from `a = b` and `b = c`, is not a
+new statement, where a connective over formulas (`p ∧ q`) is. A formula
+here is anything of a `provable` sort, or of the sort a marked judgement
+states (see [`@auto judgement`](#auto-judgement--say-what-the-turnstile-states)).
+A fact that states
 something else is kept too, but only three such facts may follow one
 another: the next fact on that derivation must state something that
 occurs, and the count then starts again. So a rule that feeds its own new
@@ -672,6 +681,85 @@ written do not stop at all. The three is `auto?`'s `new:` parameter:
 Forward saturation is charged to the same work budget as the rest of the
 search. If the budget runs out during it, the miss report says that
 forward saturation stopped before reaching a fixpoint.
+
+### `@auto judgement` — say what the turnstile states
+
+A theory with contexts states its theorems under one: `g ⊢ p` says that
+`p` holds under `g`. Mark the term that does this, and name the arguments
+that are the statement. Every other argument is context:
+
+```mm0
+--| @auto judgement p
+term nd (g: ctx) (p: wff): wff;
+infixl nd: $⊢$ prec 0;
+```
+
+The mark lets the search tell a premise that states something from one
+that states nothing. Only a disjunction meets the premise `g ⊢ a ∨ b`.
+Every fact meets the premise `g ⊢ a` while `a` is unknown, as every fact
+meets the bare premise `a` of modus ponens in a theory without contexts.
+A theory whose theorems are bare formulas needs no mark.
+
+Forward saturation reads the mark too. Its test on what a fact says
+(above) takes a fact `g ⊢ p` to state `p`, under a context that must be
+made of assumptions already written. Without the mark the whole of
+`g ⊢ p` is the statement, and that is seldom written anywhere. The mark
+also tells the test which sort holds formulas when the judgement has a
+sort of its own (`term nd (g: ctx) (p: wff): seq`).
+
+The annotation takes one or more argument names, each once, none a bound
+variable. A term may be marked whatever its sort.
+
+### Implications applied ahead of time
+
+Modus ponens, backward from a goal `b`, asks for `a → b` and `a` with
+`a` unknown:
+
+```mm0
+axiom mp (a b: wff): $ a → b $ > $ a $ > $ b $;
+axiom imp_elim (g h: ctx) (a b: wff): $ g ⊢ a → b $ > $ h ⊢ a $ > $ g , h ⊢ b $;
+```
+
+The premise `a` (or `h ⊢ a`) states nothing, and a search that starts on
+it guesses. The search treats a premise that states nothing in two ways.
+
+**Order.** Such a premise waits for a sibling premise that states
+something about its unknown. A rule with such a premise also ranks
+behind the rules whose premises the facts in hand fit.
+
+**Combination.** A rule is *mp-like* when
+
+- one premise states nothing, and the conclusion does not fix it;
+- exactly one other premise states something and mentions that unknown
+  (the *major* premise, `a → b`);
+- the conclusion states less than the major does (`b` against `a → b`):
+  it is smaller, and no unknown occurs in it more often;
+- no binder is a bound variable.
+
+The search applies an mp-like rule, before it starts, to every rule and
+lemma whose conclusion fits the major. From a lemma `A → B` it gets the
+rule "from `A`, conclude `B`", which a goal of the form `B` tries
+directly. A lemma `A → B → C` gives "from `A` and `B`, conclude `C`".
+The proof `auto?` writes applies the theory's own rules: modus ponens,
+with the lemma as its major premise.
+
+What a combination is used for follows from what it concludes:
+
+- One that concludes a definite statement is a rule goals try. The
+  exception is a combination with a premise that mentions a formula the
+  conclusion does not fix (`A → B` and `B → C` giving `A → C`): that
+  would be a cut on `B`, so the lemma is applied as written instead.
+- One that concludes no definite statement and has one premise is an
+  elimination: from `∀ x p` it gives `[t/x] p` for any `t`. The search
+  applies it forward to the facts in hand, once, before it starts, and
+  never at a goal. It stops as `@auto forward` rules do, and `new:`
+  bounds it the same way.
+- Any other is left out: a conclusion that states nothing over several
+  premises is a case split.
+
+Nothing here is annotated beyond `@auto judgement`: which rules are
+mp-like, their major premises and the three uses follow from the rules'
+statements.
 
 ### Rules the goal does not determine
 
@@ -717,7 +805,10 @@ axiom or_elim (g h k: ctx) (a b c: wff):
 case-splits on a disjunction already in hand rather than on every formula
 it could guess. Only after that search has run out of proofs at every
 depth does the core search once more without the limit, unless the call
-asks for that from the start with `cuts: 1`.
+asks for that from the start with `cuts: 1`. A rule like modus ponens,
+whose cut is all that one of its premises states, is also applied ahead
+of time to the lemmas that fit its other premise (see
+[Implications applied ahead of time](#implications-applied-ahead-of-time)).
 
 The rule of thumb for annotations is *forward ⟺ elimination*. The
 mistake to avoid is `@auto forward` on an introduction rule: it just

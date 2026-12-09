@@ -8,6 +8,7 @@ term emp: ctx;
 term join (g h: ctx): ctx;
 infixl join: $,$ prec 5;
 term atom: wff;
+--| @auto judgement a
 term seq (g: ctx) (a: wff): wff;
 infixl seq: $⇒$ prec 0;
 

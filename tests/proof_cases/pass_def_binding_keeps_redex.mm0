@@ -17,6 +17,7 @@ coercion cv: set > class;
 term welc (a: set) (A: class): fml;
 infixl welc: $ec$ prec 50;
 term emp: hyps;
+--| @auto judgement p
 term nd (G: hyps) (p: fml): wff;
 infixl nd: $=>$ prec 0;
 term hyps_eq (G H: hyps): wff;

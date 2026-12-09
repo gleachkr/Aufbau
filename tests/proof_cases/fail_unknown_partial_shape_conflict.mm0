@@ -15,6 +15,7 @@ term emp: ctx;
 --| @acui ctx_assoc ctx_comm emp ctx_idem
 term join (g h: ctx): ctx;
 term hyp (a: wff): ctx;
+--| @auto judgement a
 term nd (g: ctx) (a: wff): wff;
 term all {x: set} (p: wff x): wff;
 prefix all: $A.$ prec 41;

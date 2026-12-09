@@ -65,6 +65,7 @@ term pd (a: tm): wff;
 axiom pd_congr (a b: tm) (h: $ a = b $): $ iff (pd a) (pd b) $;
 term hyp (a: wff): ctx;
 coercion hyp: wff > ctx;
+--| @auto judgement a
 term nd (g: ctx) (a: wff): wff;
 infixl nd: $|-$ prec 0;
 

@@ -2,6 +2,7 @@
 import "ctx.mm0";
 import "iff.mm0";
 
+--| @auto judgement a
 term seq (g: ctx) (a: wff): wff;
 infixl seq: $⇒$ prec 0;
 

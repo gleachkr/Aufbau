@@ -106,7 +106,7 @@ pub fn saturate(
         .options = options,
         .budget = budget,
         .counters = counters,
-        .occurs = try Occurs.init(context, theorem),
+        .occurs = Occurs.init(context, theorem),
         .store = &result.store,
         .arena = result.arena.allocator(),
         .scratch = context.allocator,

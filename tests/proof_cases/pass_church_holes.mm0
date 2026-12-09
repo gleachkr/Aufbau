@@ -186,6 +186,7 @@ term join (g h: ctx): ctx;
 infixl join: $,$ prec 1;
 term hyp (P: wff): ctx;
 coercion hyp: wff > ctx;
+--| @auto judgement P
 term nd (g: ctx) (P: wff): wff;
 infixr nd: $⊩$ prec 0;
 

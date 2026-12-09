@@ -16,6 +16,7 @@ infixl comp: $o$ prec 35;
 
 notation emp: ctx = ($_$:max);
 
+--| @auto judgement a
 term nd (g: ctx) (a: wff): wff;
 infixl nd: $|- $ prec 0;
 

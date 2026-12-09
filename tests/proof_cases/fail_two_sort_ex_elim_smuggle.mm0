@@ -38,6 +38,7 @@ notation sb_f {x: var} (t: tm x) (p: wff x): wff =
 
 notation emp: ctx = ($_$:max);
 
+--| @auto judgement p
 term nd (g: ctx) (p: wff): wff;
 infixl nd: $⊢$ prec 0;
 

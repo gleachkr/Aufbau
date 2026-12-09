@@ -7,6 +7,22 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Added
 
+- `@auto judgement` marks the term a theory states its theorems with
+  under a context, and names the arguments that are the statement:
+  `--| @auto judgement p` above `term nd (g: ctx) (p: wff): wff;`.
+  `auto?` then reads a premise `g ⊢ a` with `a` unknown as stating
+  nothing, as it reads the bare premise `a` of modus ponens. Forward
+  saturation reads what a fact `g ⊢ p` states off the mark as well; it
+  took any term with an `@acui` context argument for a judgement before,
+  so a theory with contexts needs the mark to keep long forward chains.
+- `auto?` proves a premise that states nothing after the sibling premise
+  that fixes it, and applies a rule like modus ponens ahead of time to
+  each rule and lemma whose conclusion fits its major premise. A lemma
+  `A → B` is tried at goals of the form `B` and leaves `A` to prove. A
+  lemma that eliminates (`∀ x p → [t/x] p`) is applied to the facts in
+  hand before the search. The proofs found apply the theory's own
+  rules. `docs/proof_search.md` has two new sections, *`@auto
+  judgement`* and *Implications applied ahead of time*.
 - `auto?` takes a `cuts` parameter. `auto? (cuts: 1)` starts the search
   without its limit on goals that hold an unchosen cut, which a search
   otherwise lifts only once it has run out of proofs to try under it.
