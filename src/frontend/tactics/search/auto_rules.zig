@@ -1,10 +1,49 @@
 //! The `@auto` directive and what it records: how `auto?` may use a rule,
-//! and which terms are the theory's judgements.
+//! which terms are the theory's judgements, and which parts of a goal a
+//! rule with no premises is stated for.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const tactic = @import("../../tactic/api.zig");
 const hasPremiseOnlyBinder = @import("../../rules.zig").hasPremiseOnlyBinder;
+const ExprId = @import("../../expr.zig").ExprId;
+const TheoremContext = @import("../../expr.zig").TheoremContext;
+const GlobalEnv = @import("../../env.zig").GlobalEnv;
+const RuleDecl = @import("../../env.zig").RuleDecl;
+
+/// An `@auto trigger` pattern: a term over patterns, a binder of the rule,
+/// which takes what stands in its place, or `_`, which takes anything.
+pub const Pattern = union(enum) {
+    wildcard,
+    binder: usize,
+    app: App,
+
+    pub const App = struct { term_id: u32, args: []const Pattern };
+
+    /// Whether `expr` is an instance. The binders the pattern names are
+    /// read into `bindings`; one named twice must stand for one expression.
+    pub fn matches(self: Pattern, theorem: *const TheoremContext, expr: ExprId, bindings: []?ExprId) bool {
+        switch (self) {
+            .wildcard => return true,
+            .binder => |idx| {
+                if (bindings[idx]) |known| return known == expr;
+                bindings[idx] = expr;
+                return true;
+            },
+            .app => |pattern| {
+                const app = switch (theorem.interner.node(expr).*) {
+                    .app => |app| app,
+                    else => return false,
+                };
+                if (app.term_id != pattern.term_id or app.args.len != pattern.args.len) return false;
+                for (pattern.args, app.args) |child, arg| {
+                    if (!child.matches(theorem, arg, bindings)) return false;
+                }
+                return true;
+            },
+        }
+    }
+};
 
 /// A theory's `@auto` rules, by rule id.
 pub const AutoRules = struct {
@@ -26,6 +65,11 @@ pub const AutoRules = struct {
     /// by term id; the value is the statement arguments as a bit mask,
     /// never zero.
     judgements: std.AutoHashMapUnmanaged(u32, u64) = .empty,
+    /// `@auto trigger`: a rule with no premises, and the patterns whose
+    /// instances in a goal it is stated for (`ax`'s `(hyp a)`: every
+    /// member `a` of a context gives `a ⊢ a`). Those statements are what
+    /// forward rules start from at that goal.
+    triggers: std.AutoHashMapUnmanaged(u32, std.ArrayListUnmanaged(Pattern)) = .empty,
 
     pub const state_spec = tactic.stateSpec(AutoRules);
 
@@ -38,7 +82,13 @@ pub const AutoRules = struct {
     }
 
     pub fn clone(self: *const AutoRules, allocator: Allocator) Allocator.Error!AutoRules {
+        var triggers: std.AutoHashMapUnmanaged(u32, std.ArrayListUnmanaged(Pattern)) = .empty;
+        var lists = self.triggers.iterator();
+        while (lists.next()) |entry| {
+            try triggers.put(allocator, entry.key_ptr.*, try entry.value_ptr.clone(allocator));
+        }
         return .{
+            .triggers = triggers,
             .forward = try self.forward.clone(allocator),
             .eager = try self.eager.clone(allocator),
             .bridge = try self.bridge.clone(allocator),
@@ -68,6 +118,10 @@ pub const AutoRules = struct {
         return self.bridge.contains(rule_id);
     }
 
+    pub fn triggerCount(self: *const AutoRules) usize {
+        return self.triggers.count();
+    }
+
     /// The statement arguments of term `term_id` as a bit mask, when it
     /// is an `@auto judgement`.
     pub fn statementArgs(self: *const AutoRules, term_id: u32) ?u64 {
@@ -81,13 +135,22 @@ pub const directive: tactic.Directive = .{
     .term = true,
     .assertion = true,
     .binder_names = binderNames,
+    .pattern = triggerPattern,
     .handle = handle,
 };
 
-/// `@auto judgement` names its term's arguments; the other modes name
-/// nothing.
+/// `@auto judgement` names its term's arguments.
 fn binderNames(args: []const u8) ?[]const u8 {
-    const mode = "judgement";
+    return afterMode(args, "judgement");
+}
+
+/// `@auto trigger` takes a pattern.
+fn triggerPattern(args: []const u8) ?[]const u8 {
+    return afterMode(args, "trigger");
+}
+
+/// What follows `mode` in `args`, when that is its mode.
+fn afterMode(args: []const u8, mode: []const u8) ?[]const u8 {
     const text = std.mem.trimStart(u8, args, " \t");
     if (!std.mem.startsWith(u8, text, mode)) return null;
     const rest = text[mode.len..];
@@ -107,6 +170,7 @@ fn handle(_: ?*anyopaque, site: *const tactic.DirectiveSite) anyerror!void {
     }
     if (site.attach != .assertion) return error.InvalidAutoAnnotation;
     if (std.mem.eql(u8, mode, "eager")) return handleEager(rules, site, &iter);
+    if (std.mem.eql(u8, mode, "trigger")) return handleTrigger(rules, site, iter.rest());
     if (iter.next() != null) return error.InvalidAutoAnnotation;
     if (std.mem.eql(u8, mode, "forward")) {
         const rule_id = site.env.getRuleId(site.name) orelse return;
@@ -179,4 +243,119 @@ fn handleEager(
         return error.EagerRuleDefersWitness;
     }
     try rules.eager.put(site.states.allocator, rule_id, priority);
+}
+
+/// `@auto trigger PATTERN`: the rule, which has no premises, is stated for
+/// each instance of the pattern in a goal. The pattern is written in
+/// prefix form over term names, the rule's binder names and `_`:
+/// `(hyp a)`, `(imp a _)`. A binder the pattern does not name takes the
+/// unit of its sort's `@acui` term, so it must have one. What the rule
+/// states of the instances is what forward rules start from at that goal.
+fn handleTrigger(rules: *AutoRules, site: *const tactic.DirectiveSite, text: []const u8) !void {
+    const env = site.env;
+    const rule_id = env.getRuleId(site.name) orelse return;
+    const rule = &env.rules.items[rule_id];
+    if (rule.hyps.len != 0) return error.TriggerRuleHasHypotheses;
+    const allocator = site.states.allocator;
+
+    var tokens = PatternTokens{ .text = text };
+    const pattern = try parsePattern(allocator, env, rule, &tokens);
+    if (tokens.next() != null) return error.InvalidTriggerAnnotation;
+    // A lone binder or `_` would fit every part of a goal.
+    if (pattern != .app) return error.InvalidTriggerAnnotation;
+
+    const named = try allocator.alloc(bool, rule.args.len);
+    defer allocator.free(named);
+    @memset(named, false);
+    try checkPattern(env, rule, pattern.app, named);
+    for (rule.args, named) |arg, is_named| {
+        if (is_named) continue;
+        if (arg.bound or !hasUnit(site, arg.sort_name)) return error.TriggerBinderNotGround;
+    }
+
+    const gop = try rules.triggers.getOrPut(allocator, rule_id);
+    if (!gop.found_existing) gop.value_ptr.* = .empty;
+    try gop.value_ptr.append(allocator, pattern);
+}
+
+/// The tokens of a pattern: `(`, `)`, and the names between.
+const PatternTokens = struct {
+    text: []const u8,
+    pos: usize = 0,
+
+    fn next(self: *PatternTokens) ?[]const u8 {
+        while (self.pos < self.text.len and std.ascii.isWhitespace(self.text[self.pos])) self.pos += 1;
+        if (self.pos >= self.text.len) return null;
+        const start = self.pos;
+        if (self.text[start] == '(' or self.text[start] == ')') {
+            self.pos += 1;
+            return self.text[start..self.pos];
+        }
+        while (self.pos < self.text.len) : (self.pos += 1) {
+            const ch = self.text[self.pos];
+            if (std.ascii.isWhitespace(ch) or ch == '(' or ch == ')') break;
+        }
+        return self.text[start..self.pos];
+    }
+};
+
+/// One pattern. A term takes as many patterns as it has arguments.
+fn parsePattern(
+    allocator: Allocator,
+    env: *const GlobalEnv,
+    rule: *const RuleDecl,
+    tokens: *PatternTokens,
+) anyerror!Pattern {
+    const token = tokens.next() orelse return error.InvalidTriggerAnnotation;
+    if (std.mem.eql(u8, token, ")")) return error.InvalidTriggerAnnotation;
+    if (std.mem.eql(u8, token, "_")) return .wildcard;
+    if (!std.mem.eql(u8, token, "(")) {
+        for (rule.arg_names, 0..) |arg_name, idx| {
+            if (std.mem.eql(u8, arg_name orelse continue, token)) return .{ .binder = idx };
+        }
+        return error.UnknownTriggerBinder;
+    }
+    const name = tokens.next() orelse return error.InvalidTriggerAnnotation;
+    const term_id = env.term_names.get(name) orelse return error.UnknownTriggerTerm;
+    const term = &env.terms.items[term_id];
+    if (!term.available) return error.UnknownTriggerTerm;
+    const args = try allocator.alloc(Pattern, term.args.len);
+    for (args) |*slot| slot.* = try parsePattern(allocator, env, rule, tokens);
+    const close = tokens.next() orelse return error.InvalidTriggerAnnotation;
+    if (!std.mem.eql(u8, close, ")")) return error.InvalidTriggerAnnotation;
+    return .{ .app = .{ .term_id = term_id, .args = args } };
+}
+
+/// Check the sorts of `app`'s arguments, and note in `named` the rule
+/// binders it names. A bound argument of a term takes only `_`: what
+/// stands there is a variable, which is not what a binder of the rule
+/// can be given.
+fn checkPattern(env: *const GlobalEnv, rule: *const RuleDecl, app: Pattern.App, named: []bool) anyerror!void {
+    const term = &env.terms.items[app.term_id];
+    for (term.args, app.args) |term_arg, child| switch (child) {
+        .wildcard => {},
+        .binder => |idx| {
+            if (term_arg.bound) return error.TriggerBoundPosition;
+            if (rule.args[idx].bound) return error.TriggerBinderNotGround;
+            if (!std.mem.eql(u8, rule.args[idx].sort_name, term_arg.sort_name)) return error.TriggerSortMismatch;
+            named[idx] = true;
+        },
+        .app => |child_app| {
+            if (term_arg.bound) return error.TriggerBoundPosition;
+            const child_term = &env.terms.items[child_app.term_id];
+            if (!std.mem.eql(u8, child_term.ret_sort_name, term_arg.sort_name)) return error.TriggerSortMismatch;
+            try checkPattern(env, rule, child_app, named);
+        },
+    };
+}
+
+/// Whether some `@acui` term makes expressions of `sort_name`, and so has
+/// a unit of it.
+fn hasUnit(site: *const tactic.DirectiveSite, sort_name: []const u8) bool {
+    var heads = site.registry.acui_by_head.keyIterator();
+    while (heads.next()) |head| {
+        if (head.* >= site.env.terms.items.len) continue;
+        if (std.mem.eql(u8, site.env.terms.items[head.*].ret_sort_name, sort_name)) return true;
+    }
+    return false;
 }

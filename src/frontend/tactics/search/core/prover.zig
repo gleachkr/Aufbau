@@ -229,6 +229,23 @@ pub const Fact = struct {
     };
 };
 
+/// The facts a goal may be closed with, and their index.
+pub const FactSet = struct {
+    facts: []const Fact,
+    /// Over `facts`, in order.
+    index: *const TermIndex,
+    /// For a query of `index` whose loop starts no other query.
+    scratch: []u64,
+};
+
+/// Gives a goal its facts: those of the goal above (`inherited`), or what
+/// the theory's `@auto trigger` rules and forward rules make of the goal's
+/// own parts (`root.zig` `Seeder`).
+pub const Seeder = struct {
+    ctx: *anyopaque,
+    func: *const fn (ctx: *anyopaque, goal: ExprId, inherited: *const FactSet) Error!*const FactSet,
+};
+
 /// A copy of a fact that leaves binders open, and its wvars in the order
 /// of the fact's.
 const Copy = struct { expr: ExprId, vars: []const ExprId };
@@ -292,6 +309,9 @@ const Goal = struct {
     /// What the line says of the goal's proof; null for a hole, and for
     /// every goal of a search without a plan.
     plan: ?*const Plan = null,
+    /// The facts of the goal it is a premise of, until it is expanded and
+    /// has its own (`Prover.seeder`); null for the root.
+    facts: ?*const FactSet = null,
 };
 
 const PathCell = struct {
@@ -738,11 +758,12 @@ pub const Prover = struct {
     /// taken as dummies (`poolVar`).
     theorem_vars: *NameExprMap,
     catalog: *const Catalog,
-    facts: []const Fact,
-    /// Over `facts`, in order.
-    fact_index: *const TermIndex,
-    /// For a query of `fact_index` whose loop starts no other query.
-    fact_scratch: []u64,
+    /// The facts of the goal being worked on (`tryNext`).
+    facts: *const FactSet,
+    /// The facts of a goal that has none of its own: the pool's, and what
+    /// forward rules derived from them.
+    base: *const FactSet,
+    seeder: ?Seeder = null,
     budget: ?*GlobalBudget,
     close_out: CloseOut,
     /// How deep one branch may nest and how much the run may hold before
@@ -1145,6 +1166,11 @@ pub const Prover = struct {
 
     /// Start on the ways of closing `solving`'s goal (`tryNext`).
     fn expand(self: *Prover, solving: *Solving) Error!Move {
+        const inherited = solving.goal.facts orelse self.base;
+        solving.goal.facts = if (self.seeder) |seeder|
+            try seeder.func(seeder.ctx, solving.goal.expr, inherited)
+        else
+            inherited;
         const goal = solving.goal;
         self.stats.nodes += 1;
         solving.stage = .{ .expanded = .{
@@ -1632,7 +1658,7 @@ pub const Prover = struct {
                         expansion.at = .gates;
                     },
                 } else {
-                    expansion.scratch = try allocator.alloc(u64, self.fact_index.scratchLen());
+                    expansion.scratch = try allocator.alloc(u64, self.facts.index.scratchLen());
                     expansion.at = .facts;
                 }
             },
@@ -1659,10 +1685,10 @@ pub const Prover = struct {
                 const target = expansion.targets[expansion.target];
                 if (expansion.picks == null) {
                     expansion.screen = try self.terms.screen(target);
-                    expansion.picks = self.fact_index.query(self.terms, target, expansion.scratch);
+                    expansion.picks = self.facts.index.query(self.terms, target, expansion.scratch);
                 }
                 while (expansion.picks.?.next()) |n| {
-                    const fact = self.facts[n];
+                    const fact = self.facts.facts[n];
                     if (try self.terms.excludes(expansion.screen, fact.expr, fact.shape)) continue;
                     // Except at the root, whose close by a fact is no proof
                     // line (`CloseOut.tryRoot`).
@@ -1783,9 +1809,9 @@ pub const Prover = struct {
 
     /// Whether some fact might equal `expr` (`Terms.mightEqual`).
     fn factMightEqual(self: *Prover, expr: ExprId) Error!bool {
-        var picks = self.fact_index.query(self.terms, expr, self.fact_scratch);
+        var picks = self.facts.index.query(self.terms, expr, self.facts.scratch);
         while (picks.next()) |n| {
-            if (try self.terms.mightEqual(self.facts[n].expr, expr, .unfolding)) return true;
+            if (try self.terms.mightEqual(self.facts.facts[n].expr, expr, .unfolding)) return true;
         }
         return false;
     }
@@ -2011,7 +2037,7 @@ pub const Prover = struct {
                     open += 1;
                     continue;
                 }
-                for (prover.facts) |fact| {
+                for (prover.facts.facts) |fact| {
                     if (try prover.terms.mightFit(hyp, bindings, fact.expr)) break;
                 } else open += 1;
             }
@@ -2138,6 +2164,7 @@ pub const Prover = struct {
     fn tryNext(self: *Prover, solving: *Solving) Error!Move {
         const expansion = &solving.stage.expanded;
         const applier = &expansion.applier;
+        self.facts = expansion.frame.goal.facts.?;
         while (true) {
             if (expansion.trying) {
                 if (applier.made) |made| {
@@ -2842,6 +2869,7 @@ pub const Prover = struct {
                     .pass = applier.pass,
                     .read = if (applier.plan) |plan| (if (plan.premises[idx] == .hole) applier.read else &.{}) else &.{},
                     .plan = if (applier.plan) |plan| planOf(&plan.premises[idx]) else null,
+                    .facts = applier.frame.goal.facts,
                 } },
                 .next = head,
             };
@@ -2900,9 +2928,9 @@ pub const Prover = struct {
         defer held.deinit(self.allocator);
         for (ranks, exprs) |*rank, expr| {
             rank.* = .{ .class = 1, .cuts = 0, .strict = false };
-            var picks = self.fact_index.query(self.terms, expr, self.fact_scratch);
+            var picks = self.facts.index.query(self.terms, expr, self.facts.scratch);
             while (picks.next()) |n| {
-                const fact = self.facts[n];
+                const fact = self.facts.facts[n];
                 if (try self.terms.mightEqual(fact.expr, expr, .strict)) {
                     rank.* = .{ .class = 0, .cuts = 0, .strict = true };
                     break;

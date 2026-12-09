@@ -89,7 +89,11 @@ pub fn generateTopLevel(
     // `@auto forward` rules.
     var derived_pool: ?types.DerivedPool = null;
     defer if (derived_pool) |*dpool| dpool.deinit();
-    if (AutoRules.of(session.context.provider_states).forwardCount() > 0) {
+    const auto_rules = AutoRules.of(session.context.provider_states);
+    // With `@auto trigger` rules the forward rules start from each goal's
+    // own parts as well: the core runs them itself, goal by goal.
+    const seed = auto_rules.forwardCount() > 0 and auto_rules.triggerCount() > 0;
+    if (auto_rules.forwardCount() > 0 and !seed) {
         derived_pool = try saturateForward(session, theorem, &work_theorem, options, budget_ptr);
     }
 
@@ -104,6 +108,8 @@ pub fn generateTopLevel(
         .pool = try session.getReferencePool(theorem, counters),
         .derived = if (derived_pool) |*dpool| dpool else null,
         .forward = options.forward,
+        .seed = seed,
+        .ref_index = if (seed) try session.getRefIndex(theorem, counters) else null,
         .goal = goal,
         .outline = outline,
         .accept = accept,

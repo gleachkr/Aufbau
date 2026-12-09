@@ -147,6 +147,11 @@ pub const Directive = struct {
     /// finds and renames them. Null when the directive names none, or
     /// this annotation does not.
     binder_names: ?*const fn (args: []const u8) ?[]const u8 = null,
+    /// The part of an annotation's text that is a pattern in prefix form,
+    /// `(TERM child …)`: the name after a `(` is a term's, any other a
+    /// binder's of the annotated declaration. For the editor's index, as
+    /// `binder_names` is.
+    pattern: ?*const fn (args: []const u8) ?[]const u8 = null,
     /// Validate and record one annotation. An error rejects the
     /// declaration.
     handle: *const fn (ctx: ?*anyopaque, site: *const DirectiveSite) anyerror!void,

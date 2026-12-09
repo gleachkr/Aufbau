@@ -8,7 +8,8 @@
 //! unfolding a definition in a goal or fact where its head does not match,
 //! and trying a goal in its `@rewrite` normal form. Its facts are the pool
 //! refs and the ground facts forward saturation derived from them, each
-//! standing for its recipe. A γ witness or cut is a witness variable closed
+//! standing for its recipe. In a theory with `@auto trigger` rules a goal
+//! also has the facts forward rules derive from its own parts (`Seeder`). A γ witness or cut is a witness variable closed
 //! by unification, a δ one (or a definition's dummy) an eigenvariable whose
 //! name waits until the proof needs one (`wvars.zig`). Each hole of a
 //! holey goal is a witness variable too, one the proof fills, and so is
@@ -46,6 +47,10 @@ const SearchCounters = types.SearchCounters;
 const refs_mod = @import("../../../tactic/refs.zig");
 const forward = @import("../forward.zig");
 const Occurs = @import("../forward_occurs.zig").Occurs;
+const AutoRules = @import("../auto_rules.zig").AutoRules;
+const ExprModule = @import("../../../expr.zig");
+const MetaStore = @import("../../../tactic/meta_store.zig").MetaStore;
+const ref_index_mod = @import("../../../tactic/ref_index.zig");
 const candidate_mod = @import("../../../tactic/candidate.zig");
 const catalog_mod = @import("./catalog.zig");
 const Terms = @import("./terms.zig").Terms;
@@ -97,6 +102,12 @@ pub const Request = struct {
     derived: ?*types.DerivedPool = null,
     /// What stops the forward rules: of the catalog's too (`forwardFacts`).
     forward: types.ForwardOptions = .{},
+    /// Give each goal the facts of its own parts (`Seeder`): set in a
+    /// theory with `@auto trigger` and forward rules, where `derived` is
+    /// null and the core runs the forward rules itself.
+    seed: bool = false,
+    /// The pool's index, for the forward rules the core runs.
+    ref_index: ?*const ref_index_mod.Index = null,
     /// A concrete or holey goal; the core abstains on an implicit one.
     goal: types.Goal,
     /// What the goal's line already says of its proof; the core abstains
@@ -180,11 +191,31 @@ pub fn run(request: Request) !Result {
     }
     var sources: usize = 0;
     const pool_facts = try poolFacts(request, &theorem, &terms, arena.allocator(), &sources);
-    const facts = try forwardFacts(request, &theorem, &terms, &wvars, &catalog, pool_facts, sources, arena.allocator());
-    var fact_index = try TermIndex.init(request.scratch, facts.len);
-    defer fact_index.deinit();
-    for (facts) |fact| try fact_index.addExpr(&terms, fact.expr);
-    const fact_scratch = try arena.allocator().alloc(u64, fact_index.scratchLen());
+    var seeder = Seeder{
+        .request = request,
+        .theorem = &theorem,
+        .terms = &terms,
+        .wvars = &wvars,
+        .catalog = &catalog,
+        .arena = arena.allocator(),
+        .store = MetaStore.init(request.scratch, request.context.env),
+        .pool_facts = pool_facts[0..sources],
+    };
+    defer seeder.deinit();
+    var fact_index: ?TermIndex = null;
+    defer if (fact_index) |*index| index.deinit();
+    var pool_set: prover_mod.FactSet = undefined;
+    const base: *const prover_mod.FactSet = if (request.seed) try seeder.start() else blk: {
+        const facts = try forwardFacts(request, &theorem, &terms, &wvars, &catalog, pool_facts, sources, arena.allocator());
+        fact_index = try TermIndex.init(request.scratch, facts.len);
+        for (facts) |fact| try fact_index.?.addExpr(&terms, fact.expr);
+        pool_set = .{
+            .facts = facts,
+            .index = &fact_index.?,
+            .scratch = try arena.allocator().alloc(u64, fact_index.?.scratchLen()),
+        };
+        break :blk &pool_set;
+    };
     var keys = Keys{
         .allocator = request.scratch,
         .arena = arena.allocator(),
@@ -193,7 +224,7 @@ pub fn run(request: Request) !Result {
         .fact_vars = &.{},
     };
     defer keys.deinit();
-    keys.fact_vars = try factVariables(&keys, facts, arena.allocator());
+    keys.fact_vars = try factVariables(&keys, base.facts, arena.allocator());
 
     // The pool tokens close-out takes join this copy as dummies of the
     // run's theorem (`Prover.poolVar`).
@@ -211,9 +242,9 @@ pub fn run(request: Request) !Result {
         .keys = &keys,
         .theorem_vars = &names,
         .catalog = &catalog,
-        .facts = facts,
-        .fact_index = &fact_index,
-        .fact_scratch = fact_scratch,
+        .facts = base,
+        .base = base,
+        .seeder = if (request.seed) .{ .ctx = &seeder, .func = Seeder.factsFor } else null,
         .budget = request.budget,
         .close_out = .{ .ctx = &close_out, .tryFn = CloseOut.tryRoot },
         .guards = request.guards,
@@ -553,6 +584,346 @@ fn forwardFacts(
     }
     return facts.items;
 }
+
+/// Gives each goal the facts of its own parts (`prover.Seeder`).
+///
+/// A *seed* is what an `@auto trigger` rule states of an instance of one
+/// of its patterns in the goal, the binders the pattern does not name at
+/// their sort's unit: `M ⊢ M` from `ax` with `(hyp a)`, for each member
+/// `M` of a context. A goal's facts are the pool's and what forward rules
+/// derive from the pool and the goal's seeds, which is what the context
+/// yields by eliminations alone. A goal with a part still unknown has no
+/// seeds of its own and keeps the facts of the goal above.
+///
+/// The facts are found once for each set of seeds. A new set takes the
+/// forward pass of the goal above further when that goal's seeds are among
+/// its own, as when a step added a member to the context, and the pool's
+/// pass otherwise (`forward.Saturator.extend`). A derived fact stands for
+/// its proof as steps of the record, so that a fresh variable in it is
+/// named with the rest of the proof.
+const Seeder = struct {
+    request: Request,
+    theorem: *TheoremContext,
+    terms: *Terms,
+    wvars: *WVars,
+    catalog: *const catalog_mod.Catalog,
+    /// The run's: holds the states and their facts.
+    arena: std.mem.Allocator,
+    /// The metas of every pass.
+    store: MetaStore,
+    /// The pool's own facts.
+    pool_facts: []const prover_mod.Fact,
+    /// The first is the pool's, with no seeds.
+    states: std.ArrayListUnmanaged(*State) = .empty,
+    /// By the seeds' keys, in order, each after its length.
+    by_seeds: std.StringHashMapUnmanaged(*State) = .empty,
+    by_set: std.AutoHashMapUnmanaged(*const prover_mod.FactSet, *State) = .empty,
+    /// The unit of a sort, for a binder no pattern names; null for a sort
+    /// with none.
+    units: std.StringHashMapUnmanaged(?ExprId) = .empty,
+
+    const State = struct {
+        sat: forward.Saturator,
+        /// The seeds' keys, sorted.
+        seeds: []const []const u8,
+        /// The pool's facts and the ground facts of `sat`, before the
+        /// catalog's forward rules (`forwardFacts`).
+        kept: []const prover_mod.Fact,
+        index: TermIndex,
+        set: prover_mod.FactSet,
+    };
+
+    const Harvested = struct {
+        seed: forward.Seed,
+        /// The rule and the binders' values.
+        key: []const u8,
+
+        fn before(_: void, a: Harvested, b: Harvested) bool {
+            return std.mem.order(u8, a.key, b.key) == .lt;
+        }
+    };
+
+    fn deinit(self: *Seeder) void {
+        const scratch = self.request.scratch;
+        if (self.request.counters) |c| c.seeded_contexts += self.states.items.len -| 1;
+        for (self.states.items) |state| {
+            state.sat.deinit();
+            state.index.deinit();
+        }
+        self.states.deinit(scratch);
+        self.by_seeds.deinit(scratch);
+        self.by_set.deinit(scratch);
+        self.units.deinit(scratch);
+        self.store.deinit();
+    }
+
+    /// The pool's facts and what forward rules derive from them: the facts
+    /// of a goal with no seeds.
+    fn start(self: *Seeder) !*const prover_mod.FactSet {
+        const request = self.request;
+        try self.states.ensureUnusedCapacity(request.scratch, 1);
+        const state = try self.arena.create(State);
+        state.sat = try forward.Saturator.begin(
+            request.context,
+            self.theorem,
+            request.pool,
+            request.ref_index,
+            request.forward,
+            request.budget,
+            request.counters,
+            &self.store,
+            self.arena,
+        );
+        {
+            errdefer state.sat.deinit();
+            try state.sat.toFixpoint();
+            if (request.counters) |c| {
+                c.derived_ref_count += state.sat.derived.items.len;
+                c.forward_layers_run += state.sat.layers_run;
+                if (state.sat.exhausted) c.forward_saturation_exhausted = true;
+            }
+            state.seeds = &.{};
+            try self.finish(state, null);
+        }
+        self.states.appendAssumeCapacity(state);
+        try self.by_set.put(request.scratch, &state.set, state);
+        try self.by_seeds.put(request.scratch, "", state);
+        return &state.set;
+    }
+
+    fn factsFor(ctx: *anyopaque, goal: ExprId, inherited: *const prover_mod.FactSet) prover_mod.Error!*const prover_mod.FactSet {
+        const self: *Seeder = @ptrCast(@alignCast(ctx));
+        return self.make(goal, inherited) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.SearchBudgetExhausted => error.SearchBudgetExhausted,
+            else => inherited,
+        };
+    }
+
+    fn make(self: *Seeder, goal: ExprId, inherited: *const prover_mod.FactSet) anyerror!*const prover_mod.FactSet {
+        const request = self.request;
+        const scratch = request.scratch;
+        var local = ArenaAllocator.init(scratch);
+        defer local.deinit();
+        const resolved = try self.wvars.deref(goal, null);
+        var open = std.ArrayListUnmanaged(u32).empty;
+        try self.wvars.collectUnbound(local.allocator(), resolved, &open);
+        for (open.items) |idx| if (!self.wvars.isEigen(idx)) return inherited;
+
+        const seeds = try self.harvest(resolved, local.allocator());
+        var key = std.ArrayListUnmanaged(u8).empty;
+        for (seeds) |seed| {
+            try key.appendSlice(local.allocator(), std.mem.asBytes(&@as(u32, @intCast(seed.key.len))));
+            try key.appendSlice(local.allocator(), seed.key);
+        }
+        if (self.by_seeds.get(key.items)) |known| return &known.set;
+
+        const pool_state = self.states.items[0];
+        const above = self.by_set.get(inherited) orelse pool_state;
+        const from = for (above.seeds) |held| {
+            if (!holds(seeds, held)) break pool_state;
+        } else above;
+        var fresh = std.ArrayListUnmanaged(forward.Seed).empty;
+        for (seeds) |seed| {
+            const known = for (from.seeds) |held| {
+                if (std.mem.eql(u8, held, seed.key)) break true;
+            } else false;
+            if (!known) try fresh.append(local.allocator(), seed.seed);
+        }
+
+        const ticks = ExprModule.work_ticks_core;
+        defer if (request.counters) |c| {
+            c.seed_ticks += ExprModule.work_ticks_core -% ticks;
+        };
+        try self.states.ensureUnusedCapacity(scratch, 1);
+        const state = try self.arena.create(State);
+        state.sat = try from.sat.fork();
+        {
+            errdefer state.sat.deinit();
+            try state.sat.extend(fresh.items);
+            if (state.sat.exhausted) return error.SearchBudgetExhausted;
+            const keys = try self.arena.alloc([]const u8, seeds.len);
+            for (keys, seeds) |*out, seed| out.* = try self.arena.dupe(u8, seed.key);
+            state.seeds = keys;
+            try self.finish(state, from);
+        }
+        self.states.appendAssumeCapacity(state);
+        try self.by_set.put(scratch, &state.set, state);
+        try self.by_seeds.put(scratch, try self.arena.dupe(u8, key.items), state);
+        return &state.set;
+    }
+
+    fn holds(seeds: []const Harvested, key: []const u8) bool {
+        for (seeds) |seed| {
+            if (std.mem.eql(u8, seed.key, key)) return true;
+        }
+        return false;
+    }
+
+    /// The seeds of `goal`, sorted by key, each once.
+    fn harvest(self: *Seeder, goal: ExprId, allocator: std.mem.Allocator) ![]const Harvested {
+        const context = self.request.context;
+        const triggers = &AutoRules.of(context.provider_states).triggers;
+        var subterms = std.ArrayListUnmanaged(ExprId).empty;
+        var visited = std.AutoHashMapUnmanaged(ExprId, void).empty;
+        try self.collectApps(goal, allocator, &visited, &subterms);
+        ExprModule.work_ticks_core +%= types.core_wvar_weight * subterms.items.len;
+
+        var out = std.ArrayListUnmanaged(Harvested).empty;
+        const rule_limit = @min(context.available_rule_count, context.env.rules.items.len);
+        for (context.env.rules.items[0..rule_limit], 0..) |*rule, rule_idx| {
+            const rule_id: u32 = @intCast(rule_idx);
+            const patterns = triggers.get(rule_id) orelse continue;
+            for (patterns.items) |pattern| {
+                subterm: for (subterms.items) |subterm| {
+                    const bindings = try allocator.alloc(?ExprId, rule.args.len);
+                    @memset(bindings, null);
+                    if (!pattern.matches(self.theorem, subterm, bindings)) continue;
+                    var key = std.ArrayListUnmanaged(u8).empty;
+                    try key.appendSlice(allocator, std.mem.asBytes(&rule_id));
+                    for (bindings, rule.args) |*binding, arg| {
+                        if (binding.* == null) binding.* = (try self.unitOf(arg.sort_name)) orelse continue :subterm;
+                        try key.appendSlice(allocator, std.mem.asBytes(&binding.*.?));
+                    }
+                    try out.append(allocator, .{ .seed = .{ .rule_id = rule_id, .bindings = bindings }, .key = key.items });
+                }
+            }
+        }
+        std.mem.sort(Harvested, out.items, {}, Harvested.before);
+        var kept: usize = 0;
+        for (out.items) |seed| {
+            if (kept != 0 and std.mem.eql(u8, out.items[kept - 1].key, seed.key)) continue;
+            out.items[kept] = seed;
+            kept += 1;
+        }
+        return out.items[0..kept];
+    }
+
+    /// The applications in `expr`, each once, an application before its
+    /// arguments.
+    fn collectApps(
+        self: *Seeder,
+        expr: ExprId,
+        allocator: std.mem.Allocator,
+        visited: *std.AutoHashMapUnmanaged(ExprId, void),
+        out: *std.ArrayListUnmanaged(ExprId),
+    ) !void {
+        const app = switch (self.theorem.interner.node(expr).*) {
+            .app => |app| app,
+            .variable, .placeholder => return,
+        };
+        if ((try visited.getOrPut(allocator, expr)).found_existing) return;
+        try out.append(allocator, expr);
+        for (app.args) |arg| try self.collectApps(arg, allocator, visited, out);
+    }
+
+    /// The unit of the `@acui` term that makes expressions of `sort_name`,
+    /// the first declared when there are several.
+    fn unitOf(self: *Seeder, sort_name: []const u8) !?ExprId {
+        if (self.units.get(sort_name)) |known| return known;
+        const context = self.request.context;
+        var best: ?u32 = null;
+        var unit_name: []const u8 = undefined;
+        var combiners = context.registry.acui_by_head.iterator();
+        while (combiners.next()) |entry| {
+            const head = entry.key_ptr.*;
+            if (head >= context.env.terms.items.len) continue;
+            if (!std.mem.eql(u8, context.env.terms.items[head].ret_sort_name, sort_name)) continue;
+            if (best == null or head < best.?) {
+                best = head;
+                unit_name = entry.value_ptr.unit_term_name;
+            }
+        }
+        const unit: ?ExprId = if (best == null) null else if (context.env.term_names.get(unit_name)) |unit_id|
+            try self.theorem.interner.internApp(unit_id, &.{})
+        else
+            null;
+        try self.units.put(self.request.scratch, sort_name, unit);
+        return unit;
+    }
+
+    /// Give `state` its facts: those of `from`, the state it was taken
+    /// further from, and the ground facts derived since.
+    fn finish(self: *Seeder, state: *State, from: ?*const State) !void {
+        const request = self.request;
+        const scratch = request.scratch;
+        var local = ArenaAllocator.init(scratch);
+        defer local.deinit();
+        const prior: []const prover_mod.Fact = if (from) |above| above.kept else self.pool_facts;
+        var kept = std.ArrayListUnmanaged(prover_mod.Fact).empty;
+        try kept.appendSlice(self.arena, prior);
+        var stated = std.AutoHashMapUnmanaged(ExprId, void).empty;
+        defer stated.deinit(scratch);
+        for (prior) |fact| try stated.put(scratch, fact.expr, {});
+        const refs = state.sat.derived.items;
+        const first = if (from) |above| above.sat.derived.items.len else 0;
+        for (refs[first..]) |*dref| {
+            // A seed states what its rule closes by itself.
+            if (dref.sources.len == 0 or dref.has_universal_meta) continue;
+            if (!try self.terms.supported(dref.shape)) continue;
+            const canonical = self.terms.canonical(dref.shape) catch |err| switch (err) {
+                error.Unsupported => continue,
+                else => |e| return e,
+            };
+            if ((try stated.getOrPut(scratch, canonical)).found_existing) continue;
+            const node = (try self.nodeOf(refs, dref, local.allocator())) orelse continue;
+            try kept.append(self.arena, .{
+                .expr = canonical,
+                .shape = try self.terms.shape(canonical),
+                .proof = .{ .derived = node },
+            });
+        }
+        state.kept = kept.items;
+        const facts = try forwardFacts(request, self.theorem, self.terms, self.wvars, self.catalog, state.kept, self.pool_facts.len, self.arena);
+        state.index = try TermIndex.init(scratch, facts.len);
+        errdefer state.index.deinit();
+        for (facts) |fact| try state.index.addExpr(self.terms, fact.expr);
+        state.set = .{
+            .facts = facts,
+            .index = &state.index,
+            .scratch = try self.arena.alloc(u64, state.index.scratchLen()),
+        };
+    }
+
+    /// The recipe of `dref` as steps of the proof record, or null when a
+    /// step leaves a binder of its rule without a value.
+    fn nodeOf(self: *Seeder, refs: []const types.DerivedRef, dref: *const types.DerivedRef, scratch: std.mem.Allocator) anyerror!?*const Node {
+        var resolved = forward.ResolvedRecipe{};
+        var pins = std.ArrayListUnmanaged(types.MetaAssignment).empty;
+        if (!try forward.resolveRecipeValues(&self.store, refs, self.theorem, dref, scratch, &pins, &resolved)) return null;
+        var cursor: usize = 0;
+        return self.recipeNode(refs, dref, &resolved, &cursor);
+    }
+
+    fn recipeNode(
+        self: *Seeder,
+        refs: []const types.DerivedRef,
+        dref: *const types.DerivedRef,
+        resolved: *const forward.ResolvedRecipe,
+        cursor: *usize,
+    ) anyerror!?*const Node {
+        const entry = resolved.order.items[cursor.*];
+        cursor.* += 1;
+        const rule = &self.request.context.env.rules.items[dref.rule_id];
+        if (dref.bindings.len != rule.args.len) return null;
+        const bindings = try self.arena.alloc(ExprId, rule.args.len);
+        for (dref.bindings, entry.values) |binding, value| bindings[binding.arg_index] = value;
+        const children = try self.arena.alloc(?*const Node, dref.sources.len);
+        for (children, dref.sources) |*child, source| {
+            child.* = switch (source) {
+                .pool => |ref| leaf: {
+                    const leaf = try self.arena.create(Node);
+                    leaf.* = .{ .step = .{ .ref = ref }, .children = &.{} };
+                    break :leaf leaf;
+                },
+                .derived => |idx| (try self.recipeNode(refs, &refs[idx], resolved, cursor)) orelse return null,
+            };
+        }
+        const node = try self.arena.create(Node);
+        node.* = .{ .step = .{ .rule = .{ .rule_id = dref.rule_id, .bindings = bindings } }, .children = children };
+        return node;
+    }
+};
 
 /// The variables `facts` mention, sorted.
 fn factVariables(keys: *Keys, facts: []const prover_mod.Fact, arena: std.mem.Allocator) ![]const ExprId {

@@ -170,7 +170,9 @@ validates against the line as written, holes and all.
    (`poolVarsClone`), from which the close-out names leftover
    eigenvariables and witnesses;
 2. when the theory has `@auto forward` rules, bounded forward saturation
-   over the ref pool (`saturateForward`);
+   over the ref pool (`saturateForward`); a theory that also has an
+   `@auto trigger` rule leaves this to the core, which saturates goal by
+   goal (`core.Request.seed`, below);
 3. `runCore`: `core.run`, recording how it ended (`SearchCounters.core_ran`,
    `core_end`, `gen_last_depth`), and copying a found proof out of the
    core's transient state (`cloneApplication`).
@@ -204,6 +206,21 @@ definition with the rules for each head its unfoldings reach. The finished
 record is rendered with every binding explicit and checked once
 (`candidate.probe`): the checker stays the only authority on what the core
 returns.
+
+**Facts per goal.** With `Request.seed` set, the facts are a goal's own
+(`Goal.facts`, a `prover.FactSet`), given by `root.Seeder` when the goal is
+expanded (`Prover.seeder`). A goal with an unbound wvar that is no
+eigenvariable keeps the set of the goal above it. Otherwise the seeder reads
+the goal's seeds off it: each `@auto trigger` pattern of a rule, matched at
+every subterm (`auto_rules.Pattern.matches`), gives the rule instance with
+the binders the pattern leaves out at their sort's ACUI unit. One state is
+kept per set of seeds (`Seeder.by_seeds`), holding a `forward.Saturator`: a
+copy (`fork`) of the state of the goal above when that one's seeds are among
+this goal's, else of the pool's, taken further with the new seeds
+(`extend`). Its ground derived facts become core facts as proof nodes
+(`Fact.proof = .derived`), so the close-out names any eigenvariable in them;
+a seed is a derived fact with no sources and is no core fact. The time is
+counted in `SearchCounters.seed_ticks`, the sets in `seeded_contexts`.
 
 Rule roles and the binders a conclusion leaves open (γ/δ witnesses read off a
 `@view`/`@recover`, cuts, shares, `@abstract` views) are defined in
@@ -443,7 +460,16 @@ Exactly one mode is required (`error.InvalidAutoAnnotation` otherwise; `eager`
 takes an optional priority ≥ 1). `@auto` is a directive of the search
 provider (`auto_rules.zig`): its handler records into the theory's
 `AutoRules`, which the search reads through `AutoRules.of` (`isForward` /
-`eagerPriority` / `isBridge` / `forwardCount` / `statementArgs`).
+`eagerPriority` / `isBridge` / `forwardCount` / `statementArgs` /
+`triggers`). `@auto trigger PATTERN` goes on a rule with no hypotheses
+(`error.TriggerRuleHasHypotheses`). Its pattern is a prefix tree over term
+names, the rule's binder names and `_` (`auto_rules.Pattern`), an
+application at the root (`error.InvalidTriggerAnnotation`, also for a
+malformed pattern; `UnknownTriggerTerm`, `UnknownTriggerBinder`). A named
+binder has the sort of its position (`TriggerSortMismatch`), a bound
+position of a term takes `_` (`TriggerBoundPosition`), and a binder left out
+is unbound and of a sort with an `@acui` term, whose unit it takes
+(`TriggerBinderNotGround`).
 One mode goes on a term: `@auto judgement p` above
 `term nd (g: ctx) (p: wff): wff` names the arguments the term states, by
 binder name (one or more, each once, none bound;
@@ -516,6 +542,20 @@ charged to the search call's budget; running out during it is reported
 core takes the derived facts that hold no universal meta, each standing for
 its materialized recipe (`forward.materializeApplication`); a family fact is
 not one of its facts.
+
+A pass is a `forward.Saturator`. Each premise of a forward rule keeps a
+`Slot`: the sources whose shape can fit it, taken in once as they appear,
+and for a premise that shares a binder with an earlier one, those sources
+by what stands at that binder. A layer then matches a later premise only
+with sources that can agree with the value the earlier premise gave: equal
+modulo ACUI for a value with no meta, applying the same term for one with a
+meta. A source is left out only where the matcher would refuse it before
+unfolding anything, so the derived facts and their order are those of
+matching every source. A pass at its fixpoint can be copied (`fork`) and
+taken further with seeds (`extend`), which matches only tuples with a new
+source, tries again the tuples refused for their count of new statements
+(`refused`, `retryRefused`), and gives back the dependency slots no kept
+fact holds (`releaseSlots`).
 
 Use forward on **elimination / destructor rules** — the ones that consume a
 hypothesis and emit something smaller or more concrete: universal

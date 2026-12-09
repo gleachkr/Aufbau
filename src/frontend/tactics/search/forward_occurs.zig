@@ -93,6 +93,28 @@ pub const Occurs = struct {
         self.* = undefined;
     }
 
+    /// A copy that grows apart from this one.
+    pub fn clone(self: *const Occurs) Error!Occurs {
+        var copy = Occurs{
+            .context = self.context,
+            .theorem = self.theorem,
+            .arena = ArenaAllocator.init(self.context.allocator),
+            .formula_sorts = self.formula_sorts,
+            .grew = true,
+            .stale = self.stale,
+        };
+        errdefer copy.arena.deinit();
+        const allocator = copy.arena.allocator();
+        copy.parts = try self.parts.clone(allocator);
+        copy.bound = try self.bound.clone(allocator);
+        copy.mentions_bound = try self.mentions_bound.clone(allocator);
+        var lists = self.patterns.iterator();
+        while (lists.next()) |entry| {
+            try copy.patterns.put(allocator, entry.key_ptr.*, try entry.value_ptr.clone(allocator));
+        }
+        return copy;
+    }
+
     /// Take `expr` and its subexpressions as parts.
     pub fn add(self: *Occurs, expr: ExprId) Error!void {
         const allocator = self.arena.allocator();

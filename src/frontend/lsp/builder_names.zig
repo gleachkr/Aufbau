@@ -42,7 +42,8 @@ pub fn indexSignature(
 /// and the declaration's own binders. A `@view` declares binders of its
 /// own; one named like a rule binder stands for it. The `@recover` and
 /// `@abstract` lines after a `@view` name its binders. A tactic provider's
-/// directive says itself which binders it names (`Directive.binder_names`).
+/// directive says itself which binders it names (`Directive.binder_names`)
+/// and where it has a pattern over terms and binders (`Directive.pattern`).
 pub fn indexAnnotations(
     self: anytype,
     document: DocumentId,
@@ -75,10 +76,41 @@ pub fn indexAnnotations(
             try indexViewArgs(self, document, args, decl_index, view);
         } else for (directives) |provided| {
             if (!std.mem.eql(u8, directive, provided.name)) continue;
-            const names = provided.binder_names orelse break;
-            if (names(args)) |named| try indexViewArgs(self, document, named, decl_index, binders);
+            if (provided.binder_names) |names| {
+                if (names(args)) |named| try indexViewArgs(self, document, named, decl_index, binders);
+            }
+            if (provided.pattern) |pattern| {
+                if (pattern(args)) |text| try indexPattern(self, document, text, decl_index, binders);
+            }
             break;
         }
+    }
+}
+
+/// A pattern in prefix form, `(TERM child …)`: the name after each `(` is
+/// a term's, any other a binder's.
+fn indexPattern(
+    self: anytype,
+    document: DocumentId,
+    pattern: []const u8,
+    decl_index: usize,
+    binders: []const BinderDecl,
+) !void {
+    var pos: usize = 0;
+    var after_open = false;
+    while (pos < pattern.len) {
+        const name = source.scanIdent(pattern, &pos) orelse {
+            if (pattern[pos] == '(') after_open = true;
+            if (pattern[pos] == ')') after_open = false;
+            pos += 1;
+            continue;
+        };
+        if (!after_open) {
+            try addBinderUse(self, document, name, decl_index, binders);
+        } else if (termDeclIndex(self, name)) |index| {
+            try addGlobalUse(self, document, name, index);
+        }
+        after_open = false;
     }
 }
 

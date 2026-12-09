@@ -204,6 +204,7 @@ calculus](lambda-calculus.md).
 --| @auto forward
 --| @auto eager      -- optionally: @auto eager N
 --| @auto bridge
+--| @auto trigger (hyp a)
 ```
 
 One mode per line; a rule may carry several lines. Search applies every
@@ -223,6 +224,14 @@ proofs.
 only from the reference pool and forward-derived facts. This is intended to 
 accommodate weakening and similar rules , where a generating application would 
 enumerate every subset of the context. A bridge rule must have a hypothesis.
+
+`trigger` goes on a rule with no premises and takes a pattern in prefix
+form over term names, the rule's binder names and `_`. For each part of a
+goal the pattern fits, forward saturation at that goal also starts from
+the rule at that part, with each binder the pattern leaves out at the unit
+of its sort's `@acui` term. The pattern is an application; a binder it
+names is of the sort the term takes there, and a bound argument of a term
+takes `_`.
 
 One mode annotates a term:
 

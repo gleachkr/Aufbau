@@ -1332,6 +1332,37 @@ test "global hover shows the declaration's annotations in full" {
     ));
 }
 
+test "an auto trigger pattern names a term and the rule's binders" {
+    const text =
+        \\delimiter $ ( ) $;
+        \\provable sort wff;
+        \\sort ctx;
+        \\term join (g h: ctx): ctx;
+        \\term hyp (p: wff): ctx;
+        \\term nd (g: ctx) (p: wff): wff;
+        \\--| @auto trigger (hyp a)
+        \\axiom ax (g: ctx) (a: wff): $ nd (join g (hyp a)) a $;
+    ;
+    var snapshot = try buildSnapshot(text, null);
+    defer snapshot.deinit();
+
+    const pattern = std.mem.indexOf(u8, text, "(hyp a)") orelse unreachable;
+    const term_def = try snapshot.definitionAt(.mm0, pattern + 1) orelse {
+        return error.MissingDefinition;
+    };
+    try std.testing.expectEqual(
+        (std.mem.indexOf(u8, text, "term hyp") orelse unreachable) + "term ".len,
+        term_def.start,
+    );
+    const binder_def = try snapshot.definitionAt(.mm0, pattern + "(hyp ".len) orelse {
+        return error.MissingDefinition;
+    };
+    try std.testing.expectEqual(
+        (std.mem.indexOf(u8, text, "(a: wff)") orelse unreachable) + 1,
+        binder_def.start,
+    );
+}
+
 test "global hover renders prose annotations as a doc comment" {
     const mm0_text =
         \\delimiter $ ( ) $;

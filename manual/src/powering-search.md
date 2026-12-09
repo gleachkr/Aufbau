@@ -185,6 +185,33 @@ variable. A theory whose theorems are bare formulas needs no mark: there a
 bare unknown, such as the premise `a` of modus ponens, is what states
 nothing.
 
+## `@auto trigger`: forward rules from what a goal assumes
+
+The assumptions of a goal `g ⊢ a` are members of its context, and the
+axiom rule is what states them. `@auto trigger` goes on a rule with no
+premises and gives a pattern for the parts of a goal the rule is stated
+for:
+
+```mm0
+--| @auto trigger (hyp a)
+axiom ax (g: ctx) (a: wff): $ g , a ⊢ a $;
+```
+
+The pattern is in prefix form over term names, the rule's binder names and
+`_`. Here `hyp` is the coercion from formulas to contexts, so the pattern
+fits each assumption `a` of a goal, and the rule gives `a ⊢ a`: a binder
+the pattern leaves out, `g` here, takes the unit of its sort's `@acui`
+term. At each goal, [forward search](#auto-forward) then starts from these
+statements as well as from the reference pool, so what the goal's
+assumptions yield by forward rules is among its facts. A goal that still
+holds an unknown keeps the facts of the goal it came from.
+
+The facts stand under one assumption each, so the forward rules that join
+them are those that merge contexts: from `g ⊢ a → b` and `h ⊢ a`,
+conclude `g , h ⊢ b`. The theory also needs
+[`@auto judgement`](#auto-judgement-what-the-turnstile-states), by which
+forward search reads `a ⊢ a` as stating `a`.
+
 ## `@auto forward`
 
 Use `@auto forward` for **elimination rules** and other rules that extract

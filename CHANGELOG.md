@@ -7,6 +7,18 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Added
 
+- `@auto trigger PATTERN` is back, with a new job. On a rule with no
+  premises it names the parts of a goal the rule is stated for:
+  `--| @auto trigger (hyp a)` above `axiom ax (g: ctx) (a: wff): $ g , a ⊢ a $;`
+  gives `a ⊢ a` for each assumption `a` of a goal's context. In a theory
+  with such a rule and `@auto forward` rules, `auto?` runs the forward
+  rules at each goal from those statements as well as from the
+  hypotheses, so what a context yields by eliminations alone is in hand
+  as facts wherever the search stands. A goal with a part still unknown
+  keeps the facts of the goal above it. Each set of assumptions is worked
+  out once, starting from the set it adds to. The pattern is written in
+  prefix form over term names, the rule's binder names and `_`; a binder
+  it does not name takes the unit of its sort's `@acui` term.
 - `@auto judgement` marks the term a theory states its theorems with
   under a context, and names the arguments that are the statement:
   `--| @auto judgement p` above `term nd (g: ctx) (p: wff): wff;`.
@@ -66,6 +78,9 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Changed
 
+- `auto?`'s forward rules match a later premise of a rule only with the
+  facts that can agree with what an earlier premise fixed, where they
+  tried every fact before. The facts derived are the same, for less work.
 - Forward saturation, the pass that runs a theory's `@auto forward` rules
   over the hypotheses and earlier lines before `auto?` searches, no longer
   stops after three layers or sixty-four facts. It runs until it derives

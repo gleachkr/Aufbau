@@ -360,6 +360,10 @@ pub const SearchCounters = struct {
     meta_assignments: usize = 0,
     meta_rollbacks: usize = 0,
     derived_ref_count: usize = 0,
+    /// The goal contexts the core gave facts of their own beyond the
+    /// pool's (`core/root.zig` `Seeder`), and the work that took.
+    seeded_contexts: usize = 0,
+    seed_ticks: u64 = 0,
     forward_rule_attempts: usize = 0,
     forward_match_tuples: usize = 0,
     forward_layers_run: usize = 0,

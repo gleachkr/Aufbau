@@ -496,7 +496,7 @@ test "compiler rejects malformed auto annotations" {
     try std.testing.expectEqual(mm0.CompilerDiagnosticSource.mm0, diag.source);
     try std.testing.expectEqualStrings("top_i", diag.name.?);
     try std.testing.expectEqualStrings(
-        "@auto expects one mode: forward, eager [PRIORITY >= 1], or bridge on a rule; judgement on a term",
+        "@auto expects one mode: forward, eager [PRIORITY >= 1], bridge, or trigger PATTERN on a rule; judgement on a term",
         mm0.compilerDiagnosticSummary(diag),
     );
     const span = diag.span orelse return error.ExpectedDiagnosticSpan;
@@ -1223,18 +1223,97 @@ test "compiler reports conversion annotation diagnostics with spans" {
     );
 }
 
-test "compiler rejects the removed auto trigger annotation" {
+test "compiler rejects an auto trigger pattern that is not a term over its arguments" {
     try mm0.CompilerSupport.Tactics.require("search");
     const mm0_src =
         \\provable sort wff;
         \\sort ctx;
         \\term hyp (p: wff): ctx;
         \\term nd (G: ctx) (p: wff): wff;
-        \\--| @auto trigger (hyp p)
+        \\--| @auto trigger p
         \\axiom ax (G: ctx) (p: wff): $ nd G p $;
     ;
     var compiler = Compiler.init(std.testing.allocator, mm0_src);
-    try std.testing.expectError(error.InvalidAutoAnnotation, compiler.check());
+    try std.testing.expectError(error.InvalidTriggerAnnotation, compiler.check());
+}
+
+// Enough of a calculus of contexts that `ax`'s `G` has a unit to take
+// when a pattern leaves it unnamed.
+const trigger_mm0_prelude =
+    \\delimiter $ ( ) $;
+    \\provable sort wff;
+    \\sort ctx;
+    \\sort obj;
+    \\term im (p q: wff): wff;
+    \\term all {x: obj} (p: wff x): wff;
+    \\term emp: ctx;
+    \\--| @acui ctx_assoc ctx_comm emp
+    \\term join (G H: ctx): ctx;
+    \\term hyp (p: wff): ctx;
+    \\term nd (G: ctx) (p: wff): wff;
+    \\
+;
+
+test "compiler records auto trigger patterns" {
+    try mm0.CompilerSupport.Tactics.require("search");
+    const mm0_src = trigger_mm0_prelude ++
+        \\--| @auto trigger (hyp p)
+        \\--| @auto trigger (im p _)
+        \\axiom ax (G: ctx) (p: wff): $ nd (join G (hyp p)) p $;
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var metadata = try processAnnotatedMetadata(arena.allocator(), mm0_src);
+    const rule_id = metadata.env.getRuleId("ax") orelse return error.MissingRule;
+    const rules = metadata.states.get(AutoRules).?;
+    try std.testing.expectEqual(@as(usize, 1), rules.triggerCount());
+    const patterns = (rules.triggers.get(rule_id) orelse return error.MissingTriggerPatterns).items;
+    try std.testing.expectEqual(@as(usize, 2), patterns.len);
+    // `(hyp p)`: one argument, the rule's binder 1.
+    try std.testing.expectEqual(@as(usize, 1), patterns[0].app.args.len);
+    try std.testing.expectEqual(@as(usize, 1), patterns[0].app.args[0].binder);
+    // `(im p _)`: the binder, then anything.
+    try std.testing.expectEqual(@as(usize, 2), patterns[1].app.args.len);
+    try std.testing.expectEqual(@as(usize, 1), patterns[1].app.args[0].binder);
+    try std.testing.expect(patterns[1].app.args[1] == .wildcard);
+}
+
+test "compiler rejects malformed auto trigger annotations" {
+    try mm0.CompilerSupport.Tactics.require("search");
+    const ax = "axiom ax (G: ctx) (p: wff): $ nd (join G (hyp p)) p $;";
+    const cases = [_]struct { mark: []const u8, rule: []const u8 = ax, err: anyerror }{
+        // What the rule states of an instance has to hold outright.
+        .{
+            .mark = "(hyp q)",
+            .rule = "axiom weak (G: ctx) (p q: wff): $ nd G p $ > $ nd (join G (hyp q)) p $;",
+            .err = error.TriggerRuleHasHypotheses,
+        },
+        .{ .mark = "(box p)", .err = error.UnknownTriggerTerm },
+        .{ .mark = "(hyp q)", .err = error.UnknownTriggerBinder },
+        // `p` is unnamed and its sort has no unit to take.
+        .{ .mark = "(hyp _)", .err = error.TriggerBinderNotGround },
+        // `join` takes contexts, and `p` is a formula.
+        .{ .mark = "(join p _)", .err = error.TriggerSortMismatch },
+        .{ .mark = "(im (hyp p) _)", .err = error.TriggerSortMismatch },
+        // What `all` binds is a variable, not a value for a binder.
+        .{ .mark = "(all p p)", .err = error.TriggerBoundPosition },
+        .{ .mark = "(hyp p", .err = error.InvalidTriggerAnnotation },
+        .{ .mark = "(hyp p) p", .err = error.InvalidTriggerAnnotation },
+        .{ .mark = "(hyp)", .err = error.InvalidTriggerAnnotation },
+    };
+    for (cases) |case| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const mm0_src = try std.fmt.allocPrint(
+            arena.allocator(),
+            "{s}--| @auto trigger {s}\n{s}\n",
+            .{ trigger_mm0_prelude, case.mark, case.rule },
+        );
+        std.testing.expectError(case.err, processAnnotatedMetadata(arena.allocator(), mm0_src)) catch |err| {
+            std.debug.print("pattern: {s}\n", .{case.mark});
+            return err;
+        };
+    }
 }
 
 // One entry in every registry collection, keyed so a second call adds a

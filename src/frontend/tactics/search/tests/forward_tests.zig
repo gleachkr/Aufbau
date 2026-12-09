@@ -1271,6 +1271,170 @@ test "forward join matches a pool context equal modulo ACUI to a derived fact's"
     }
 }
 
+// Natural deduction over ACUI contexts. What a goal's context assumes is in
+// no pool: `ax` states it. Under `@auto trigger (hyp a)` the forward rules
+// start, at each goal, from `ax` at every assumption of the goal.
+const fwd_seed_head_mm0 =
+    \\delimiter $ ( ) $;
+    \\provable sort wff;
+    \\sort ctx;
+    \\term ctx_eq (g h: ctx): wff;
+    \\term emp: ctx;
+    \\notation emp: ctx = ($∅$:max);
+    \\--| @acui ctx_assoc ctx_comm emp ctx_idem
+    \\term join (g h: ctx): ctx;
+    \\infixl join: $,$ prec 5;
+    \\term hyp (a: wff): ctx;
+    \\coercion hyp: wff > ctx;
+    \\--| @auto judgement a
+    \\term nd (g: ctx) (a: wff): wff;
+    \\infixl nd: $⊢$ prec 1;
+    \\term imp (a b: wff): wff;
+    \\infixr imp: $→$ prec 25;
+    \\term bi (a b: wff): wff;
+    \\infixl bi: $↔$ prec 20;
+    \\--| @relation wff bi biid bitr bisym mpbi
+    \\axiom biid (a: wff): $ a ↔ a $;
+    \\axiom bitr (a b c: wff): $ a ↔ b $ > $ b ↔ c $ > $ a ↔ c $;
+    \\axiom bisym (a b: wff): $ a ↔ b $ > $ b ↔ a $;
+    \\axiom mpbi (a b: wff): $ a ↔ b $ > $ a $ > $ b $;
+    \\--| @relation ctx ctx_eq ctx_refl ctx_trans ctx_sym _
+    \\axiom ctx_refl (g: ctx): $ ctx_eq g g $;
+    \\axiom ctx_trans (g h i: ctx):
+    \\  $ ctx_eq g h $ > $ ctx_eq h i $ > $ ctx_eq g i $;
+    \\axiom ctx_sym (g h: ctx): $ ctx_eq g h $ > $ ctx_eq h g $;
+    \\axiom ctx_assoc (g h i: ctx): $ ctx_eq ((g , h) , i) (g , (h , i)) $;
+    \\axiom ctx_comm (g h: ctx): $ ctx_eq (g , h) (h , g) $;
+    \\axiom ctx_idem (g: ctx): $ ctx_eq (g , g) g $;
+    \\axiom ctx_unit (g: ctx): $ ctx_eq (emp , g) g $;
+    \\--| @congr
+    \\axiom join_congr (g1 g2 h1 h2: ctx):
+    \\  $ ctx_eq g1 g2 $ > $ ctx_eq h1 h2 $ > $ ctx_eq (g1 , h1) (g2 , h2) $;
+    \\--| @congr
+    \\axiom hyp_congr (a b: wff): $ a ↔ b $ > $ ctx_eq (hyp a) (hyp b) $;
+    \\--| @congr
+    \\axiom imp_congr (a b c d: wff): $ a ↔ b $ > $ c ↔ d $ > $ (a → c) ↔ (b → d) $;
+    \\--| @congr
+    \\axiom nd_congr (e f: ctx) (a b: wff):
+    \\  $ ctx_eq e f $ > $ a ↔ b $ > $ (e ⊢ a) ↔ (f ⊢ b) $;
+    \\term A0: wff;
+    \\term A1: wff;
+    \\term A2: wff;
+    \\term A3: wff;
+    \\term A4: wff;
+    \\term W: wff;
+    \\term K (a: wff): wff;
+    \\
+;
+const fwd_seed_tail_mm0 =
+    \\axiom ax (g: ctx) (a: wff): $ g , a ⊢ a $;
+    \\--| @auto forward
+    \\axiom mp (g h: ctx) (p q: wff): $ g ⊢ p → q $ > $ h ⊢ p $ > $ g , h ⊢ q $;
+    \\axiom imp_intro (g: ctx) (p q: wff): $ g , p ⊢ q $ > $ g ⊢ p → q $;
+    \\axiom fin (g: ctx) (p: wff): $ g ⊢ K p $ > $ g ⊢ W $;
+    \\--| @auto forward
+    \\axiom kin (g: ctx) (p: wff): $ g ⊢ p $ > $ g ⊢ K (K p) $;
+    \\axiom cut (g: ctx): $ g , K (K A0) → W ⊢ W $ > $ g ⊢ A1 $;
+    \\
+;
+const fwd_seed_mm0 = fwd_seed_head_mm0 ++ "--| @auto trigger (hyp a)\n" ++ fwd_seed_tail_mm0;
+const fwd_unseeded_mm0 = fwd_seed_head_mm0 ++ fwd_seed_tail_mm0;
+
+const SeedRun = struct {
+    /// The first proof offered, or null.
+    offered: ?[]const u8,
+    /// How many sets of assumptions the forward rules ran from.
+    seeded: usize,
+};
+
+/// Search for `goal`, as a theorem of its own, to `max_depth`.
+fn seedSearch(
+    arena: *std.heap.ArenaAllocator,
+    comptime mm0: []const u8,
+    comptime goal: []const u8,
+    max_depth: usize,
+    forward_options: types.ForwardOptions,
+) !SeedRun {
+    var counters = types.SearchCounters{};
+    const suggestions = try suggestionsAtNeedle(
+        arena,
+        mm0 ++ "theorem t: $ " ++ goal ++ " $;\n",
+        "t\n----\nl1: $ " ++ goal ++ " $ by auto?",
+        "auto?",
+        .{
+            .counters = &counters,
+            .generate = .{ .enabled = true, .max_depth = max_depth, .forward = forward_options },
+        },
+    );
+    try std.testing.expectEqual(@as(usize, 0), counters.core_rejects);
+    return .{
+        .offered = if (suggestions.items.len == 0) null else suggestions.items[0].replacement,
+        .seeded = counters.seeded_contexts,
+    };
+}
+
+test "a chain through a goal's assumptions is a fact at the goal under auto trigger" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const goal = "A0 , A0 → A1 , A1 → A2 , A2 → A3 , A3 → A4 ⊢ A4";
+    const seeded = try seedSearch(&arena, fwd_seed_mm0, goal, 1, .{});
+    try std.testing.expect(seeded.offered != null);
+    try std.testing.expectEqual(@as(usize, 1), seeded.seeded);
+    // Unmarked, each link is a step of the search.
+    const unseeded = try seedSearch(&arena, fwd_unseeded_mm0, goal, 1, .{});
+    try std.testing.expect(unseeded.offered == null);
+    try std.testing.expectEqual(@as(usize, 0), unseeded.seeded);
+    try std.testing.expect((try seedSearch(&arena, fwd_unseeded_mm0, goal, 4, .{})).offered != null);
+}
+
+test "a goal with an unknown keeps the facts of the goal above it" {
+    // `fin` leaves `A0 , A0 → K A1 ⊢ K ?p`, which the fact `K A1` derived
+    // at the goal above closes.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const goal = "A0 , A0 → K A1 ⊢ W";
+    const seeded = try seedSearch(&arena, fwd_seed_mm0, goal, 1, .{});
+    try std.testing.expectEqualStrings(
+        "fin [mp [ax (g := $ ∅ $, a := $ A0 → K A1 $) [], ax (g := $ ∅ $, a := $ A0 $) []]]",
+        seeded.offered orelse return error.MissingSuggestion,
+    );
+    try std.testing.expectEqual(@as(usize, 1), seeded.seeded);
+    try std.testing.expect((try seedSearch(&arena, fwd_unseeded_mm0, goal, 1, .{})).offered == null);
+}
+
+test "assumptions met one at a time give the facts they give at once" {
+    // Each `imp_intro` adds one assumption, and the forward rules go on
+    // from the facts of the goal above.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const at_once = try seedSearch(&arena, fwd_seed_mm0, "A0 , A0 → A1 , A1 → A2 ⊢ A2", 1, .{});
+    const stepwise = try seedSearch(&arena, fwd_seed_mm0, "∅ ⊢ A0 → (A0 → A1) → (A1 → A2) → A2", 3, .{});
+    const expected = try std.fmt.allocPrint(
+        arena.allocator(),
+        "imp_intro [imp_intro [imp_intro [{s}]]]",
+        .{at_once.offered orelse return error.MissingSuggestion},
+    );
+    try std.testing.expectEqualStrings(expected, stepwise.offered orelse return error.MissingSuggestion);
+    try std.testing.expect(stepwise.seeded >= 3);
+    // The two links are not within two steps of the last goal.
+    try std.testing.expect((try seedSearch(&arena, fwd_unseeded_mm0, "∅ ⊢ A0 → (A0 → A1) → (A1 → A2) → A2", 3, .{})).offered == null);
+}
+
+test "a fact refused as new is derived once an assumption states it" {
+    // With no new statement allowed, `kin` is refused at `A0 ⊢ A1`:
+    // `K (K A0)` is written nowhere. `cut` assumes `K (K A0) → W`, and the
+    // forward rules going on from the goal above take the step up again.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const none_new: types.ForwardOptions = .{ .max_new_in_row = 0 };
+    const seeded = try seedSearch(&arena, fwd_seed_mm0, "A0 ⊢ A1", 1, none_new);
+    try std.testing.expectEqualStrings(
+        "cut [mp [ax (g := $ ∅ $, a := $ K (K A0) → W $) [], kin [ax (g := $ ∅ $, a := $ A0 $) []]]]",
+        seeded.offered orelse return error.MissingSuggestion,
+    );
+    try std.testing.expectEqual(@as(usize, 2), seeded.seeded);
+}
+
 test "auto co-solves a complementary two-meta ax leaf through the rule template" {
     // Regenerating `⊢ (∃ x ¬ R x y) , (∃ w R z w)` from the bare goal takes
     // two nested `rex` slots whose witnesses only the `ax` leaf forces: the

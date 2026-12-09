@@ -24,6 +24,21 @@
 //! derives `q ?t` with the *same* `?t`, so one use-time solve instantiates
 //! every layer of the nested recipe consistently.
 //!
+//! A layer does not match every source with every premise. Each premise of
+//! a rule keeps the sources whose shape can fit it, and a premise that
+//! shares a binder with an earlier one keeps them by what stands at that
+//! binder, so it is matched only with sources that can agree with what the
+//! earlier premise gave the binder (`Slot`). The facts derived, and their
+//! order, are those of matching every source.
+//!
+//! A pass is a `Saturator`, and one at its fixpoint can be taken further.
+//! `fork` copies it and `extend` adds seeds to the copy: statements with no
+//! sources, which the search core reads off a goal (`@auto trigger`,
+//! `core/root.zig` `Seeder`). The copy then reaches the fixpoint of the
+//! sources and the seeds together, matching only tuples with a new source.
+//! A tuple refused for its count of new statements is kept and tried again,
+//! since a seed's statement is written too.
+//!
 //! Use-time discipline: matching a concrete goal (or a backward premise's
 //! recover source) against the shape IS the `@recover` solve — where the
 //! shape has the meta, the goal shows the witness. A use transiently assigns
@@ -99,78 +114,21 @@ pub fn saturate(
     };
     errdefer result.deinit();
 
-    var sat = Saturator{
-        .context = context,
-        .theorem = theorem,
-        .ref_index = ref_index,
-        .options = options,
-        .budget = budget,
-        .counters = counters,
-        .occurs = Occurs.init(context, theorem),
-        .store = &result.store,
-        .arena = result.arena.allocator(),
-        .scratch = context.allocator,
-        .pool_source_idx = try context.allocator.alloc(?usize, pool.len),
-        .match_cache = .{ .allocator = context.allocator },
-    };
-    defer sat.deinit();
-    @memset(sat.pool_source_idx, null);
-
-    // Seed sources from the pool, registering each expression's shape key so
-    // a derived fact that merely restates an existing concrete fact is
-    // dropped (backward search already has the pool ref).
-    for (pool, 0..) |entry, pool_idx| {
-        const expr = refs_mod.sourceRefExpr(
-            context,
-            theorem,
-            entry.ref,
-        ) catch continue;
-        sat.pool_source_idx[pool_idx] = sat.sources.items.len;
-        try sat.sources.append(sat.scratch, .{
-            .source = .{ .pool = entry.ref },
-            .expr = expr,
-            .depth = 0,
-        });
-        try sat.seen.put(sat.scratch, try sat.shapeKey(expr), no_fact);
-        try sat.occurs.add(expr);
-    }
-    sat.pool_count = sat.sources.items.len;
-
-    const rule_limit = @min(
-        context.available_rule_count,
-        context.env.rules.items.len,
+    var sat = try Saturator.begin(
+        context,
+        theorem,
+        pool,
+        ref_index,
+        options,
+        budget,
+        counters,
+        &result.store,
+        result.arena.allocator(),
     );
-    const auto_rules = AutoRules.of(context.provider_states);
-    var frontier_start: usize = 0;
-    var layer: usize = 1;
-    saturation: while (true) : (layer += 1) {
-        result.layers_run = layer;
-        const layer_sources = sat.sources.items.len;
-        const facts_before = sat.derived.items.len;
-        for (0..rule_limit) |rule_idx| {
-            const rule_id: u32 = @intCast(rule_idx);
-            if (!auto_rules.isForward(rule_id)) continue;
-            sat.fireRule(rule_id, frontier_start, layer_sources) catch |err|
-                switch (err) {
-                    error.OutOfMemory => return error.OutOfMemory,
-                    error.SearchBudgetExhausted => {
-                        sat.exhausted = true;
-                        break :saturation;
-                    },
-                };
-        }
-        // Fixpoint: a full pass over the frontier derived nothing new.
-        if (sat.derived.items.len == facts_before) break;
-        for (sat.derived.items[facts_before..], facts_before..) |dref, idx| {
-            try sat.sources.append(sat.scratch, .{
-                .source = .{ .derived = idx },
-                .expr = dref.shape,
-                .depth = dref.source_depth,
-            });
-        }
-        frontier_start = layer_sources;
-    }
+    defer sat.deinit();
+    try sat.toFixpoint();
 
+    result.layers_run = sat.layers_run;
     result.budget_exhausted = sat.exhausted;
     result.refs = try sat.derived.toOwnedSlice(sat.arena);
     if (counters) |c| {
@@ -181,15 +139,30 @@ pub fn saturate(
     return result;
 }
 
+/// What a rule with no premises says of a part of a goal (`@auto trigger`):
+/// the rule at `bindings`, a value for every binder. In a pass it is a
+/// derived fact with no sources, whose statement counts as written to begin
+/// with, as a pool source's does.
+pub const Seed = struct {
+    rule_id: u32,
+    bindings: []const ?ExprId,
+};
+
 const FireError = error{ OutOfMemory, SearchBudgetExhausted };
 
 /// In `Saturator.seen`: a key that is not a derived fact's shape.
 const no_fact = std.math.maxInt(u32);
 
-/// Saturation state for one `saturate` run. `arena` is the result pool's
-/// arena (derived refs, recipe slices, dedupe key bytes — everything that
-/// must live as long as the pool); `scratch` allocations never escape.
-const Saturator = struct {
+/// The state of a forward pass. `arena` holds what must live as long as
+/// the derived facts (the refs, recipe slices, dedupe key bytes); `scratch`
+/// allocations never escape.
+///
+/// A pass that has reached its fixpoint can be taken further: `fork` copies
+/// it and `extend` adds seeds to the copy, which then reaches the fixpoint a
+/// pass begun with the pool and all the seeds would, without matching again
+/// what was matched. The search core does that goal by goal (`core/root.zig`
+/// `Seeder`).
+pub const Saturator = struct {
     context: *const Context,
     theorem: *TheoremContext,
     ref_index: ?*const ref_index_mod.Index,
@@ -224,6 +197,20 @@ const Saturator = struct {
     /// every other key to `no_fact`.
     seen: std.StringHashMapUnmanaged(u32) = .empty,
     exhausted: bool = false,
+    /// Where the sources begin that the others were not yet matched with.
+    frontier_start: usize = 0,
+    layers_run: usize = 0,
+    /// The tuples whose fact came after too many new statements in a row.
+    /// One is tried again once more is written (`extend`).
+    refused: std.ArrayListUnmanaged(Tuple) = .empty,
+    /// Set by `derive` when it refuses a fact for that count.
+    over_count: bool = false,
+    /// False for a copy (`fork`), which shares the slice.
+    owns_pool_index: bool = true,
+    /// Per forward rule, what each of its premises can be matched with.
+    slots: std.AutoHashMapUnmanaged(u32, []Slot) = .empty,
+
+    const Tuple = struct { rule_id: u32, chosen: []const usize };
 
     const SourceEntry = struct {
         source: DerivedSource,
@@ -231,14 +218,315 @@ const Saturator = struct {
         depth: usize,
     };
 
-    fn deinit(self: *Saturator) void {
+    pub fn deinit(self: *Saturator) void {
         self.sources.deinit(self.scratch);
         self.seen.deinit(self.scratch);
         self.groundings.deinit(self.scratch);
-        self.scratch.free(self.pool_source_idx);
+        self.refused.deinit(self.scratch);
+        if (self.owns_pool_index) self.scratch.free(self.pool_source_idx);
+        self.freeSlots();
         self.match_cache.deinit();
         self.occurs.deinit();
         self.* = undefined;
+    }
+
+    /// A pass over `pool`, before its first layer. `store` and `arena`
+    /// outlive it: they hold the metas and the derived facts.
+    pub fn begin(
+        context: *const Context,
+        theorem: *TheoremContext,
+        pool: []const refs_mod.RefPoolEntry,
+        ref_index: ?*const ref_index_mod.Index,
+        options: ForwardOptions,
+        budget: ?*types.GlobalBudget,
+        counters: ?*SearchCounters,
+        store: *MetaStore,
+        arena: std.mem.Allocator,
+    ) !Saturator {
+        var sat = Saturator{
+            .context = context,
+            .theorem = theorem,
+            .ref_index = ref_index,
+            .options = options,
+            .budget = budget,
+            .counters = counters,
+            .occurs = Occurs.init(context, theorem),
+            .store = store,
+            .arena = arena,
+            .scratch = context.allocator,
+            .pool_source_idx = try context.allocator.alloc(?usize, pool.len),
+            .match_cache = .{ .allocator = context.allocator },
+        };
+        errdefer sat.deinit();
+        @memset(sat.pool_source_idx, null);
+
+        // Seed sources from the pool, registering each expression's shape
+        // key so a derived fact that merely restates an existing concrete
+        // fact is dropped (backward search already has the pool ref).
+        for (pool, 0..) |entry, pool_idx| {
+            const expr = refs_mod.sourceRefExpr(
+                context,
+                theorem,
+                entry.ref,
+            ) catch continue;
+            sat.pool_source_idx[pool_idx] = sat.sources.items.len;
+            try sat.sources.append(sat.scratch, .{
+                .source = .{ .pool = entry.ref },
+                .expr = expr,
+                .depth = 0,
+            });
+            try sat.seen.put(sat.scratch, try sat.shapeKey(expr), no_fact);
+            try sat.occurs.add(expr);
+        }
+        sat.pool_count = sat.sources.items.len;
+        return sat;
+    }
+
+    /// Run layers to a fixpoint, or until the budget runs out (`exhausted`).
+    pub fn toFixpoint(self: *Saturator) error{OutOfMemory}!void {
+        const rule_limit = @min(
+            self.context.available_rule_count,
+            self.context.env.rules.items.len,
+        );
+        const auto_rules = AutoRules.of(self.context.provider_states);
+        while (true) {
+            self.layers_run += 1;
+            const layer_sources = self.sources.items.len;
+            const facts_before = self.derived.items.len;
+            for (0..rule_limit) |rule_idx| {
+                const rule_id: u32 = @intCast(rule_idx);
+                if (!auto_rules.isForward(rule_id)) continue;
+                self.fireRule(rule_id, self.frontier_start, layer_sources) catch |err|
+                    switch (err) {
+                        error.OutOfMemory => return error.OutOfMemory,
+                        error.SearchBudgetExhausted => {
+                            self.exhausted = true;
+                            return;
+                        },
+                    };
+            }
+            // Fixpoint: a full pass over the frontier derived nothing new.
+            if (self.derived.items.len == facts_before) return;
+            try self.sourceDerived(facts_before);
+            self.frontier_start = layer_sources;
+        }
+    }
+
+    /// Make sources of the derived facts from `from` on.
+    fn sourceDerived(self: *Saturator, from: usize) error{OutOfMemory}!void {
+        for (self.derived.items[from..], from..) |dref, idx| {
+            try self.sources.append(self.scratch, .{
+                .source = .{ .derived = idx },
+                .expr = dref.shape,
+                .depth = dref.source_depth,
+            });
+        }
+    }
+
+    /// A copy to take further (`extend`) while this one stays as it is. The
+    /// copy shares this one's meta store and arena, and its derived facts
+    /// begin with this one's.
+    pub fn fork(self: *const Saturator) error{OutOfMemory}!Saturator {
+        var copy = self.*;
+        copy.owns_pool_index = false;
+        copy.groundings = .empty;
+        copy.sources = try self.sources.clone(self.scratch);
+        errdefer copy.sources.deinit(self.scratch);
+        copy.seen = try self.seen.clone(self.scratch);
+        errdefer copy.seen.deinit(self.scratch);
+        copy.refused = try self.refused.clone(self.scratch);
+        errdefer copy.refused.deinit(self.scratch);
+        copy.derived = try self.derived.clone(self.arena);
+        copy.match_cache = try self.match_cache.clone();
+        errdefer copy.match_cache.deinit();
+        copy.slots = .empty;
+        errdefer copy.freeSlots();
+        var rules = self.slots.iterator();
+        while (rules.next()) |entry| {
+            const slots = try self.scratch.alloc(Slot, entry.value_ptr.len);
+            for (slots) |*slot| slot.* = .{ .key = null };
+            copy.slots.put(self.scratch, entry.key_ptr.*, slots) catch |err| {
+                self.scratch.free(slots);
+                return err;
+            };
+            for (slots, entry.value_ptr.*) |*slot, *from| slot.* = try from.clone(self.scratch);
+        }
+        copy.occurs = try self.occurs.clone();
+        return copy;
+    }
+
+    fn freeSlots(self: *Saturator) void {
+        var rules = self.slots.valueIterator();
+        while (rules.next()) |slots| {
+            for (slots.*) |*slot| slot.deinit(self.scratch);
+            self.scratch.free(slots.*);
+        }
+        self.slots.deinit(self.scratch);
+    }
+
+    /// Take a pass at its fixpoint further with `seeds`, to the fixpoint of
+    /// the sources and the seeds together. Only tuples with a new source
+    /// are matched. A tuple refused before for its count of new statements
+    /// is tried again, since a seed's statement is written too and may be
+    /// what that fact, or one before it, states.
+    pub fn extend(self: *Saturator, seeds: []const Seed) error{OutOfMemory}!void {
+        const slots = self.theorem.depSlotMark();
+        const derived_before = self.derived.items.len;
+        const unfolds_before = self.match_cache.unfold_log.items.len;
+        self.frontier_start = self.sources.items.len;
+        try self.addSeeds(seeds);
+        // More is written: what was unfolded may be of a part now.
+        self.unfolds_noted = 0;
+        while (!self.exhausted) {
+            if (self.frontier_start < self.sources.items.len) try self.toFixpoint();
+            if (self.exhausted) break;
+            const more = self.retryRefused() catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.SearchBudgetExhausted => {
+                    self.exhausted = true;
+                    break;
+                },
+            };
+            if (!more) break;
+        }
+        try self.releaseSlots(slots, derived_before, unfolds_before);
+    }
+
+    /// Each seed as a derived fact with no sources, and as a source.
+    fn addSeeds(self: *Saturator, seeds: []const Seed) error{OutOfMemory}!void {
+        for (seeds) |seed| {
+            const rule = &self.context.env.rules.items[seed.rule_id];
+            const stated = (OpenTerms.instantiateTemplateConcrete(
+                self.theorem,
+                rule.concl,
+                seed.bindings,
+            ) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => null,
+            }) orelse continue;
+            const shape = acui_mod.canonicalizeAcuiInScope(self.context, self.theorem, stated) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => continue,
+            };
+            try self.occurs.add(shape);
+            const mark = self.store.mark();
+            const dref = (self.derive(seed.rule_id, rule, null, seed.bindings, &.{}) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => null,
+            }) orelse {
+                self.store.rollbackTo(mark);
+                continue;
+            };
+            const shape_gop = try self.seen.getOrPut(self.scratch, try self.shapeKey(dref.shape));
+            if (shape_gop.found_existing) {
+                self.store.rollbackTo(mark);
+                continue;
+            }
+            shape_gop.value_ptr.* = @intCast(self.derived.items.len);
+            try self.sources.append(self.scratch, .{
+                .source = .{ .derived = self.derived.items.len },
+                .expr = dref.shape,
+                .depth = 0,
+            });
+            var made = dref;
+            made.source_depth = 0;
+            try self.derived.append(self.arena, made);
+        }
+    }
+
+    /// Try again the tuples refused for their count, now that more is
+    /// written or a source came by a lower count. True when one gave a
+    /// fact; those facts are then the frontier.
+    fn retryRefused(self: *Saturator) FireError!bool {
+        if (self.refused.items.len == 0) return false;
+        try self.lowerRuns();
+        var pending = self.refused;
+        self.refused = .empty;
+        defer pending.deinit(self.scratch);
+        const facts_before = self.derived.items.len;
+        const sources_before = self.sources.items.len;
+        for (pending.items) |tuple| {
+            _ = self.seen.remove(try self.recipeKey(tuple.rule_id, tuple.chosen));
+            try self.fireTuple(tuple);
+        }
+        if (self.derived.items.len == facts_before) return false;
+        try self.sourceDerived(facts_before);
+        self.frontier_start = sources_before;
+        return true;
+    }
+
+    /// Bring each fact's count down to what its statement and its sources
+    /// now give.
+    fn lowerRuns(self: *Saturator) Occurs.Error!void {
+        try self.noteUnfoldings();
+        for (self.derived.items) |*dref| {
+            if (dref.new_run == 0) continue;
+            if (try self.occurs.statement(dref.shape)) {
+                dref.new_run = 0;
+                continue;
+            }
+            var run: usize = 0;
+            for (dref.sources) |source| switch (source) {
+                .pool => {},
+                .derived => |child_idx| run = @max(run, self.derived.items[child_idx].new_run),
+            };
+            dref.new_run = @min(dref.new_run, run + 1);
+        }
+    }
+
+    /// Match and complete the one tuple `tuple`.
+    fn fireTuple(self: *Saturator, tuple: Tuple) FireError!void {
+        const rule = &self.context.env.rules.items[tuple.rule_id];
+        const view = self.context.views.get(tuple.rule_id);
+        const num_binders = if (view) |v| v.num_binders else rule.args.len;
+        const hyps = if (view) |v| v.hyps else rule.hyps;
+        const bindings = try self.scratch.alloc(?ExprId, num_binders);
+        defer self.scratch.free(bindings);
+        @memset(bindings, null);
+        const groundings_mark = self.groundings.items.len;
+        defer self.groundings.shrinkRetainingCapacity(groundings_mark);
+        for (hyps, tuple.chosen) |template, src_idx| {
+            if (self.counters) |c| c.forward_rule_attempts += 1;
+            ExprModule.work_ticks_core +%= types.forward_attempt_weight;
+            if (self.budget) |budget| try budget.check();
+            if (!try matchForwardTemplate(
+                self.context,
+                self.theorem,
+                &self.match_cache,
+                self.store,
+                &self.groundings,
+                self.scratch,
+                template,
+                self.sources.items[src_idx].expr,
+                bindings,
+                0,
+            )) return;
+        }
+        try self.completeTuple(tuple.rule_id, rule, view, bindings, tuple.chosen);
+    }
+
+    /// Give back the dependency slots taken since `slots` that no fact
+    /// derived since `derived_before` holds. What premise matching unfolds
+    /// of a definition takes one per hidden variable, and passes taken
+    /// further goal after goal would run the theorem out of them. When a
+    /// slot went, the unfoldings made since `unfolds_before` are forgotten,
+    /// to be made again where they are wanted.
+    fn releaseSlots(self: *Saturator, slots: u32, derived_before: usize, unfolds_before: usize) error{OutOfMemory}!void {
+        const taken = self.theorem.depSlotMark();
+        if (taken == slots) return;
+        var held = std.ArrayListUnmanaged(?ExprId).empty;
+        defer held.deinit(self.scratch);
+        for (self.derived.items[derived_before..]) |dref| {
+            try held.append(self.scratch, dref.shape);
+            for (dref.bindings) |binding| try held.append(self.scratch, binding.value);
+            for (dref.pinned_metas) |pin| try held.append(self.scratch, pin.value);
+        }
+        self.theorem.releaseUnheldDepSlots(slots, &.{held.items});
+        if (self.theorem.depSlotMark() == taken) return;
+        const log = &self.match_cache.unfold_log;
+        for (log.items[unfolds_before..]) |unfolding| _ = self.match_cache.unfold.remove(unfolding.from);
+        log.shrinkRetainingCapacity(unfolds_before);
+        self.unfolds_noted = @min(self.unfolds_noted, unfolds_before);
     }
 
     /// Fire one `@auto forward` rule over every admissible source tuple in
@@ -254,21 +542,7 @@ const Saturator = struct {
         const num_binders = if (view) |v| v.num_binders else rule.args.len;
         const hyps = if (view) |v| v.hyps else rule.hyps;
         if (hyps.len == 0) return;
-
-        const candidates = try self.scratch.alloc([]usize, hyps.len);
-        var built: usize = 0;
-        defer {
-            for (candidates[0..built]) |list| self.scratch.free(list);
-            self.scratch.free(candidates);
-        }
-        for (hyps, 0..) |template, hyp_idx| {
-            candidates[hyp_idx] = try self.hypCandidates(
-                rule_id,
-                template,
-                source_limit,
-            );
-            built += 1;
-        }
+        const slots = try self.ruleSlots(rule_id, hyps);
 
         const bindings = try self.scratch.alloc(?ExprId, num_binders);
         defer self.scratch.free(bindings);
@@ -286,8 +560,9 @@ const Saturator = struct {
             rule,
             view,
             hyps,
-            candidates,
+            slots,
             frontier_start,
+            source_limit,
             0,
             false,
             bindings,
@@ -296,19 +571,35 @@ const Saturator = struct {
         );
     }
 
-    /// Candidate source indices for one premise slot, ascending. Pool
-    /// sources are pre-filtered through the clipper-backed ref index when
-    /// available — the same shape machinery the backward per-hyp lookup
-    /// trusts, whose shape variants include transparent-def unfoldings (so
-    /// `mono f` still surfaces for a `∀ x p` premise). Derived sources are
-    /// appended unfiltered: their shapes hold meta leaves the shape builder
-    /// does not model, and the list is small.
-    fn hypCandidates(
+    /// The slots of rule `rule_id`, made at its first layer.
+    fn ruleSlots(self: *Saturator, rule_id: u32, hyps: []const TemplateExpr) error{OutOfMemory}![]Slot {
+        if (self.slots.get(rule_id)) |slots| return slots;
+        const slots = try self.scratch.alloc(Slot, hyps.len);
+        for (slots) |*slot| slot.* = .{ .key = null };
+        errdefer {
+            for (slots) |*slot| slot.deinit(self.scratch);
+            self.scratch.free(slots);
+        }
+        for (slots, 0..) |*slot, position| {
+            slot.key = firstShared(hyps[0..position], hyps[position]);
+            slot.pool = try self.poolCandidates(rule_id, hyps[position]);
+            slot.scanned = self.pool_count;
+        }
+        try self.slots.put(self.scratch, rule_id, slots);
+        return slots;
+    }
+
+    /// The pool sources one premise may match, ascending: those the
+    /// clipper-backed ref index keeps, the same shape machinery the backward
+    /// per-hyp lookup trusts, whose shape variants include transparent-def
+    /// unfoldings (so `mono f` still surfaces for a `∀ x p` premise). The
+    /// index knows nothing of derived sources, whose shapes hold meta leaves
+    /// the shape builder does not model.
+    fn poolCandidates(
         self: *Saturator,
         rule_id: u32,
         template: TemplateExpr,
-        source_limit: usize,
-    ) FireError![]usize {
+    ) error{OutOfMemory}![]usize {
         var list = std.ArrayListUnmanaged(usize).empty;
         errdefer list.deinit(self.scratch);
 
@@ -351,10 +642,100 @@ const Saturator = struct {
                 try list.append(self.scratch, src_idx);
             }
         }
-        for (self.pool_count..source_limit) |src_idx| {
-            try list.append(self.scratch, src_idx);
-        }
         return try list.toOwnedSlice(self.scratch);
+    }
+
+    /// Take into `slot` the sources below `limit` it has not looked at.
+    fn fillSlot(self: *Saturator, slot: *Slot, template: TemplateExpr, limit: usize) error{OutOfMemory}!void {
+        if (slot.pool.len != 0) {
+            for (slot.pool) |src_idx| try self.slotSource(slot, template, src_idx);
+            self.scratch.free(slot.pool);
+            slot.pool = &.{};
+        }
+        for (slot.scanned..@max(slot.scanned, limit)) |src_idx| try self.slotSource(slot, template, src_idx);
+        slot.scanned = @max(slot.scanned, limit);
+    }
+
+    /// Add source `src_idx` to `slot` unless its shape cannot fit.
+    fn slotSource(self: *Saturator, slot: *Slot, template: TemplateExpr, src_idx: usize) error{OutOfMemory}!void {
+        ExprModule.work_ticks_core +%= types.forward_attempt_weight;
+        var at_key: ?ExprId = null;
+        if (self.fits(template, self.sources.items[src_idx].expr, slot.key, &at_key) == .never) return;
+        const entry: u32 = @intCast(slot.fit.items.len);
+        try slot.fit.append(self.scratch, .{ .source = @intCast(src_idx) });
+        const fit = slot.fit.items;
+        const chain = if (at_key) |value| chain: {
+            const canonical = try canonicalBinderValue(self.context, self.theorem, &self.match_cache, value);
+            switch (self.theorem.interner.node(canonical).*) {
+                .app => |app| {
+                    const gop = try slot.by_head.getOrPut(self.scratch, app.term_id);
+                    if (!gop.found_existing) gop.value_ptr.* = .{};
+                    if (gop.value_ptr.last == Slot.none) gop.value_ptr.first = entry else fit[gop.value_ptr.last].next_head = entry;
+                    gop.value_ptr.last = entry;
+                },
+                else => {},
+            }
+            const gop = try slot.by_key.getOrPut(self.scratch, canonical);
+            if (!gop.found_existing) gop.value_ptr.* = .{};
+            break :chain gop.value_ptr;
+        } else &slot.loose;
+        if (chain.last == Slot.none) chain.first = entry else fit[chain.last].next = entry;
+        chain.last = entry;
+    }
+
+    const Fits = enum { so_far, unfolds, never };
+
+    /// Walk `template` and `expr` as the matcher does, to the first place
+    /// where they differ: `never` at an application of another term that is
+    /// no definition, or at no application; `unfolds` at a definition, which
+    /// the matcher would open. `at_key` takes what stands at the first
+    /// occurrence of binder `key`, when the walk gets there.
+    fn fits(self: *const Saturator, template: TemplateExpr, expr: ExprId, key: ?usize, at_key: *?ExprId) Fits {
+        switch (template) {
+            .binder => |idx| {
+                if (key == idx and at_key.* == null) at_key.* = expr;
+                return .so_far;
+            },
+            .app => |app| {
+                const concrete = switch (self.theorem.interner.node(expr).*) {
+                    .app => |concrete| concrete,
+                    else => return .never,
+                };
+                if (concrete.term_id != app.term_id or concrete.args.len != app.args.len) {
+                    const terms = self.context.env.terms.items;
+                    const is_def = concrete.term_id < terms.len and terms[concrete.term_id].is_def;
+                    return if (is_def) .unfolds else .never;
+                }
+                for (app.args, concrete.args) |template_arg, arg| {
+                    const below = self.fits(template_arg, arg, key, at_key);
+                    if (below != .so_far) return below;
+                }
+                return .so_far;
+            },
+        }
+    }
+
+    /// The sources of `slot` to match under `bindings`: those that can
+    /// agree with the value of the slot's keyed binder. A value with no
+    /// unknown in it agrees with what is equal to it modulo ACUI and with
+    /// nothing else. One with an unknown can also be made to agree with a
+    /// source (`unifyJoinOverlay`), which then applies the same term, and so
+    /// does its canonical form unless that term is an ACUI one.
+    fn picks(self: *Saturator, slot: *const Slot, bindings: []const ?ExprId) error{OutOfMemory}!Slot.Picks {
+        const all = Slot.Picks{ .slot = slot, .keyed = Slot.none, .loose = 0, .mode = .all };
+        const value = bindings[slot.key orelse return all] orelse return all;
+        if (self.theorem.interner.placeholderFree(value)) {
+            const canonical = try canonicalBinderValue(self.context, self.theorem, &self.match_cache, value);
+            const chain: Slot.Chain = slot.by_key.get(canonical) orelse .{};
+            return .{ .slot = slot, .keyed = chain.first, .loose = slot.loose.first, .mode = .key };
+        }
+        const head = switch (self.theorem.interner.node(value).*) {
+            .app => |app| app.term_id,
+            else => return all,
+        };
+        if (self.context.registry.acui_by_head.contains(head)) return all;
+        const chain: Slot.Chain = slot.by_head.get(head) orelse .{};
+        return .{ .slot = slot, .keyed = chain.first, .loose = slot.loose.first, .mode = .head };
     }
 
     /// Backtracking premise-tuple enumeration with shared binder state.
@@ -364,8 +745,9 @@ const Saturator = struct {
         rule: *const RuleDecl,
         view: ?types.ViewDecl,
         hyps: []const TemplateExpr,
-        candidates: []const []const usize,
+        slots: []Slot,
         frontier_start: usize,
+        source_limit: usize,
         position: usize,
         used_frontier: bool,
         bindings: []?ExprId,
@@ -378,7 +760,9 @@ const Saturator = struct {
         const last = position + 1 == hyps.len;
         const snapshot =
             snapshots[position * bindings.len ..][0..bindings.len];
-        for (candidates[position]) |src_idx| {
+        try self.fillSlot(&slots[position], hyps[position], source_limit);
+        var candidates = try self.picks(&slots[position], bindings);
+        while (candidates.next()) |src_idx| {
             const in_frontier = src_idx >= frontier_start;
             // Semi-naive layering: every tuple must use at least one
             // frontier source, or it was already attempted last layer.
@@ -407,8 +791,9 @@ const Saturator = struct {
                     rule,
                     view,
                     hyps,
-                    candidates,
+                    slots,
                     frontier_start,
+                    source_limit,
                     position + 1,
                     used_frontier or in_frontier,
                     bindings,
@@ -460,6 +845,10 @@ const Saturator = struct {
         };
         const dref = maybe_dref orelse {
             self.store.rollbackTo(mark);
+            if (self.over_count) try self.refused.append(self.scratch, .{
+                .rule_id = rule_id,
+                .chosen = try self.arena.dupe(usize, chosen),
+            });
             return;
         };
 
@@ -530,6 +919,7 @@ const Saturator = struct {
     ) !?DerivedRef {
         const theorem = self.theorem;
         const store = self.store;
+        self.over_count = false;
         const bindings = try self.scratch.dupe(?ExprId, bindings_in);
         defer self.scratch.free(bindings);
 
@@ -641,7 +1031,10 @@ const Saturator = struct {
         }
         // What ends saturation: too many new statements in a row.
         const new_run = try self.newRun(shape, chosen);
-        if (new_run > self.options.max_new_in_row) return null;
+        if (new_run > self.options.max_new_in_row) {
+            self.over_count = true;
+            return null;
+        }
 
         // Project the solved/deferred values into rule-binder space for the
         // recipe's explicit bindings (ascending arg order for stable
@@ -1000,6 +1393,111 @@ fn appendDistinctPin(
 
 /// Per-expression results the forward premise matcher memoizes for one
 /// saturation run.
+/// The sources one premise of a forward rule can be matched with: those
+/// whose shape fits it, in order. A layer matches the premise with these
+/// only; and where an earlier premise fixes one of its binders, with those
+/// only that can have the fixed value there.
+///
+/// Leaving a source out changes nothing but the work: the matcher would
+/// refuse it before doing anything that lasts. It walks premise and source
+/// together and unfolds a definition where the two differ, which does last
+/// (`MatchCache.unfold_log`), so a source that differs first at a
+/// definition is always matched (`Saturator.fits`).
+const Slot = struct {
+    /// The first binder of the premise, in the order the matcher walks,
+    /// that an earlier premise mentions and so fixes.
+    key: ?usize,
+    /// The pool sources not looked at yet (`Saturator.poolCandidates`).
+    pool: []const usize = &.{},
+    /// The sources below this, pool sources apart, were looked at.
+    scanned: usize = 0,
+    /// The sources that fit, ascending.
+    fit: std.ArrayListUnmanaged(Fit) = .empty,
+    /// The entries of `fit` per value at the key, canonical modulo ACUI.
+    by_key: std.AutoHashMapUnmanaged(ExprId, Chain) = .empty,
+    /// The entries per term that value applies, linked by `Fit.next_head`.
+    by_head: std.AutoHashMapUnmanaged(u32, Chain) = .empty,
+    /// The entries a definition kept the walk from reading the key of.
+    loose: Chain = .{},
+
+    const none = std.math.maxInt(u32);
+
+    const Fit = struct {
+        source: u32,
+        /// The next entry with the same value at the key, or the next
+        /// loose one.
+        next: u32 = none,
+        /// The next entry whose value at the key applies the same term.
+        next_head: u32 = none,
+    };
+
+    const Chain = struct { first: u32 = none, last: u32 = none };
+
+    /// Sources to match, ascending: every one that fits, or the entries
+    /// of a chain merged with the loose ones.
+    const Picks = struct {
+        slot: *const Slot,
+        keyed: u32,
+        loose: u32,
+        mode: enum { all, key, head },
+
+        fn next(self: *Picks) ?usize {
+            const fit = self.slot.fit.items;
+            if (self.mode == .all) {
+                if (self.loose >= fit.len) return null;
+                defer self.loose += 1;
+                return fit[self.loose].source;
+            }
+            const entry = @min(self.keyed, self.loose);
+            if (entry == none) return null;
+            if (entry != self.keyed) {
+                self.loose = fit[entry].next;
+            } else {
+                self.keyed = if (self.mode == .key) fit[entry].next else fit[entry].next_head;
+            }
+            return fit[entry].source;
+        }
+    };
+
+    fn deinit(self: *Slot, allocator: std.mem.Allocator) void {
+        allocator.free(self.pool);
+        self.fit.deinit(allocator);
+        self.by_key.deinit(allocator);
+        self.by_head.deinit(allocator);
+    }
+
+    fn clone(self: *const Slot, allocator: std.mem.Allocator) error{OutOfMemory}!Slot {
+        var copy = self.*;
+        copy.pool = try allocator.dupe(usize, self.pool);
+        errdefer allocator.free(copy.pool);
+        copy.fit = try self.fit.clone(allocator);
+        errdefer copy.fit.deinit(allocator);
+        copy.by_key = try self.by_key.clone(allocator);
+        errdefer copy.by_key.deinit(allocator);
+        copy.by_head = try self.by_head.clone(allocator);
+        return copy;
+    }
+};
+
+/// The first binder of `template`, in the order the matcher walks, that
+/// one of `earlier` mentions.
+fn firstShared(earlier: []const TemplateExpr, template: TemplateExpr) ?usize {
+    switch (template) {
+        .binder => |idx| {
+            for (earlier) |hyp| {
+                if (templateMentionsBinder(hyp, idx)) return idx;
+            }
+            return null;
+        },
+        .app => |app| {
+            for (app.args) |arg| {
+                if (firstShared(earlier, arg)) |idx| return idx;
+            }
+            return null;
+        },
+    }
+}
+
 const MatchCache = struct {
     allocator: std.mem.Allocator,
     /// Source expr -> its one-layer transparent-def unfolding (null = head
@@ -1021,6 +1519,15 @@ const MatchCache = struct {
         self.unfold.deinit(self.allocator);
         self.canonical.deinit(self.allocator);
         self.unfold_log.deinit(self.allocator);
+    }
+
+    fn clone(self: *const MatchCache) error{OutOfMemory}!MatchCache {
+        var copy = MatchCache{ .allocator = self.allocator };
+        errdefer copy.deinit();
+        copy.unfold = try self.unfold.clone(self.allocator);
+        copy.canonical = try self.canonical.clone(self.allocator);
+        copy.unfold_log = try self.unfold_log.clone(self.allocator);
+        return copy;
     }
 };
 
@@ -1409,7 +1916,8 @@ pub fn materializeApplication(
     var resolved = ResolvedRecipe{};
     var pins = std.ArrayListUnmanaged(types.MetaAssignment).empty;
     if (!try resolveRecipeValues(
-        dpool,
+        &dpool.store,
+        dpool.refs,
         theorem,
         dref,
         scratch,
@@ -1447,7 +1955,7 @@ pub fn materializeApplication(
     return try renderRecipe(dpool, context, theorem, &namer, dref, &resolved, &cursor);
 }
 
-const ResolvedRecipe = struct {
+pub const ResolvedRecipe = struct {
     const Entry = struct {
         dref: *const DerivedRef,
         values: []ExprId,
@@ -1484,8 +1992,9 @@ const ResolvedRecipe = struct {
 /// and a pin whose resolved value mentions its own meta is dropped, leaving
 /// that layer unsolved. The overlay shadows the store: the caller's use-time
 /// solve may hold the same family meta at a different witness.
-fn resolveRecipeValues(
-    dpool: *DerivedPool,
+pub fn resolveRecipeValues(
+    store: *MetaStore,
+    refs: []const DerivedRef,
     theorem: *TheoremContext,
     dref: *const DerivedRef,
     scratch: std.mem.Allocator,
@@ -1495,19 +2004,19 @@ fn resolveRecipeValues(
     const mark = pins.items.len;
     defer pins.shrinkRetainingCapacity(mark);
     for (dref.pinned_metas) |pin| {
-        const value = try derefPinned(&dpool.store, theorem, pins, pin.value);
-        if (dpool.store.occursIn(theorem, pin.meta, value)) continue;
+        const value = try derefPinned(store, theorem, pins, pin.value);
+        if (store.occursIn(theorem, pin.meta, value)) continue;
         try pins.append(scratch, .{ .meta = pin.meta, .value = value });
     }
     const values = try scratch.alloc(ExprId, dref.bindings.len);
     for (dref.bindings, 0..) |binding, idx| {
         const value = try derefPinned(
-            &dpool.store,
+            store,
             theorem,
             pins,
             binding.value,
         );
-        if (!dpool.store.isFullySolved(theorem, value)) return false;
+        if (!store.isFullySolved(theorem, value)) return false;
         values[idx] = value;
     }
     try resolved.order.append(scratch, .{ .dref = dref, .values = values });
@@ -1516,9 +2025,10 @@ fn resolveRecipeValues(
             .pool => {},
             .derived => |child_idx| {
                 if (!try resolveRecipeValues(
-                    dpool,
+                    store,
+                    refs,
                     theorem,
-                    &dpool.refs[child_idx],
+                    &refs[child_idx],
                     scratch,
                     pins,
                     resolved,

@@ -607,10 +607,10 @@ axiom rim ...              -- an invertible step, taken without alternatives
 ```
 
 Each `@auto` line names exactly one mode — `forward`, `eager` (with an
-optional priority), or `bridge`; anything else on that line is a compile
-error. The modes are *per line*, not per rule: a rule may carry several
-`@auto` lines. One more mode, `judgement`, goes on a term, not a rule:
-it marks the theory's turnstile (see below).
+optional priority), `bridge`, or `trigger` (with a pattern); anything else
+on that line is a compile error. The modes are *per line*, not per rule: a
+rule may carry several `@auto` lines. One more mode, `judgement`, goes on a
+term, not a rule: it marks the theory's turnstile (see below).
 
 Enrollment is **entirely manual** — there is no automatic classifier that
 guesses which rules to promote. What the search does with a rule
@@ -627,7 +627,9 @@ Put `@auto forward` on **elimination / destructor** rules: the ones that
 universal instantiation, conjunction projections, and similar
 "decreasing" rules. Before the backward search starts, the engine fires
 these rules over your reference pool, deriving new facts and adding them
-as extra references.
+as extra references. In a theory with contexts it can also fire them, goal
+by goal, over what the goal assumes (see
+[`@auto trigger`](#auto-trigger-pattern--forward-rules-from-what-a-goal-assumes)).
 
 **Family facts (the metavariable part).** A forward rule often can't fully
 determine its own output. Universal instantiation is the standard case:
@@ -709,6 +711,61 @@ sort of its own (`term nd (g: ctx) (p: wff): seq`).
 
 The annotation takes one or more argument names, each once, none a bound
 variable. A term may be marked whatever its sort.
+
+### `@auto trigger PATTERN` — forward rules from what a goal assumes
+
+In a theory with contexts, what a goal assumes is in no reference pool.
+The goal `p , p → q ⊢ q` has no hypotheses: `p` and `p → q` are members
+of its context, and it is the axiom rule that states them. Mark that
+rule:
+
+```mm0
+--| @auto trigger (hyp a)
+axiom ax (g: ctx) (a: wff): $ g , a ⊢ a $;
+```
+
+The mark goes on a rule with no premises. Its pattern is written in prefix
+form over term names, the rule's binder names and `_`, which fits anything.
+For each part of a goal the pattern fits, the forward rules start from the
+rule at that part as well as from the pool. Here `hyp` is the coercion that
+makes a context of a formula, so the pattern fits each assumption `a` of
+the goal, and the rule gives `a ⊢ a`. A binder the pattern leaves out
+takes the unit of its sort's `@acui` term (`g` above is the empty context),
+so it must be of a sort that has one, and not a bound variable.
+
+Each goal of the search then has, as facts, what follows by the forward
+rules from the pool and from its own assumptions. A chain of modus ponens
+steps through a context is one step of the search, and a goal reached by
+discharging an assumption has what follows from that assumption too. The
+facts of a set of assumptions are worked out once. When a goal's
+assumptions include those of the goal it came from, saturation goes on
+from that goal's facts and matches only what is new. A goal that still
+holds an unknown gets no facts of its own; it keeps those of the goal above
+it.
+
+What the rule gives stands under one assumption, `a ⊢ a`. A forward rule
+joins two such facts only if it merges their contexts:
+
+```mm0
+--| @auto forward
+theorem imp_elim_m (g h: ctx) (a b: wff):
+  $ g ⊢ a → b $ > $ h ⊢ a $ > $ g , h ⊢ b $;
+```
+
+A rule whose premises share one context (`g ⊢ a → b`, `g ⊢ a`) joins
+facts that stand under the same assumptions only.
+A fact that stands under some of a goal's assumptions closes the goal
+through the theory's weakening rule, marked
+[`@auto bridge`](#auto-bridge--apply-only-to-facts-already-in-hand).
+
+A theory wants `@auto judgement` beside this mark. The test on what a fact
+says takes `g ⊢ p` to state `p` only under the judgement mark; without it
+nearly every fact that comes of an assumption states something new, and
+saturation stops after three of them.
+
+The pattern must be an application, not a lone binder or `_`. A term's
+arguments must be of the sorts the term takes, a binder named must be one
+of the rule's, and where a term binds a variable the pattern has `_`.
 
 ### Implications applied ahead of time
 
