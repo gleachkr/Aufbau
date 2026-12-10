@@ -121,13 +121,11 @@
 //! variable older than it has that proof at every depth at least its own,
 //! whatever its witness variables later become (W9). Both are memoized for
 //! the whole run, under the goal itself when it is ground and under its key
-//! up to renaming its witness variables (`keys.zig`) when not, or when a
-//! variable it or a fact mentions is already an eigenvariable's name,
-//! which no eigenvariable its search introduces may become. A remembered
-//! proof is reused with the goal's witness variables in place of the
-//! original's and fresh copies of those the proof introduced. A goal that
-//! holds shares is remembered under its key together with the splits whose
-//! shares it holds (`sharedKey`), which fix what its rules see.
+//! up to renaming its witness variables (`keys.zig`) when not. A
+//! remembered proof is reused with the goal's witness variables in place
+//! of the original's and fresh copies of those the proof introduced. A
+//! goal that holds shares is remembered under its key together with the
+//! splits whose shares it holds (`sharedKey`), which fix what its rules see.
 //!
 //! A goal holding witness variables that runs out of alternatives after
 //! reaching its marker, every proof only binding the goal's own witness
@@ -1102,7 +1100,7 @@ pub const Prover = struct {
         goal.expr = try self.terms.resolveGoal(raw.expr);
         if (goal.plan != null) return self.expand(solving);
         const holds = try self.wvars.holdsWVar(goal.expr);
-        solving.keyed = holds or try self.keys.seesTaken(goal.expr);
+        solving.keyed = holds;
         if (holds) {
             var cuts = std.ArrayListUnmanaged(u32).empty;
             try self.wvars.collectUnbound(allocator, goal.expr, &cuts);
@@ -1309,15 +1307,23 @@ pub const Prover = struct {
     fn noteAnswer(self: *Prover, frame: *Frame) Error!void {
         frame.tabulable = false;
         if (!frame.keyed) return;
+        var kept: usize = 0;
         for (self.wvars.log.items[frame.mark..]) |entry| switch (entry) {
             .bound => |idx| if (idx < frame.wvars and std.mem.indexOfScalar(u32, frame.order, idx) == null) return,
             .narrowed => |old| if (old.wvar < frame.wvars) return,
             .barred => |old| if (old.wvar < frame.wvars) return,
             .named => return,
+            .kept => kept += 1,
             .introduced => {},
         };
         var held = std.ArrayListUnmanaged(u32).empty;
         defer held.deinit(self.allocator);
+        // A name the proof keeps out of an older wvar.
+        for (self.wvars.kept.items[self.wvars.kept.items.len - kept ..]) |name| {
+            for (name.exprs) |expr| try self.wvars.collectUnbound(self.allocator, expr, &held);
+        }
+        for (held.items) |idx| if (idx < frame.wvars) return;
+        held.clearRetainingCapacity();
         if (frame.store == null) {
             const made = try self.allocator.create(ArenaAllocator);
             made.* = ArenaAllocator.init(self.allocator);
@@ -1532,7 +1538,8 @@ pub const Prover = struct {
     }
 
     /// Bar each eigenvariable of `order` that a bound binder of a step of
-    /// `node`'s proof holds, as `freshBound` did when the step was made.
+    /// `node`'s proof holds, and keep each variable one is out of the
+    /// step's other arguments, as `freshBound` did when the step was made.
     fn rebar(self: *Prover, node: *const Node, order: []const u32) Error!bool {
         // No eigenvariable is in it.
         if (node.kept != 0) return true;
@@ -1542,7 +1549,11 @@ pub const Prover = struct {
                 const args = self.context.env.rules.items[step.rule_id].args;
                 for (args, step.bindings, 0..) |arg, value, idx| {
                     if (!arg.bound) continue;
-                    const wvar = self.wvars.of(self.wvars.resolve(value)) orelse continue;
+                    const at = self.wvars.resolve(value);
+                    const wvar = self.wvars.of(at) orelse {
+                        if (self.wvars.isBound(at)) try self.keepNameOut(step.rule_id, args, step.bindings, idx, at);
+                        continue;
+                    };
                     if (!self.wvars.isEigen(wvar) or std.mem.indexOfScalar(u32, order, wvar) == null) continue;
                     if (!try self.barFrom(args, step.bindings, idx, wvar)) return false;
                 }
@@ -2315,6 +2326,7 @@ pub const Prover = struct {
                 if (entry.cuts.len != 0) try self.cut(entry, full, filled, applier.target, holes, &frees);
                 if (self.wvars.eigen_count != eigens) try self.openToEigens(entry, full, filled, eigens, live);
                 try self.share(entry, eigen_deps, true, full, filled, &shares);
+                if (!try self.barShares(entry, eigen_deps, full, &frees)) return null;
                 if (entry.view) |view| {
                     for (view.binder_map, view_values) |mapped, *value| {
                         if (mapped) |arg| value.* = full[arg];
@@ -2599,15 +2611,18 @@ pub const Prover = struct {
             if (!arg.bound or binding == null) continue;
             const value = self.wvars.resolve(full[idx]);
             switch (self.terms.theorem.interner.node(value).*) {
-                .variable => for (args, full, 0..) |other, other_value, other_idx| {
-                    if (other_idx == idx or other.deps & arg.deps != 0) continue;
-                    if (self.wvars.mentions(other_value, value)) {
-                        // `@freshen` renames a variable the argument holds
-                        // under a binder when the checker applies the step.
-                        const renames = entry.abstraction == null and self.freshens(entry.rule_id, other_idx, idx);
-                        if (!renames or self.terms.holdsFree(other_value, value)) return false;
+                .variable => {
+                    try self.keepNameOut(entry.rule_id, args, full, idx, value);
+                    for (args, full, 0..) |other, other_value, other_idx| {
+                        if (other_idx == idx or other.deps & arg.deps != 0) continue;
+                        if (self.wvars.mentions(other_value, value)) {
+                            // `@freshen` renames a variable the argument holds
+                            // under a binder when the checker applies the step.
+                            const renames = entry.abstraction == null and self.freshens(entry.rule_id, other_idx, idx);
+                            if (!renames or self.terms.holdsFree(other_value, value)) return false;
+                        }
+                        try self.terms.keepOut(other_value, value);
                     }
-                    try self.terms.keepOut(other_value, value);
                 },
                 .placeholder => {
                     const wvar = self.wvars.of(value) orelse continue;
@@ -2618,6 +2633,21 @@ pub const Prover = struct {
             }
         }
         return true;
+    }
+
+    /// Keep the variable `variable`, the value of bound binder `idx` of a
+    /// step by rule `rule_id`, out of the step's other arguments that do not
+    /// depend on the binder (`WVars.keepName`), but for those `@freshen`
+    /// renames it in.
+    fn keepNameOut(self: *Prover, rule_id: u32, args: []const ArgInfo, values: []const ExprId, idx: usize, variable: ExprId) Error!void {
+        const allocator = self.records.allocator();
+        var others = std.ArrayListUnmanaged(ExprId).empty;
+        for (args, values, 0..) |other, value, other_idx| {
+            if (other_idx == idx or other.deps & args[idx].deps != 0) continue;
+            if (self.freshens(rule_id, other_idx, idx)) continue;
+            try others.append(allocator, value);
+        }
+        try self.wvars.keepName(variable, others.items);
     }
 
     /// Whether rule `rule_id` declares `@freshen target blocker`.
@@ -3540,6 +3570,33 @@ pub const Prover = struct {
         if (!stopped) return self.fail();
         unifier.tried = tally.seen;
         return .{ .on = unifier.next };
+    }
+
+    /// Keep each eigenvariable `cut` made out of the shares minted after it
+    /// (`eigen_deps`) that do not depend on its binder, as `cut` kept it out
+    /// of the arguments older than it. One `@freshen` renames it in must
+    /// only not hold it free, and goes to `frees`.
+    fn barShares(
+        self: *Prover,
+        entry: *const catalog_mod.Rule,
+        eigen_deps: u64,
+        full: []const ExprId,
+        frees: *std.ArrayListUnmanaged(Free),
+    ) Error!bool {
+        const args = entry.statement(self.context).args;
+        for (entry.cuts) |c| {
+            if (c.kind != .delta) continue;
+            const idx = self.wvars.of(self.wvars.resolve(full[c.arg])) orelse continue;
+            if (!self.wvars.isEigen(idx)) continue;
+            for (entry.shares) |arg| {
+                const deps = args[arg].deps;
+                if (deps & eigen_deps == 0 or deps & args[c.arg].deps != 0) continue;
+                if (entry.abstraction == null and self.freshens(entry.rule_id, arg, c.arg)) {
+                    try frees.append(self.records.allocator(), .{ .eigen = full[c.arg], .value = full[arg] });
+                } else if (!try self.wvars.bar(idx, &.{full[arg]})) return false;
+            }
+        }
+        return true;
     }
 
     /// Fill `entry`'s cuts in `full`: a fresh wvar for each γ, an

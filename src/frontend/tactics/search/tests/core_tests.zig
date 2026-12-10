@@ -564,6 +564,101 @@ test "an eigenvariable becomes the variable a hypothesis names" {
     try std.testing.expectEqual(@as(usize, 0), counters.core_rejects);
 }
 
+test "two existentials over one variable are opened in one proof" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var counters = types.SearchCounters{};
+    // Each `ex_elim` takes for its `x` the `y` its existential binds.
+    var suggestions = try ndFolSearch(
+        &arena,
+        "theorem both_open {y u v: obj}:\n" ++
+            "  $ ∅ ⊢ ∃ y P y $ > $ ∅ ⊢ ∃ y Q y $ > $ P u , Q v ⊢ R C C $ > $ ∅ ⊢ R C C $;\n",
+        "both_open",
+        "∅ ⊢ R C C",
+        &counters,
+        .{ .max_depth = 2 },
+    );
+    defer suggestions.deinit();
+
+    try expectOffered(suggestions.items, &.{"ex_elim [#1, ex_elim [#2, #3]]"});
+    try std.testing.expectEqual(@as(usize, 0), counters.core_rejects);
+}
+
+test "two fresh variables one of which must avoid the other never share a name" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var counters = types.SearchCounters{};
+    // Unprovable: `D x` is proved by `d_intro`, whose fresh `y` becomes the
+    // `v` of `#1`, and `y` must stay out of `x`. So `x` may not become `v`
+    // too, as `#2` asks.
+    var suggestions = try search(&arena,
+        \\--| @vars x y v
+        \\sort obj;
+        \\term D (a: obj): wff;
+        \\term E (a: obj): wff;
+        \\term S (a: obj): wff;
+        \\term T: wff;
+        \\term U (a: obj): wff;
+        \\axiom d_intro (g: ctx) (a: obj) {y: obj}: $ g ⊢ U y $ > $ g ⊢ D a $;
+        \\axiom e_intro (g: ctx) (a: obj): $ g ⊢ S a $ > $ g ⊢ E a $;
+        \\axiom t_intro (g: ctx) {x: obj}: $ g ⊢ D x $ > $ g ⊢ E x $ > $ g ⊢ T $;
+        \\theorem no_t (g: ctx) {v: obj}: $ g ⊢ U v $ > $ g ⊢ S v $ > $ g ⊢ T $;
+    ,
+        \\no_t
+        \\----
+        \\l1: $ g ⊢ T $ by auto?
+    , &counters);
+    defer suggestions.deinit();
+
+    try std.testing.expectEqual(@as(usize, 0), suggestions.items.len);
+    try std.testing.expect(counters.core_nodes > 0);
+    try std.testing.expectEqual(@as(usize, 0), counters.core_rejects);
+}
+
+test "an eigenvariable stays out of the contexts made after it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var counters = types.SearchCounters{};
+    // Unprovable: `ex_bare`'s `y` may not become the `v` its context `Q v`
+    // mentions, as `#2` asks. Either may be fixed first.
+    var suggestions = try ndFolSearch(
+        &arena,
+        "axiom ex_bare {x y: obj} (g: ctx x) (h: ctx x) (p: wff x) (c: wff x):\n" ++
+            "  $ g ⊢ ∃ x p $ > $ h , [x/y] p ⊢ c $ > $ g , h ⊢ c $;\n" ++
+            "theorem kept_out {x v: obj}: $ ∅ ⊢ ∃ x P x $ > $ Q v , P v ⊢ R C C $ > $ Q v ⊢ R C C $;\n",
+        "kept_out",
+        "Q v ⊢ R C C",
+        &counters,
+        .{ .max_depth = 2 },
+    );
+    defer suggestions.deinit();
+
+    try std.testing.expectEqual(@as(usize, 0), suggestions.items.len);
+    try std.testing.expect(counters.core_nodes > 0);
+    try std.testing.expectEqual(@as(usize, 0), counters.core_rejects);
+}
+
+test "an eigenvariable may be the variable a freshened context binds" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var counters = types.SearchCounters{};
+    // `#2` fixes `ex_elim`'s `y` as the variable its context `∀ y Q y`
+    // binds, which the checker renames there (`@freshen h y`). The context
+    // is fixed first, as a rule stands between.
+    var suggestions = try ndFolSearch(
+        &arena,
+        "theorem renamed {x y: obj}:\n" ++
+            "  $ ∅ ⊢ ∃ x P x $ > $ (∀ y Q y) , P y ⊢ P C ∧ Q C $ > $ (∀ y Q y) ⊢ P C $;\n",
+        "renamed",
+        "(∀ y Q y) ⊢ P C",
+        &counters,
+        .{ .max_depth = 2 },
+    );
+    defer suggestions.deinit();
+
+    try expectOffered(suggestions.items, &.{"ex_elim [#1, and_elim_l [#2]]"});
+}
+
 // In each, `imp_intro` comes first so that the direct pass, which tries one
 // rule on the facts, cannot find the step and the core chooses the witness.
 fn expectCoreWitness(suggestions: types.SourceSuggestions, counters: *const types.SearchCounters) !void {

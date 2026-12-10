@@ -78,6 +78,12 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Changed
 
+- `auto?` opens two existentials that bind the same variable in one proof.
+  It took a new variable for each, and the second could not have the name
+  the first had, even where nothing in the proof kept them apart.
+- `auto?` no longer finds proofs in which the fresh variable of a rule such
+  as `ex_elim` occurs in the rule's own context. The checker rejected them
+  one by one, and there could be thousands.
 - `auto?`'s forward rules match a later premise of a rule only with the
   facts that can agree with what an earlier premise fixed, where they
   tried every fact before. The facts derived are the same, for less work.

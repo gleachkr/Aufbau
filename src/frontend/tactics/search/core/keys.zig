@@ -13,11 +13,13 @@
 //!   above became) and which of the goal's wvars other than bound names
 //!   are of a lower level: the eigenvariables it may hold (W6), and the
 //!   γ wvars that would narrow it by holding it. It may hold any bound
-//!   name;
+//!   name. Also the variables a step keeps out of it (`WVars.keepName`),
+//!   which no eigenvariable it comes to hold may become;
 //! - an eigenvariable: the variables it may not become, among those the
 //!   goal or a fact mentions, since no other variable can meet it; its
 //!   introduction goal bars a variable it mentions or holds a theorem
-//!   variable depending on; and which of the goal's other wvars it must
+//!   variable depending on, and a step may keep the variable out of it;
+//!   and which of the goal's other wvars it must
 //!   stay out of (its introduction goal, or what it is kept fresh in,
 //!   bars included, mentions them). Two eigenvariables are kept apart
 //!   when either must stay out of the other: they then neither merge
@@ -31,11 +33,6 @@
 //!   later. A variable a bound name took stays open to the other wvars,
 //!   so with a bound name it matters which of the two must stay out of
 //!   the other, and that is written as it stands.
-//!
-//! Last come the variables already an eigenvariable's name among those
-//! the goal or a fact mentions: no eigenvariable the goal's search
-//! introduces may become one. A ground goal is remembered under its key
-//! too when there are any (`Prover.enter`).
 //!
 //! Equal keys mean goals equal up to renaming their wvars, so a failure
 //! recorded under one key holds for every goal with that key. Bag members
@@ -117,7 +114,7 @@ pub const Keys = struct {
                         } else false;
                         if (in_goal or
                             std.mem.indexOfScalar(ExprId, wvar.capture, variable) != null or
-                            self.wvars.eigens.contains(variable))
+                            self.wvars.nameKeptFrom(variable, idx))
                         {
                             try list.append(self.allocator, variable);
                         }
@@ -152,11 +149,17 @@ pub const Keys = struct {
                 }
                 try self.putSet(list.items);
                 try self.putLower(wvar.level);
+                list.clearRetainingCapacity();
+                if (self.wvars.kept.items.len != 0) {
+                    for ([_][]const ExprId{ goal_vars, self.fact_vars }) |reachable| {
+                        for (reachable) |variable| {
+                            if (self.wvars.nameKeptFrom(variable, idx)) try list.append(self.allocator, variable);
+                        }
+                    }
+                }
+                try self.putSet(list.items);
             }
         }
-        list.clearRetainingCapacity();
-        try self.taken(goal_vars, &list);
-        try self.putSet(list.items);
         return self.bytes.items;
     }
 
@@ -187,27 +190,6 @@ pub const Keys = struct {
             if (!lower.name and lower.level < level) try self.put(@intCast(pos));
         }
         try self.put(std.math.maxInt(u32));
-    }
-
-    /// Append to `list` the variables of `goal_vars` and the facts that are
-    /// already an eigenvariable's name.
-    fn taken(self: *Keys, goal_vars: []const ExprId, list: *std.ArrayListUnmanaged(ExprId)) Error!void {
-        if (self.wvars.eigens.count() == 0) return;
-        for ([_][]const ExprId{ goal_vars, self.fact_vars }) |reachable| {
-            for (reachable) |variable| {
-                if (self.wvars.eigens.contains(variable)) try list.append(self.allocator, variable);
-            }
-        }
-    }
-
-    /// Whether a variable `goal` or a fact mentions is already an
-    /// eigenvariable's name, which puts it in `goal`'s key.
-    pub fn seesTaken(self: *Keys, goal: ExprId) Error!bool {
-        if (self.wvars.eigens.count() == 0) return false;
-        var list = std.ArrayListUnmanaged(ExprId).empty;
-        defer list.deinit(self.allocator);
-        try self.taken(try self.variables(goal), &list);
-        return list.items.len != 0;
     }
 
     fn put(self: *Keys, value: u32) Error!void {

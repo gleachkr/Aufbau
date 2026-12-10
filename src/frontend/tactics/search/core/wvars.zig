@@ -11,7 +11,9 @@
 //! proof needs one: a fact may state the goal for one particular
 //! variable, and MM0 has no alpha-equivalence to rename it. It may become
 //! a variable its introduction goal does not mention, and nothing else;
-//! leftovers are named at close-out. Its level is the number of
+//! leftovers are named at close-out. Two may become one variable, as two
+//! steps may use the same name, unless what either must stay out of
+//! mentions the other (`keepName`). Its level is the number of
 //! eigenvariables introduced before it; a γ wvar's level is the number
 //! introduced before it was minted. A γ wvar may hold an eigenvariable, or
 //! the variable one became, only of a lower level (W6), which keeps every
@@ -154,10 +156,16 @@ const Entry = union(enum) {
     introduced: u32,
     /// `variable` became an eigenvariable; `prev` is the level it had.
     named: struct { variable: ExprId, prev: ?u32 },
+    /// The last of `WVars.kept` was added.
+    kept,
     /// An eigenvariable was barred from more expressions; `prev` is the
     /// list it had.
     barred: struct { wvar: u32, prev: ?[]const ExprId },
 };
+
+/// A step whose bound binder is `variable` has the arguments `exprs`, which
+/// do not depend on the binder: none may come to hold `variable`.
+const Kept = struct { variable: ExprId, exprs: []const ExprId };
 
 pub const WVars = struct {
     allocator: std.mem.Allocator,
@@ -177,8 +185,11 @@ pub const WVars = struct {
     /// search's present branch: `eigen_count` as it would be had the
     /// branches the search left introduced none.
     live: u32 = 0,
-    /// The level of each variable an eigenvariable became.
+    /// The level of each variable an eigenvariable became, the highest
+    /// when several did.
     eigens: std.AutoHashMapUnmanaged(ExprId, u32) = .empty,
+    /// What the steps in force keep each variable out of, oldest first.
+    kept: std.ArrayListUnmanaged(Kept) = .empty,
     /// Whether an expression has a wvar leaf.
     holds: ExprFlags = .{},
 
@@ -187,6 +198,7 @@ pub const WVars = struct {
         self.by_placeholder.deinit(self.allocator);
         self.log.deinit(self.allocator);
         self.eigens.deinit(self.allocator);
+        self.kept.deinit(self.allocator);
         self.holds.deinit(self.allocator);
         self.* = undefined;
     }
@@ -214,6 +226,7 @@ pub const WVars = struct {
                 } else {
                     _ = self.eigens.remove(old.variable);
                 },
+                .kept => self.kept.items.len -= 1,
                 .barred => |old| self.vars.items[old.wvar].fresh_in = old.prev,
                 .introduced => |live| self.live = live,
             }
@@ -228,7 +241,7 @@ pub const WVars = struct {
         for (self.log.items[since..]) |entry| switch (entry) {
             .bound => |idx| if (idx < older_than) return true,
             .narrowed => |old| if (old.wvar < older_than) return true,
-            .barred, .named, .introduced => {},
+            .barred, .kept, .named, .introduced => {},
         };
         return false;
     }
@@ -254,6 +267,13 @@ pub const WVars = struct {
         // Each eigenvariable barred, with the length its list had at `since`.
         var barred = std.AutoArrayHashMapUnmanaged(u32, usize).empty;
         defer barred.deinit(allocator);
+        var leaves = std.ArrayListUnmanaged(ExprId).empty;
+        defer leaves.deinit(allocator);
+        // Where what was added to `kept` since `since` begins.
+        var at = self.kept.items.len;
+        for (self.log.items[since..]) |entry| {
+            if (entry == .kept) at -= 1;
+        }
         for (self.log.items[since..]) |entry| switch (entry) {
             .bound => |idx| if (idx < older_than) {
                 try putWord(allocator, out, 'b');
@@ -273,6 +293,20 @@ pub const WVars = struct {
                 try putWord(allocator, out, named.variable);
                 try putWord(allocator, out, @min(self.eigens.get(named.variable).?, level_cap));
             },
+            .kept => {
+                const kept = self.kept.items[at];
+                at += 1;
+                leaves.clearRetainingCapacity();
+                for (kept.exprs) |expr| try self.collectLeaves(allocator, expr, &leaves);
+                try putWord(allocator, out, 'k');
+                try putWord(allocator, out, kept.variable);
+                // Only a wvar may still come to hold the variable.
+                std.mem.sort(ExprId, leaves.items, {}, std.sort.asc(ExprId));
+                for (leaves.items) |leaf| {
+                    if (self.of(leaf) != null) try self.serialize(allocator, leaf, older_than, level_cap, &young, out);
+                }
+                try putWord(allocator, out, std.math.maxInt(u32));
+            },
             .barred => |old| if (old.wvar < older_than) {
                 const gop = try barred.getOrPut(allocator, old.wvar);
                 // Unbarred, the list was the introduction goal alone.
@@ -290,8 +324,6 @@ pub const WVars = struct {
         // A bar keeps the eigenvariable out of what its expressions' leaves
         // become, so the leaves of what it was barred from since `since`
         // are all that matters, whatever order or repeats the bars came in.
-        var leaves = std.ArrayListUnmanaged(ExprId).empty;
-        defer leaves.deinit(allocator);
         for (barred.keys(), barred.values()) |idx, start| {
             leaves.clearRetainingCapacity();
             for (self.vars.items[idx].fresh_in.?[start..]) |expr| try self.collectLeaves(allocator, expr, &leaves);
@@ -609,8 +641,9 @@ pub const WVars = struct {
         for (wvar.capture) |captured| {
             if (self.mentions(variable, captured)) return false;
         }
+        if (self.nameKeptFrom(variable, idx)) return false;
         if (wvar.introduced_at) |goal| {
-            if (!self.isBound(variable) or self.eigens.contains(variable)) return false;
+            if (!self.isBound(variable)) return false;
             for (wvar.fresh_in orelse &.{goal}) |expr| {
                 if (self.mentions(expr, variable)) return false;
             }
@@ -622,6 +655,30 @@ pub const WVars = struct {
             if (entry.value_ptr.* >= wvar.level and self.dependsOn(variable, entry.key_ptr.*)) return false;
         }
         return true;
+    }
+
+    /// Keep `variable`, a bound binder's value in some step, out of the
+    /// step's arguments `exprs`: no wvar in them may come to hold it or, an
+    /// eigenvariable, become it. `exprs` must last until the step is undone.
+    pub fn keepName(self: *WVars, variable: ExprId, exprs: []const ExprId) Error!void {
+        for (exprs) |expr| {
+            if (try self.holdsWVar(expr)) break;
+        } else return;
+        try self.kept.ensureUnusedCapacity(self.allocator, 1);
+        try self.log.append(self.allocator, .kept);
+        self.kept.appendAssumeCapacity(.{ .variable = variable, .exprs = exprs });
+    }
+
+    /// Whether a step keeps `variable` out of something that holds wvar
+    /// `idx` (`keepName`).
+    pub fn nameKeptFrom(self: *WVars, variable: ExprId, idx: u32) bool {
+        for (self.kept.items) |kept| {
+            if (kept.variable != variable) continue;
+            for (kept.exprs) |expr| {
+                if (self.mentions(expr, self.vars.items[idx].expr)) return true;
+            }
+        }
+        return false;
     }
 
     /// Bind unbound wvar `idx` to `value`, unless that breaks its sort,
@@ -663,11 +720,10 @@ pub const WVars = struct {
             self.vars.items[idx].value = value;
             return true;
         }
-        try self.eigens.ensureUnusedCapacity(self.allocator, 1);
-        try self.log.ensureUnusedCapacity(self.allocator, 2);
-        self.log.appendAssumeCapacity(.{ .named = .{ .variable = value, .prev = null } });
-        self.eigens.putAssumeCapacity(value, self.vars.items[idx].level);
-        self.log.appendAssumeCapacity(.{ .bound = idx });
+        const eigen = self.vars.items[idx];
+        try self.keepName(value, eigen.fresh_in orelse try self.arena.dupe(ExprId, &.{eigen.introduced_at.?}));
+        try self.nameEigen(idx, value);
+        try self.log.append(self.allocator, .{ .bound = idx });
         self.vars.items[idx].value = value;
         return true;
     }
@@ -786,14 +842,15 @@ pub const WVars = struct {
         };
     }
 
-    /// At close-out: record that the unbound eigenvariable `idx` is named
-    /// `variable`, so a γ wvar named later admits it only above its level.
-    /// Two eigenvariables may share a name; the higher level counts.
+    /// Record that the unbound eigenvariable `idx` becomes `variable`, or is
+    /// named so at close-out: a γ wvar admits it from then on only above
+    /// its level.
     pub fn nameEigen(self: *WVars, idx: u32, variable: ExprId) Error!void {
         const level = self.vars.items[idx].level;
         const prev = self.eigens.get(variable);
+        try self.eigens.ensureUnusedCapacity(self.allocator, 1);
         try self.log.append(self.allocator, .{ .named = .{ .variable = variable, .prev = prev } });
-        try self.eigens.put(self.allocator, variable, @max(level, prev orelse 0));
+        self.eigens.putAssumeCapacity(variable, @max(level, prev orelse 0));
     }
 };
 
