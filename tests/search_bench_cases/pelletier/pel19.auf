@@ -1,0 +1,3 @@
+pel19
+-----
+l1: $ ∅ ⊢ (∃ x (∀ y (∀ z (((p_p y) → (p_q z)) → ((p_p x) → (p_q x)))))) $ by auto? (new: 10)

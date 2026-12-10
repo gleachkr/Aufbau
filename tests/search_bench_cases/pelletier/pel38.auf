@@ -1,0 +1,3 @@
+pel38
+-----
+l1: $ ∅ ⊢ ((∀ x (((p_p k_a) ∧ ((p_p x) → (∃ y ((p_p y) ∧ (p_r x y))))) → (∃ z (∃ w ((p_p z) ∧ ((p_r x w) ∧ (p_r w z))))))) ↔ (∀ x (((¬ (p_p k_a)) ∨ ((p_p x) ∨ (∃ z (∃ w ((p_p z) ∧ ((p_r x w) ∧ (p_r w z))))))) ∧ ((¬ (p_p k_a)) ∨ ((¬ (∃ y ((p_p y) ∧ (p_r x y)))) ∨ (∃ z (∃ w ((p_p z) ∧ ((p_r x w) ∧ (p_r w z)))))))))) $ by auto? (new: 10)

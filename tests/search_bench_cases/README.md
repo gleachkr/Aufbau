@@ -99,6 +99,29 @@ whose contexts are multisets (`@acui` with no idempotence law), so it checks
 how `⊗R` and `⊸L` split resources. Its last ten theorems are bench-only
 extras and do not appear in `tests/proof_cases/girard`.
 
+### Pelletier's problems (`pelletier/`)
+
+Problems from Pelletier's *Seventy-Five Problems for Testing Automatic
+Theorem Provers* (1986), as `auto?` goals: 1–47, 50, 55, 57, 59, 60 and 62.
+55 is Manthey and Bry's version without equality. Six more come from
+Isabelle's `FOL/ex/Classical.thy`: `davis`, `rudnicki`, `halting_1`,
+`halting_2`, `info_hol` and `carroll`. All import one theory, `lib/nd.mm0`.
+
+Nothing runs these automatically. To see which are found:
+
+```bash
+for f in tests/search_bench_cases/pelletier/*.mm0; do
+  zig-out/bin/abc search "$f" "${f%.mm0}.auf"
+done
+```
+
+Problem 36 and `halting_1` are missed within the default work budget.
+
+Of the rest, 58, 61 and 63–65 are equational, and test `conversion?`
+(`src/frontend/tactics/conversion/tests/pelletier_tests.zig`). The others need
+rules for equality, which the theory does not have, or are unsuited to
+backward search.
+
 ### Regression guards (`zig build test-frontier-smoke`, wired into `zig build test`)
 
 `--require-no-miss` exits nonzero on any MISS/ERR (breadth) or any non-`FULL`

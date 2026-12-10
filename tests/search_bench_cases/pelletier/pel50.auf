@@ -1,0 +1,3 @@
+pel50
+-----
+l1: $ ∅ ⊢ ((∀ x ((p_f k_a x) ∨ (∀ y (p_f x y)))) → (∃ x (∀ y (p_f x y)))) $ by auto? (new: 10)

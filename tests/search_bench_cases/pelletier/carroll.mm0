@@ -1,0 +1,30 @@
+import "lib/nd.mm0";
+
+term p_cyclist (a: obj): wff;
+--| @congr
+axiom p_cyclist_congr (a0 b0: obj): $ a0 = b0 $ > $ p_cyclist a0 ↔ p_cyclist b0 $;
+--| @rewrite
+axiom sb_f_p_cyclist {x: obj} (t: obj x) (a: obj x): $ [x/t] (p_cyclist a) ↔ p_cyclist (subst x / t a) $;
+term p_grocer (a: obj): wff;
+--| @congr
+axiom p_grocer_congr (a0 b0: obj): $ a0 = b0 $ > $ p_grocer a0 ↔ p_grocer b0 $;
+--| @rewrite
+axiom sb_f_p_grocer {x: obj} (t: obj x) (a: obj x): $ [x/t] (p_grocer a) ↔ p_grocer (subst x / t a) $;
+term p_healthy (a: obj): wff;
+--| @congr
+axiom p_healthy_congr (a0 b0: obj): $ a0 = b0 $ > $ p_healthy a0 ↔ p_healthy b0 $;
+--| @rewrite
+axiom sb_f_p_healthy {x: obj} (t: obj x) (a: obj x): $ [x/t] (p_healthy a) ↔ p_healthy (subst x / t a) $;
+term p_honest (a: obj): wff;
+--| @congr
+axiom p_honest_congr (a0 b0: obj): $ a0 = b0 $ > $ p_honest a0 ↔ p_honest b0 $;
+--| @rewrite
+axiom sb_f_p_honest {x: obj} (t: obj x) (a: obj x): $ [x/t] (p_honest a) ↔ p_honest (subst x / t a) $;
+term p_industrious (a: obj): wff;
+--| @congr
+axiom p_industrious_congr (a0 b0: obj): $ a0 = b0 $ > $ p_industrious a0 ↔ p_industrious b0 $;
+--| @rewrite
+axiom sb_f_p_industrious {x: obj} (t: obj x) (a: obj x): $ [x/t] (p_industrious a) ↔ p_industrious (subst x / t a) $;
+
+theorem carroll {x: obj}:
+  $ (∀ x (((p_honest x) ∧ (p_industrious x)) → (p_healthy x))) , (¬ (∃ x ((p_grocer x) ∧ (p_healthy x)))) , (∀ x (((p_industrious x) ∧ (p_grocer x)) → (p_honest x))) , (∀ x ((p_cyclist x) → (p_industrious x))) , (∀ x (((¬ (p_healthy x)) ∧ (p_cyclist x)) → (¬ (p_honest x)))) ⊢ (∀ x ((p_grocer x) → (¬ (p_cyclist x)))) $;

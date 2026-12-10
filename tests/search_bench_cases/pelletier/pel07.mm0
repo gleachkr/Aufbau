@@ -1,0 +1,6 @@
+import "lib/nd.mm0";
+
+term s_p: wff;
+
+theorem pel07:
+  $ ∅ ⊢ (s_p ∨ (¬ (¬ (¬ s_p)))) $;

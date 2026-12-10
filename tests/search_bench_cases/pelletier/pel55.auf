@@ -1,0 +1,3 @@
+pel55
+-----
+l1: $ (p_lives k_agatha) , (p_lives k_butler) , (p_lives k_charles) , ((p_killed k_agatha k_agatha) ∨ ((p_killed k_butler k_agatha) ∨ (p_killed k_charles k_agatha))) , (∀ x (∀ y ((p_killed x y) → ((p_hates x y) ∧ (¬ (p_richer x y)))))) , (∀ x ((p_hates k_agatha x) → (¬ (p_hates k_charles x)))) , ((p_hates k_agatha k_agatha) ∧ (p_hates k_agatha k_charles)) , (∀ x (((p_lives x) ∧ (¬ (p_richer x k_agatha))) → (p_hates k_butler x))) , (∀ x ((p_hates k_agatha x) → (p_hates k_butler x))) , (∀ x ((¬ (p_hates x k_agatha)) ∨ ((¬ (p_hates x k_butler)) ∨ (¬ (p_hates x k_charles))))) ⊢ (p_killed k_agatha k_agatha) $ by auto? (new: 10)

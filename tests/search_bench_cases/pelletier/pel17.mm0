@@ -1,0 +1,9 @@
+import "lib/nd.mm0";
+
+term s_p: wff;
+term s_q: wff;
+term s_r: wff;
+term s_s: wff;
+
+theorem pel17:
+  $ ∅ ⊢ (((s_p ∧ (s_q → s_r)) → s_s) ↔ (((¬ s_p) ∨ (s_q ∨ s_s)) ∧ ((¬ s_p) ∨ ((¬ s_r) ∨ s_s)))) $;

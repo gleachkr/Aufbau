@@ -1,0 +1,3 @@
+pel29
+-----
+l1: $ (∃ x (p_f x)) , (∃ y (p_g y)) ⊢ (((∀ x ((p_f x) → (p_h x))) ∧ (∀ u ((p_g u) → (p_j u)))) ↔ (∀ w (∀ y (((p_f w) ∧ (p_g y)) → ((p_h w) ∧ (p_j y)))))) $ by auto? (new: 10)

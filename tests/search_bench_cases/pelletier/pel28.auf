@@ -1,0 +1,3 @@
+pel28
+-----
+l1: $ (∀ x ((p_p x) → (∀ z (p_q z)))) , ((∀ x ((p_q x) ∨ (p_r x))) → (∃ x ((p_q x) ∧ (p_s x)))) , ((∃ x (p_s x)) → (∀ x ((p_f x) → (p_g x)))) ⊢ (∀ x (((p_p x) ∧ (p_f x)) → (p_g x))) $ by auto? (new: 10)

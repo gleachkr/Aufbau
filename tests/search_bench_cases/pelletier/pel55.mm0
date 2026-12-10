@@ -1,0 +1,28 @@
+import "lib/nd.mm0";
+
+term k_agatha: obj;
+term k_butler: obj;
+term k_charles: obj;
+term p_hates (a b: obj): wff;
+--| @congr
+axiom p_hates_congr (a0 b0 a1 b1: obj): $ a0 = b0 $ > $ a1 = b1 $ > $ p_hates a0 a1 ↔ p_hates b0 b1 $;
+--| @rewrite
+axiom sb_f_p_hates {x: obj} (t: obj x) (a b: obj x): $ [x/t] (p_hates a b) ↔ p_hates (subst x / t a) (subst x / t b) $;
+term p_killed (a b: obj): wff;
+--| @congr
+axiom p_killed_congr (a0 b0 a1 b1: obj): $ a0 = b0 $ > $ a1 = b1 $ > $ p_killed a0 a1 ↔ p_killed b0 b1 $;
+--| @rewrite
+axiom sb_f_p_killed {x: obj} (t: obj x) (a b: obj x): $ [x/t] (p_killed a b) ↔ p_killed (subst x / t a) (subst x / t b) $;
+term p_lives (a: obj): wff;
+--| @congr
+axiom p_lives_congr (a0 b0: obj): $ a0 = b0 $ > $ p_lives a0 ↔ p_lives b0 $;
+--| @rewrite
+axiom sb_f_p_lives {x: obj} (t: obj x) (a: obj x): $ [x/t] (p_lives a) ↔ p_lives (subst x / t a) $;
+term p_richer (a b: obj): wff;
+--| @congr
+axiom p_richer_congr (a0 b0 a1 b1: obj): $ a0 = b0 $ > $ a1 = b1 $ > $ p_richer a0 a1 ↔ p_richer b0 b1 $;
+--| @rewrite
+axiom sb_f_p_richer {x: obj} (t: obj x) (a b: obj x): $ [x/t] (p_richer a b) ↔ p_richer (subst x / t a) (subst x / t b) $;
+
+theorem pel55 {x y: obj}:
+  $ (p_lives k_agatha) , (p_lives k_butler) , (p_lives k_charles) , ((p_killed k_agatha k_agatha) ∨ ((p_killed k_butler k_agatha) ∨ (p_killed k_charles k_agatha))) , (∀ x (∀ y ((p_killed x y) → ((p_hates x y) ∧ (¬ (p_richer x y)))))) , (∀ x ((p_hates k_agatha x) → (¬ (p_hates k_charles x)))) , ((p_hates k_agatha k_agatha) ∧ (p_hates k_agatha k_charles)) , (∀ x (((p_lives x) ∧ (¬ (p_richer x k_agatha))) → (p_hates k_butler x))) , (∀ x ((p_hates k_agatha x) → (p_hates k_butler x))) , (∀ x ((¬ (p_hates x k_agatha)) ∨ ((¬ (p_hates x k_butler)) ∨ (¬ (p_hates x k_charles))))) ⊢ (p_killed k_agatha k_agatha) $;

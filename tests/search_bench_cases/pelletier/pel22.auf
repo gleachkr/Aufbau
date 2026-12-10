@@ -1,0 +1,3 @@
+pel22
+-----
+l1: $ ∅ ⊢ ((∀ x (s_p ↔ (p_f x))) → (s_p ↔ (∀ x (p_f x)))) $ by auto? (new: 10)

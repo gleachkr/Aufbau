@@ -1,0 +1,3 @@
+pel13
+-----
+l1: $ ∅ ⊢ ((s_p ∨ (s_q ∧ s_r)) ↔ ((s_p ∨ s_q) ∧ (s_p ∨ s_r))) $ by auto? (new: 10)

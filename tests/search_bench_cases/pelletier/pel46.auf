@@ -1,0 +1,3 @@
+pel46
+-----
+l1: $ (∀ x (∀ y (((p_f x) ∧ (((p_f y) ∧ (p_h y x)) → (p_g y))) → (p_g x)))) , ((∃ x ((p_f x) ∧ (¬ (p_g x)))) → (∃ x ((p_f x) ∧ ((¬ (p_g x)) ∧ (∀ y (((p_f y) ∧ (¬ (p_g y))) → (p_j x y))))))) , (∀ x (∀ y (((p_f x) ∧ ((p_f y) ∧ (p_h x y))) → (¬ (p_j y x))))) ⊢ (∀ x ((p_f x) → (p_g x))) $ by auto? (new: 10)

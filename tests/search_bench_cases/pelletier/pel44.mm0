@@ -1,0 +1,25 @@
+import "lib/nd.mm0";
+
+term p_f (a: obj): wff;
+--| @congr
+axiom p_f_congr (a0 b0: obj): $ a0 = b0 $ > $ p_f a0 ↔ p_f b0 $;
+--| @rewrite
+axiom sb_f_p_f {x: obj} (t: obj x) (a: obj x): $ [x/t] (p_f a) ↔ p_f (subst x / t a) $;
+term p_g (a: obj): wff;
+--| @congr
+axiom p_g_congr (a0 b0: obj): $ a0 = b0 $ > $ p_g a0 ↔ p_g b0 $;
+--| @rewrite
+axiom sb_f_p_g {x: obj} (t: obj x) (a: obj x): $ [x/t] (p_g a) ↔ p_g (subst x / t a) $;
+term p_h (a b: obj): wff;
+--| @congr
+axiom p_h_congr (a0 b0 a1 b1: obj): $ a0 = b0 $ > $ a1 = b1 $ > $ p_h a0 a1 ↔ p_h b0 b1 $;
+--| @rewrite
+axiom sb_f_p_h {x: obj} (t: obj x) (a b: obj x): $ [x/t] (p_h a b) ↔ p_h (subst x / t a) (subst x / t b) $;
+term p_j (a: obj): wff;
+--| @congr
+axiom p_j_congr (a0 b0: obj): $ a0 = b0 $ > $ p_j a0 ↔ p_j b0 $;
+--| @rewrite
+axiom sb_f_p_j {x: obj} (t: obj x) (a: obj x): $ [x/t] (p_j a) ↔ p_j (subst x / t a) $;
+
+theorem pel44 {x y: obj}:
+  $ (∀ x ((p_f x) → ((∃ y ((p_g y) ∧ (p_h x y))) ∧ (∃ y ((p_g y) ∧ (¬ (p_h x y))))))) , (∃ x ((p_j x) ∧ (∀ y ((p_g y) → (p_h x y))))) ⊢ (∃ x ((p_j x) ∧ (¬ (p_f x)))) $;

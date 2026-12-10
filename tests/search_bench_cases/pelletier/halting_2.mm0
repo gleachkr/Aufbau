@@ -1,0 +1,37 @@
+import "lib/nd.mm0";
+
+term k_b: obj;
+term k_g: obj;
+term p_a (a: obj): wff;
+--| @congr
+axiom p_a_congr (a0 b0: obj): $ a0 = b0 $ > $ p_a a0 ↔ p_a b0 $;
+--| @rewrite
+axiom sb_f_p_a {x: obj} (t: obj x) (a: obj x): $ [x/t] (p_a a) ↔ p_a (subst x / t a) $;
+term p_c (a: obj): wff;
+--| @congr
+axiom p_c_congr (a0 b0: obj): $ a0 = b0 $ > $ p_c a0 ↔ p_c b0 $;
+--| @rewrite
+axiom sb_f_p_c {x: obj} (t: obj x) (a: obj x): $ [x/t] (p_c a) ↔ p_c (subst x / t a) $;
+term p_d (a b c: obj): wff;
+--| @congr
+axiom p_d_congr (a0 b0 a1 b1 a2 b2: obj): $ a0 = b0 $ > $ a1 = b1 $ > $ a2 = b2 $ > $ p_d a0 a1 a2 ↔ p_d b0 b1 b2 $;
+--| @rewrite
+axiom sb_f_p_d {x: obj} (t: obj x) (a b c: obj x): $ [x/t] (p_d a b c) ↔ p_d (subst x / t a) (subst x / t b) (subst x / t c) $;
+term p_o (a b: obj): wff;
+--| @congr
+axiom p_o_congr (a0 b0 a1 b1: obj): $ a0 = b0 $ > $ a1 = b1 $ > $ p_o a0 a1 ↔ p_o b0 b1 $;
+--| @rewrite
+axiom sb_f_p_o {x: obj} (t: obj x) (a b: obj x): $ [x/t] (p_o a b) ↔ p_o (subst x / t a) (subst x / t b) $;
+term p_p (a b: obj): wff;
+--| @congr
+axiom p_p_congr (a0 b0 a1 b1: obj): $ a0 = b0 $ > $ a1 = b1 $ > $ p_p a0 a1 ↔ p_p b0 b1 $;
+--| @rewrite
+axiom sb_f_p_p {x: obj} (t: obj x) (a b: obj x): $ [x/t] (p_p a b) ↔ p_p (subst x / t a) (subst x / t b) $;
+term p_q (a b c: obj): wff;
+--| @congr
+axiom p_q_congr (a0 b0 a1 b1 a2 b2: obj): $ a0 = b0 $ > $ a1 = b1 $ > $ a2 = b2 $ > $ p_q a0 a1 a2 ↔ p_q b0 b1 b2 $;
+--| @rewrite
+axiom sb_f_p_q {x: obj} (t: obj x) (a b c: obj x): $ [x/t] (p_q a b c) ↔ p_q (subst x / t a) (subst x / t b) (subst x / t c) $;
+
+theorem halting_2 {x y z w u v: obj}:
+  $ ((∃ x ((p_a x) ∧ (∀ y ((p_c y) → (∀ z (p_d x y z)))))) → (∃ w ((p_c w) ∧ (∀ y ((p_c y) → (∀ z (p_d w y z))))))) , (∀ w (((p_c w) ∧ (∀ u ((p_c u) → (∀ v (p_d w u v))))) → (∀ y (∀ z ((((p_c y) ∧ (p_p y z)) → ((p_q w y z) ∧ (p_o w k_g))) ∧ (((p_c y) ∧ (¬ (p_p y z))) → ((p_q w y z) ∧ (p_o w k_b)))))))) , ((∃ w ((p_c w) ∧ (∀ y ((((p_c y) ∧ (p_p y y)) → ((p_q w y y) ∧ (p_o w k_g))) ∧ (((p_c y) ∧ (¬ (p_p y y))) → ((p_q w y y) ∧ (p_o w k_b))))))) → (∃ v ((p_c v) ∧ (∀ y ((((p_c y) ∧ (p_p y y)) → ((p_p v y) ∧ (p_o v k_g))) ∧ (((p_c y) ∧ (¬ (p_p y y))) → ((p_p v y) ∧ (p_o v k_b)))))))) , ((∃ v ((p_c v) ∧ (∀ y ((((p_c y) ∧ (p_p y y)) → ((p_p v y) ∧ (p_o v k_g))) ∧ (((p_c y) ∧ (¬ (p_p y y))) → ((p_p v y) ∧ (p_o v k_b))))))) → (∃ u ((p_c u) ∧ (∀ y ((((p_c y) ∧ (p_p y y)) → (¬ (p_p u y))) ∧ (((p_c y) ∧ (¬ (p_p y y))) → ((p_p u y) ∧ (p_o u k_b)))))))) ⊢ (¬ (∃ x ((p_a x) ∧ (∀ y ((p_c y) → (∀ z (p_d x y z))))))) $;

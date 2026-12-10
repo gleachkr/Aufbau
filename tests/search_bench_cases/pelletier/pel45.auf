@@ -1,0 +1,3 @@
+pel45
+-----
+l1: $ (∀ x (((p_f x) ∧ (∀ y (((p_g y) ∧ (p_h x y)) → (p_j x y)))) → (∀ y ((p_g y) ∧ ((p_h x y) ∧ (p_k y)))))) , (¬ (∃ y ((p_l y) ∧ (p_k y)))) , (∃ x ((p_f x) ∧ ((∀ y ((p_h x y) → (p_l y))) ∧ (∀ y (((p_g y) ∧ (p_h x y)) → (p_j x y)))))) ⊢ (∃ x ((p_f x) ∧ (¬ (∃ y ((p_g y) ∧ (p_h x y)))))) $ by auto? (new: 10)

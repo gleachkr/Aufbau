@@ -1,0 +1,3 @@
+carroll
+-------
+l1: $ (∀ x (((p_honest x) ∧ (p_industrious x)) → (p_healthy x))) , (¬ (∃ x ((p_grocer x) ∧ (p_healthy x)))) , (∀ x (((p_industrious x) ∧ (p_grocer x)) → (p_honest x))) , (∀ x ((p_cyclist x) → (p_industrious x))) , (∀ x (((¬ (p_healthy x)) ∧ (p_cyclist x)) → (¬ (p_honest x)))) ⊢ (∀ x ((p_grocer x) → (¬ (p_cyclist x)))) $ by auto? (new: 10)

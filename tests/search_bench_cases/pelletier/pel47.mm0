@@ -1,0 +1,55 @@
+import "lib/nd.mm0";
+
+term p_animal (a: obj): wff;
+--| @congr
+axiom p_animal_congr (a0 b0: obj): $ a0 = b0 $ > $ p_animal a0 ↔ p_animal b0 $;
+--| @rewrite
+axiom sb_f_p_animal {x: obj} (t: obj x) (a: obj x): $ [x/t] (p_animal a) ↔ p_animal (subst x / t a) $;
+term p_bird (a: obj): wff;
+--| @congr
+axiom p_bird_congr (a0 b0: obj): $ a0 = b0 $ > $ p_bird a0 ↔ p_bird b0 $;
+--| @rewrite
+axiom sb_f_p_bird {x: obj} (t: obj x) (a: obj x): $ [x/t] (p_bird a) ↔ p_bird (subst x / t a) $;
+term p_caterpillar (a: obj): wff;
+--| @congr
+axiom p_caterpillar_congr (a0 b0: obj): $ a0 = b0 $ > $ p_caterpillar a0 ↔ p_caterpillar b0 $;
+--| @rewrite
+axiom sb_f_p_caterpillar {x: obj} (t: obj x) (a: obj x): $ [x/t] (p_caterpillar a) ↔ p_caterpillar (subst x / t a) $;
+term p_eats (a b: obj): wff;
+--| @congr
+axiom p_eats_congr (a0 b0 a1 b1: obj): $ a0 = b0 $ > $ a1 = b1 $ > $ p_eats a0 a1 ↔ p_eats b0 b1 $;
+--| @rewrite
+axiom sb_f_p_eats {x: obj} (t: obj x) (a b: obj x): $ [x/t] (p_eats a b) ↔ p_eats (subst x / t a) (subst x / t b) $;
+term p_fox (a: obj): wff;
+--| @congr
+axiom p_fox_congr (a0 b0: obj): $ a0 = b0 $ > $ p_fox a0 ↔ p_fox b0 $;
+--| @rewrite
+axiom sb_f_p_fox {x: obj} (t: obj x) (a: obj x): $ [x/t] (p_fox a) ↔ p_fox (subst x / t a) $;
+term p_grain (a: obj): wff;
+--| @congr
+axiom p_grain_congr (a0 b0: obj): $ a0 = b0 $ > $ p_grain a0 ↔ p_grain b0 $;
+--| @rewrite
+axiom sb_f_p_grain {x: obj} (t: obj x) (a: obj x): $ [x/t] (p_grain a) ↔ p_grain (subst x / t a) $;
+term p_much_smaller (a b: obj): wff;
+--| @congr
+axiom p_much_smaller_congr (a0 b0 a1 b1: obj): $ a0 = b0 $ > $ a1 = b1 $ > $ p_much_smaller a0 a1 ↔ p_much_smaller b0 b1 $;
+--| @rewrite
+axiom sb_f_p_much_smaller {x: obj} (t: obj x) (a b: obj x): $ [x/t] (p_much_smaller a b) ↔ p_much_smaller (subst x / t a) (subst x / t b) $;
+term p_plant (a: obj): wff;
+--| @congr
+axiom p_plant_congr (a0 b0: obj): $ a0 = b0 $ > $ p_plant a0 ↔ p_plant b0 $;
+--| @rewrite
+axiom sb_f_p_plant {x: obj} (t: obj x) (a: obj x): $ [x/t] (p_plant a) ↔ p_plant (subst x / t a) $;
+term p_snail (a: obj): wff;
+--| @congr
+axiom p_snail_congr (a0 b0: obj): $ a0 = b0 $ > $ p_snail a0 ↔ p_snail b0 $;
+--| @rewrite
+axiom sb_f_p_snail {x: obj} (t: obj x) (a: obj x): $ [x/t] (p_snail a) ↔ p_snail (subst x / t a) $;
+term p_wolf (a: obj): wff;
+--| @congr
+axiom p_wolf_congr (a0 b0: obj): $ a0 = b0 $ > $ p_wolf a0 ↔ p_wolf b0 $;
+--| @rewrite
+axiom sb_f_p_wolf {x: obj} (t: obj x) (a: obj x): $ [x/t] (p_wolf a) ↔ p_wolf (subst x / t a) $;
+
+theorem pel47 {x y z: obj}:
+  $ (∀ x ((p_wolf x) → (p_animal x))) , (∃ x (p_wolf x)) , (∀ x ((p_fox x) → (p_animal x))) , (∃ x (p_fox x)) , (∀ x ((p_bird x) → (p_animal x))) , (∃ x (p_bird x)) , (∀ x ((p_caterpillar x) → (p_animal x))) , (∃ x (p_caterpillar x)) , (∀ x ((p_snail x) → (p_animal x))) , (∃ x (p_snail x)) , (∃ x (p_grain x)) , (∀ x ((p_grain x) → (p_plant x))) , (∀ x ((p_animal x) → ((∀ y ((p_plant y) → (p_eats x y))) ∨ (∀ y (((p_animal y) ∧ ((p_much_smaller y x) ∧ (∃ z ((p_plant z) ∧ (p_eats y z))))) → (p_eats x y)))))) , (∀ x (∀ y (((p_bird y) ∧ ((p_snail x) ∨ (p_caterpillar x))) → (p_much_smaller x y)))) , (∀ x (∀ y (((p_bird x) ∧ (p_fox y)) → (p_much_smaller x y)))) , (∀ x (∀ y (((p_fox x) ∧ (p_wolf y)) → (p_much_smaller x y)))) , (∀ x (∀ y (((p_wolf x) ∧ ((p_fox y) ∨ (p_grain y))) → (¬ (p_eats x y))))) , (∀ x (∀ y (((p_bird x) ∧ (p_caterpillar y)) → (p_eats x y)))) , (∀ x (∀ y (((p_bird x) ∧ (p_snail y)) → (¬ (p_eats x y))))) , (∀ x (((p_caterpillar x) ∨ (p_snail x)) → (∃ y ((p_plant y) ∧ (p_eats x y))))) ⊢ (∃ x (∃ y ((p_animal x) ∧ ((p_animal y) ∧ (∃ z ((p_grain z) ∧ ((p_eats y z) ∧ (p_eats x y)))))))) $;

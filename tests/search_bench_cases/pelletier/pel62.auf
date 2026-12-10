@@ -1,0 +1,3 @@
+pel62
+-----
+l1: $ ∅ ⊢ ((∀ x (((p_p k_a) ∧ ((p_p x) → (p_p (h_f x)))) → (p_p (h_f (h_f x))))) ↔ (∀ x (((¬ (p_p k_a)) ∨ ((p_p x) ∨ (p_p (h_f (h_f x))))) ∧ ((¬ (p_p k_a)) ∨ ((¬ (p_p (h_f x))) ∨ (p_p (h_f (h_f x)))))))) $ by auto? (new: 10)

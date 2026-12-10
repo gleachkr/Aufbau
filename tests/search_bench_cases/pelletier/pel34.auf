@@ -1,0 +1,3 @@
+pel34
+-----
+l1: $ ∅ ⊢ (((∃ x (∀ y ((p_p x) ↔ (p_p y)))) ↔ ((∃ u (p_q u)) ↔ (∀ w (p_q w)))) ↔ ((∃ x (∀ y ((p_q x) ↔ (p_q y)))) ↔ ((∃ u (p_p u)) ↔ (∀ w (p_p w))))) $ by auto? (new: 10)

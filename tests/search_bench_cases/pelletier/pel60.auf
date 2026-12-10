@@ -1,0 +1,3 @@
+pel60
+-----
+l1: $ ∅ ⊢ (∀ x ((p_p x (h_f x)) ↔ (∃ y ((∀ z ((p_p z y) → (p_p z (h_f x)))) ∧ (p_p x y))))) $ by auto? (new: 10)

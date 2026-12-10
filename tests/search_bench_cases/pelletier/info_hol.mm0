@@ -1,0 +1,20 @@
+import "lib/nd.mm0";
+
+term p_p (a: obj): wff;
+--| @congr
+axiom p_p_congr (a0 b0: obj): $ a0 = b0 $ > $ p_p a0 ↔ p_p b0 $;
+--| @rewrite
+axiom sb_f_p_p {x: obj} (t: obj x) (a: obj x): $ [x/t] (p_p a) ↔ p_p (subst x / t a) $;
+term p_q (a: obj): wff;
+--| @congr
+axiom p_q_congr (a0 b0: obj): $ a0 = b0 $ > $ p_q a0 ↔ p_q b0 $;
+--| @rewrite
+axiom sb_f_p_q {x: obj} (t: obj x) (a: obj x): $ [x/t] (p_q a) ↔ p_q (subst x / t a) $;
+term p_r (a: obj): wff;
+--| @congr
+axiom p_r_congr (a0 b0: obj): $ a0 = b0 $ > $ p_r a0 ↔ p_r b0 $;
+--| @rewrite
+axiom sb_f_p_r {x: obj} (t: obj x) (a: obj x): $ [x/t] (p_r a) ↔ p_r (subst x / t a) $;
+
+theorem info_hol {x v w y z: obj}:
+  $ ∅ ⊢ (∀ x (∃ v (∃ w (∀ y (∀ z (((p_p x) ∧ (p_q y)) → (((p_p v) ∨ (p_r w)) ∧ ((p_r z) → (p_q v))))))))) $;

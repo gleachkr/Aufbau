@@ -1,0 +1,10 @@
+import "lib/nd.mm0";
+
+term p_f (a: obj): wff;
+--| @congr
+axiom p_f_congr (a0 b0: obj): $ a0 = b0 $ > $ p_f a0 ↔ p_f b0 $;
+--| @rewrite
+axiom sb_f_p_f {x: obj} (t: obj x) (a: obj x): $ [x/t] (p_f a) ↔ p_f (subst x / t a) $;
+
+theorem pel18 {x y: obj}:
+  $ ∅ ⊢ (∃ y (∀ x ((p_f y) → (p_f x)))) $;

@@ -1,0 +1,15 @@
+import "lib/nd.mm0";
+
+term p_p (a: obj): wff;
+--| @congr
+axiom p_p_congr (a0 b0: obj): $ a0 = b0 $ > $ p_p a0 ↔ p_p b0 $;
+--| @rewrite
+axiom sb_f_p_p {x: obj} (t: obj x) (a: obj x): $ [x/t] (p_p a) ↔ p_p (subst x / t a) $;
+term h_f (a: obj): obj;
+--| @congr
+axiom h_f_congr (a0 b0: obj): $ a0 = b0 $ > $ h_f a0 = h_f b0 $;
+--| @rewrite
+axiom sb_t_h_f {x: obj} (t: obj x) (a: obj x): $ (subst x / t (h_f a)) = h_f (subst x / t a) $;
+
+theorem pel59 {x: obj}:
+  $ (∀ x ((p_p x) ↔ (¬ (p_p (h_f x))))) ⊢ (∃ x ((p_p x) ∧ (¬ (p_p (h_f x))))) $;
