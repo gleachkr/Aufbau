@@ -46,6 +46,30 @@ test "egraph hashcons dedupes structurally equal nodes" {
     try testing.expectEqual(@as(usize, 3), eg.eNodeCount());
 }
 
+test "terms are compared without unfolding the parts they share" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var eg = EGraph.init(arena);
+
+    // Two terms over one shared part, which unfolds to 2^64 leaves.
+    var class = try eg.add(.{ .leaf = 10 });
+    var part = try arena.create(Term);
+    part.* = .{ .node = eg.class_node.items[class], .children = &.{} };
+    for (0..64) |_| {
+        class = try testAdd2(&eg, ADD, .{ .class = class }, .{ .class = class });
+        const term = try arena.create(Term);
+        term.* = .{
+            .node = eg.class_node.items[class],
+            .children = try arena.dupe(?*const Term, &.{ part, part }),
+        };
+        part = term;
+    }
+    const other = try arena.create(Term);
+    other.* = part.*;
+    try testing.expect(termEql(&eg, part, other));
+}
+
 test "egraph rebuild closes congruence only for enrolled heads" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();

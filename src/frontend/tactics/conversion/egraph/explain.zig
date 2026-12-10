@@ -66,6 +66,8 @@ fn flipStep(step: Step) Step {
 /// stored nodes with one canonical shape (the residue of congruence
 /// rebuilds) denote the same term.
 pub fn termEql(eg: *const EGraph, a: *const Term, b: *const Term) bool {
+    // Terms share their parts: one part may stand in very many places.
+    if (a == b) return true;
     const na = eg.nodes.items[a.node].node;
     const nb = eg.nodes.items[b.node].node;
     switch (na) {

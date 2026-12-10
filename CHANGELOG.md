@@ -213,6 +213,9 @@ This file records notable user-facing changes to Aufbau. The project follows
   the call-stack guard with "search cut short", and in the browser at
   less than a hundred. It now keeps them on the heap, where a proof of
   thousands of goals has room. Pelletier 34 is found again.
+- `conversion?` could take minutes to write out a proof, or to give up on
+  one, when the terms in it held the same part many times over. It
+  compared that part again in every place it stood.
 - `conversion?` proves a goal from a hypothesis in a theory with no
   `@congr` rule for the relation the chain ends in, such as `↔`. The
   proof never cites that rule, but writing the chain's last line asked
