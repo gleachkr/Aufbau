@@ -197,6 +197,11 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Fixed
 
+- `auto?` no longer loses proofs because `@auto forward` rules have used up
+  a theorem's bound variables. A theorem has room for 55, and each
+  definition hiding a variable that a forward rule looked inside took one
+  for good. After enough lines stating such definitions, `auto?` had none
+  left to name a fresh variable with, and dropped the proofs it found.
 - A failed `auto?` on a line with a hole in its statement could take five
   times as long as the work budget means it to, or more, in a theory with
   a large library. For each proof it found, it copied the proofs of the

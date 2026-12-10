@@ -49,7 +49,8 @@ pub const DummyInfo = struct {
 ///
 /// - `standard`: the historical frontend placeholder — a bound-variable
 ///   stand-in or witness that consumes a synthetic dep bit from the shared
-///   u55 mask space (`addPlaceholderResolved`).
+///   u55 mask space (`addPlaceholderResolved`), or none where no dependency
+///   check reads it (`addDepFreePlaceholderResolved`).
 /// - `meta`: a search metavariable leaf minted without consuming a dep bit
 ///   (`addMetaPlaceholderResolved`); a reconciliation seed meta reuses the
 ///   bit of the hidden variable it stands for. Its assignment state lives in the
@@ -1010,7 +1011,19 @@ pub const TheoremContext = struct {
         sort_name: []const u8,
         may_depend: u55,
     ) !ExprId {
-        const deps = (try self.takePlaceholderDep()) | may_depend;
+        return self.mintPlaceholder(sort_name, (try self.takePlaceholderDep()) | may_depend);
+    }
+
+    /// `addPlaceholderResolved` for a placeholder no dependency check reads:
+    /// it takes no dependency slot, and counts as free of every variable.
+    pub fn addDepFreePlaceholderResolved(
+        self: *TheoremContext,
+        sort_name: []const u8,
+    ) !ExprId {
+        return self.mintPlaceholder(sort_name, 0);
+    }
+
+    fn mintPlaceholder(self: *TheoremContext, sort_name: []const u8, deps: u55) !ExprId {
         const placeholder_id = self.next_placeholder_id;
         self.next_placeholder_id = try std.math.add(
             PlaceholderId,

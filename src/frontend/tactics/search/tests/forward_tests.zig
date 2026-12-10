@@ -639,6 +639,55 @@ test "auto names a binder def's hidden variables from the @vars pool" {
     });
 }
 
+// Each hypothesis `m _` hides a variable, which the forward rule `all_ex`
+// keeps in what it derives, and there are more of them than a theorem has
+// dependency slots (55). `N ?x` then needs a slot of its own to take its
+// variable from the pool.
+const fwd_slots_mm0 = blk: {
+    @setEvalBranchQuota(100_000);
+    var hyps: []const u8 = "";
+    var arg: []const u8 = "K";
+    for (0..60) |_| {
+        hyps = hyps ++ " $ m " ++ arg ++ " $ >";
+        arg = "(f " ++ arg ++ ")";
+    }
+    break :blk
+    \\delimiter $ ( ) $;
+    \\provable sort wff;
+    \\--| @vars x
+    \\sort obj;
+    \\term all {x: obj} (p: wff x): wff;
+    \\term ex {x: obj} (p: wff x): wff;
+    \\term R (a b: obj): wff;
+    \\term N (a: obj): wff;
+    \\term G: wff;
+    \\term K: obj;
+    \\term f (a: obj): obj;
+    \\def m (a: obj) (.x: obj): wff = $ all x (R a x) $;
+    \\--| @auto forward
+    \\axiom all_ex {x: obj} (p: wff x): $ all x p $ > $ ex x p $;
+    \\axiom n (a: obj): $ N a $;
+    \\axiom fresh {x: obj}: $ N x $ > $ G $;
+    \\
+    ++ "theorem t:" ++ hyps ++ " $ G $;\n";
+};
+
+test "forward rules leave the search its dependency slots" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var counters = types.SearchCounters{};
+    var suggestions = try suggestionsAtNeedle(
+        &arena,
+        fwd_slots_mm0,
+        "t\n----\nl1: $ G $ by auto?",
+        "auto?",
+        .{ .counters = &counters, .generate = .{ .enabled = true } },
+    );
+    defer suggestions.deinit();
+    try expectOffered(suggestions.items, &.{"fresh [n (a := $ x $) []]"});
+    try std.testing.expectEqual(@as(usize, 60), counters.derived_ref_count);
+}
+
 // Two-step chain: layer 1 fires `pq` on `P K` (deriving `Q K`), layer 2
 // fires `qr` on the derived `Q K` (deriving `R K` whose recipe nests the
 // layer-1 recipe). The backward `rs` premise `R x` is open (x not in the

@@ -189,13 +189,25 @@ pub fn defBodyForUnfold(
     return .{ .body = body, .nargs = term.args.len, .dummies = term.dummy_args };
 }
 
+/// What an unfolding does with a def's dummy binders.
+pub const Dummies = enum {
+    /// A def that has any is not unfolded.
+    refuse,
+    /// Each becomes a placeholder with a dependency slot of its own.
+    slotted,
+    /// Each becomes a placeholder no dependency check reads, which takes no
+    /// slot (`TheoremContext.addDepFreePlaceholderResolved`).
+    dep_free,
+};
+
 // Unfold one layer of a transparent def application into its body, supplying the
 // application's `args` for the real parameters and a fresh placeholder for each
 // dummy binder. Interns into `theorem`. `args.len` must equal `info.nargs`.
-pub fn unfoldDefBody(
+fn unfoldDefBody(
     theorem: *TheoremContext,
     info: UnfoldDefInfo,
     args: []const ExprId,
+    dummies: Dummies,
 ) !ExprId {
     if (info.dummies.len == 0) {
         return try theorem.instantiateTemplate(info.body, args);
@@ -207,21 +219,22 @@ pub fn unfoldDefBody(
     defer theorem.allocator.free(binders);
     @memcpy(binders[0..info.nargs], args[0..info.nargs]);
     for (info.dummies, 0..) |dummy, i| {
-        binders[info.nargs + i] = try theorem.addPlaceholderResolved(
-            dummy.sort_name,
-        );
+        binders[info.nargs + i] = switch (dummies) {
+            .refuse => unreachable,
+            .slotted => try theorem.addPlaceholderResolved(dummy.sort_name),
+            .dep_free => try theorem.addDepFreePlaceholderResolved(dummy.sort_name),
+        };
     }
     return try theorem.instantiateTemplate(info.body, binders);
 }
 
 // `expr` unfolded one layer when it is an application of an available
-// transparent def at its full arity, else null. `allow_binder_defs` is as for
-// `defBodyForUnfold`.
+// transparent def at its full arity, else null.
 pub fn unfoldAppOnce(
     context: *const Context,
     theorem: *TheoremContext,
     expr: ExprId,
-    allow_binder_defs: bool,
+    dummies: Dummies,
 ) !?ExprId {
     // A copy of the node payload: its `args` slice is a stable heap
     // allocation, so interning the unfolded body cannot invalidate it.
@@ -229,9 +242,9 @@ pub fn unfoldAppOnce(
         .app => |app| app,
         else => return null,
     };
-    const info = defBodyForUnfold(context, app.term_id, allow_binder_defs) orelse return null;
+    const info = defBodyForUnfold(context, app.term_id, dummies != .refuse) orelse return null;
     if (app.args.len != info.nargs) return null;
-    return try unfoldDefBody(theorem, info, app.args);
+    return try unfoldDefBody(theorem, info, app.args, dummies);
 }
 
 // Bound on nested def unfolding. Def bodies reference only earlier-declared
@@ -404,7 +417,7 @@ fn unfoldForeignRefDef(
         .app => |concrete| if (concrete.term_id == head) return null,
         else => return null,
     }
-    return unfoldAppOnce(context, theorem, expr_id, true) catch null;
+    return unfoldAppOnce(context, theorem, expr_id, .slotted) catch null;
 }
 
 /// One level of transparent-def unfolding on the template side of a walk: the
@@ -464,7 +477,7 @@ pub fn walkDefBody(
             // Y` against an `eq ·`-spine, where bic ↦ eqc ↦ eq · _ · _), which no
             // template-side unfolding can align. A dependency slot running out
             // merely means the walk learns nothing more here.
-            const unfolded = unfoldAppOnce(context, theorem, expr_id, allow_ref_binder_defs) catch |err| switch (err) {
+            const unfolded = unfoldAppOnce(context, theorem, expr_id, if (allow_ref_binder_defs) .slotted else .refuse) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => return,
             } orelse return;

@@ -580,9 +580,11 @@ meta. A source is left out only where the matcher would refuse it before
 unfolding anything, so the derived facts and their order are those of
 matching every source. A pass at its fixpoint can be copied (`fork`) and
 taken further with seeds (`extend`), which matches only tuples with a new
-source, tries again the tuples refused for their count of new statements
-(`refused`, `retryRefused`), and gives back the dependency slots no kept
-fact holds (`releaseSlots`).
+source and tries again the tuples refused for their count of new statements
+(`refused`, `retryRefused`). A hidden variable of a definition a pass
+unfolds takes no dependency slot (`def_match.Dummies.dep_free`): the passes
+of a run unfold far more than a theorem has slots for, and close-out needs
+slots to name the proof's fresh variables.
 
 Use forward on **elimination / destructor rules** — the ones that consume a
 hypothesis and emit something smaller or more concrete: universal

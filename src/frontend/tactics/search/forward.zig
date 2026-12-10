@@ -370,9 +370,6 @@ pub const Saturator = struct {
     /// is tried again, since a seed's statement is written too and may be
     /// what that fact, or one before it, states.
     pub fn extend(self: *Saturator, seeds: []const Seed) error{OutOfMemory}!void {
-        const slots = self.theorem.depSlotMark();
-        const derived_before = self.derived.items.len;
-        const unfolds_before = self.match_cache.unfold_log.items.len;
         self.frontier_start = self.sources.items.len;
         try self.addSeeds(seeds);
         // More is written: what was unfolded may be of a part now.
@@ -389,7 +386,6 @@ pub const Saturator = struct {
             };
             if (!more) break;
         }
-        try self.releaseSlots(slots, derived_before, unfolds_before);
     }
 
     /// Each seed as a derived fact with no sources, and as a source.
@@ -503,30 +499,6 @@ pub const Saturator = struct {
             )) return;
         }
         try self.completeTuple(tuple.rule_id, rule, view, bindings, tuple.chosen);
-    }
-
-    /// Give back the dependency slots taken since `slots` that no fact
-    /// derived since `derived_before` holds. What premise matching unfolds
-    /// of a definition takes one per hidden variable, and passes taken
-    /// further goal after goal would run the theorem out of them. When a
-    /// slot went, the unfoldings made since `unfolds_before` are forgotten,
-    /// to be made again where they are wanted.
-    fn releaseSlots(self: *Saturator, slots: u32, derived_before: usize, unfolds_before: usize) error{OutOfMemory}!void {
-        const taken = self.theorem.depSlotMark();
-        if (taken == slots) return;
-        var held = std.ArrayListUnmanaged(?ExprId).empty;
-        defer held.deinit(self.scratch);
-        for (self.derived.items[derived_before..]) |dref| {
-            try held.append(self.scratch, dref.shape);
-            for (dref.bindings) |binding| try held.append(self.scratch, binding.value);
-            for (dref.pinned_metas) |pin| try held.append(self.scratch, pin.value);
-        }
-        self.theorem.releaseUnheldDepSlots(slots, &.{held.items});
-        if (self.theorem.depSlotMark() == taken) return;
-        const log = &self.match_cache.unfold_log;
-        for (log.items[unfolds_before..]) |unfolding| _ = self.match_cache.unfold.remove(unfolding.from);
-        log.shrinkRetainingCapacity(unfolds_before);
-        self.unfolds_noted = @min(self.unfolds_noted, unfolds_before);
     }
 
     /// Fire one `@auto forward` rule over every admissible source tuple in
@@ -1504,9 +1476,7 @@ const MatchCache = struct {
     /// not unfoldable). The unfolding of a given expression is deterministic
     /// apart from the fresh placeholders it mints, and a placeholder is a
     /// no-opinion leaf for every later match — so reusing the first unfolding
-    /// is semantically equivalent to re-unfolding, while spending dep slots
-    /// (the theorem's 55-slot space) once instead of per attempt, which keeps
-    /// repeated attempts from exhausting it.
+    /// is semantically equivalent to re-unfolding.
     unfold: std.AutoHashMapUnmanaged(ExprId, ?ExprId) = .empty,
     /// Binder value -> its ACUI-canonical form (`canonicalBinderValue`).
     canonical: std.AutoHashMapUnmanaged(ExprId, ExprId) = .empty,
@@ -1826,9 +1796,10 @@ fn derefJoinOverlay(
 }
 
 /// Unfold one transparent-def layer of a concrete app for premise matching,
-/// memoized per source expression. Dep-slot exhaustion is cached as "not
-/// unfoldable": the walk simply learns nothing from this head, and caching it
-/// keeps every later attempt from re-tripping the limit.
+/// memoized per source expression. Nothing here reads a hidden variable's
+/// dependencies, so it takes no dependency slot: a pass unfolds far more
+/// than a theorem has slots for, and the search needs some to name its fresh
+/// variables. A full interner is cached as "not unfoldable".
 fn unfoldConcreteHeadOnce(
     context: *const Context,
     theorem: *TheoremContext,
@@ -1836,7 +1807,7 @@ fn unfoldConcreteHeadOnce(
     expr_id: ExprId,
 ) !?ExprId {
     if (cache.unfold.get(expr_id)) |cached| return cached;
-    const result = def_match.unfoldAppOnce(context, theorem, expr_id, true) catch |err| switch (err) {
+    const result = def_match.unfoldAppOnce(context, theorem, expr_id, .dep_free) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => null,
     };
