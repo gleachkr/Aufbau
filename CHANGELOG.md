@@ -202,6 +202,8 @@ This file records notable user-facing changes to Aufbau. The project follows
   definition hiding a variable that a forward rule looked inside took one
   for good. After enough lines stating such definitions, `auto?` had none
   left to name a fresh variable with, and dropped the proofs it found.
+- `auto?` no longer stops with an error when one of the branches it tries
+  gathers more than 64 assumptions. It gives up that branch alone.
 - A failed `auto?` on a line with a hole in its statement could take five
   times as long as the work budget means it to, or more, in a theory with
   a large library. For each proof it found, it copied the proofs of the

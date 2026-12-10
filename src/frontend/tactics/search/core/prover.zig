@@ -967,7 +967,10 @@ pub const Prover = struct {
     /// can go on in several ways leaves a choice (`Choice`), and a branch
     /// that fails goes back to the innermost one, which undoes what
     /// followed it and goes on in its next way (`retry`). So the search is
-    /// a loop, and what a branch has open is on the heap.
+    /// a loop, and what a branch has open is on the heap. A branch that
+    /// comes to a term the core does not read (`Terms.Error`), as when the
+    /// context outgrows a bag, fails there, and so does a choice whose next
+    /// way comes to one.
     fn search(self: *Prover, agenda: *const Agenda) Error!bool {
         std.debug.assert(self.choices == null);
         const start = self.wvars.mark();
@@ -980,11 +983,26 @@ pub const Prover = struct {
             self.splits = splits;
         }
         var move: Move = .{ .on = agenda };
-        while (true) move = switch (move) {
-            .on => |cells| try self.advance(cells),
-            .failed => try self.retry(self.choices orelse return false),
-            .proved => return true,
-        };
+        while (true) {
+            // The choices left when the move comes to such a term.
+            var back = self.choices;
+            const made = switch (move) {
+                .on => |cells| self.advance(cells),
+                .failed => retried: {
+                    const choice = back orelse return false;
+                    back = choice.below;
+                    break :retried self.retry(choice);
+                },
+                .proved => return true,
+            };
+            move = made catch |err| switch (err) {
+                error.Unsupported => unread: {
+                    while (self.choices != back) self.pop();
+                    break :unread .failed;
+                },
+                else => |e| return e,
+            };
+        }
     }
 
     /// Take the first cell of `agenda`. What a cell binds stays in force
@@ -2622,10 +2640,7 @@ pub const Prover = struct {
         }
         const exprs = try allocator.alloc(ExprId, made.exprs.len);
         for (exprs, made.exprs, 0..) |*out, expr, idx| {
-            out.* = self.terms.resolveGoal(expr) catch |err| switch (err) {
-                error.Unsupported => return .failed,
-                else => |e| return e,
-            };
+            out.* = try self.terms.resolveGoal(expr);
             if (try self.holdsUnknown(out.*)) return .failed;
             if (idx != step.major and out.* == goal.expr) return .failed;
         }

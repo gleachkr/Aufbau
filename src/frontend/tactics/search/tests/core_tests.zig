@@ -795,6 +795,37 @@ test "a lemma that holds in any context splits no goal into cases" {
     }
 }
 
+test "a context too large for a rule fails the branch alone" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const context = comptime blk: {
+        var members: []const u8 = "A ∨ B";
+        var n: []const u8 = "z";
+        for (0..63) |_| {
+            members = members ++ " , M " ++ n;
+            n = "(s " ++ n ++ ")";
+        }
+        break :blk members;
+    };
+    var counters = types.SearchCounters{};
+    // `or_split` may add `A` to all 64 members.
+    const suggestions = try suggestionsAtNeedle(
+        &arena,
+        cases_rules ++
+            \\term M (n: nat): wff;
+            \\axiom or_split (g h: ctx) (a b c: wff):
+            \\  $ g ⊢ a ∨ b $ > $ h , a ⊢ c $ > $ h , b ⊢ c $ > $ g , h ⊢ c $;
+            \\axiom c_d (g: ctx): $ g ⊢ D $ > $ g ⊢ C $;
+            \\axiom w_c (g: ctx): $ g ⊢ C $ > $ g ⊢ W $;
+            \\
+        ++ "theorem t: $ " ++ context ++ " ⊢ D $ > $ " ++ context ++ " ⊢ W $;\n",
+        "t\n----\nl1: $ " ++ context ++ " ⊢ W $ by auto?",
+        "auto?",
+        .{ .counters = &counters, .generate = .{ .enabled = true, .max_depth = 2 } },
+    );
+    try std.testing.expect(suggestions.items.len != 0);
+}
+
 test "exact splits no goal into cases" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
