@@ -200,7 +200,8 @@ one stack of the choices it can go back to and one proof record. The search
 is a loop over them (`Prover.search`), so what a long proof has open is on
 the heap, not on the call stack. A goal is tried with the
 facts that state it and the closers, then the safe rules, and only when no
-safe rule applies, the unsafe rules one depth lower. A goal with an
+safe rule applies, the case splits that leave one case to prove (`@auto
+cases` below) and then the unsafe rules one depth lower. A goal with an
 `@rewrite` normal form is tried in that form too, and one headed by a
 definition with the rules for each head its unfoldings reach. The finished
 record is rendered with every binding explicit and checked once
@@ -454,14 +455,16 @@ axiom rim ...         -- invertible: a safe rule, depth-free
 axiom rand ...        -- same, tried after priority 1
 --| @auto bridge
 axiom weak ...        -- premises closed by facts only
+--| @auto cases
+axiom or_elim ...     -- a case split, taken early where one case is left
 ```
 
 Exactly one mode is required (`error.InvalidAutoAnnotation` otherwise; `eager`
 takes an optional priority ≥ 1). `@auto` is a directive of the search
 provider (`auto_rules.zig`): its handler records into the theory's
 `AutoRules`, which the search reads through `AutoRules.of` (`isForward` /
-`eagerPriority` / `isBridge` / `forwardCount` / `statementArgs` /
-`triggers`). `@auto trigger PATTERN` goes on a rule with no hypotheses
+`eagerPriority` / `isBridge` / `casesMajor` / `forwardCount` /
+`statementArgs` / `triggers`). `@auto trigger PATTERN` goes on a rule with no hypotheses
 (`error.TriggerRuleHasHypotheses`). Its pattern is a prefix tree over term
 names, the rule's binder names and `_` (`auto_rules.Pattern`), an
 application at the root (`error.InvalidTriggerAnnotation`, also for a
@@ -518,6 +521,30 @@ by binds `g` to the part of the context it states and the settle step hands
 `h` the rest.
 Opening the premise to rules would not terminate: the step costs no depth
 and its premise, with a fresh share, is a new goal each time.
+
+### `@auto cases` — case splits that leave one case
+
+A rule marked `@auto cases` (`AutoRules.cases`; `or_elim`, `ex_elim`)
+concludes an `@auto judgement` whose statement arguments are binders. One
+premise, the **major**, states something else, and every other premise, a
+case, states the conclusion again (`auto_rules.casesMajorOf`,
+`error.InvalidCasesAnnotation`). The rule keeps its role, unsafe as a
+rule; `catalog.Rule.major` marks it for the prover.
+
+At a goal that holds no unknown, once no safe rule has applied,
+`Prover.nextCases` takes each such rule in turn as a step whose agenda is
+the major premise, closed `at_once` (facts, closers and bridges), and then
+a `cases` cell. That cell (`Prover.takeCases`) binds the step's shares, if
+it has any, to the whole context, which needs a set law, and tries each
+case at once in a search of its own. If at most one case is left, the choices made since the
+goal's own are dropped (`Expansion.committed`) and the cases go on the
+agenda at the goal's depth; else the major's next closing is tried.
+
+Two limits keep a branch from splitting for ever, as the steps cost no
+depth. A statement is split once on a path (`PathCell.taken`). And the
+majors are closed by the facts of the goal where the first split was taken
+since the last step that cost depth (`Goal.case_facts`), not by those the
+splits add. The failure of a goal held to such facts is not memoized.
 
 ### `@auto forward` — enrich the fact pool before the search
 

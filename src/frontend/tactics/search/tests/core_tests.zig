@@ -659,6 +659,173 @@ test "an eigenvariable may be the variable a freshened context binds" {
     try expectOffered(suggestions.items, &.{"ex_elim [#1, and_elim_l [#2]]"});
 }
 
+// `nd_rules` with disjunctions and, for each number, a forward rule that
+// makes of `N n` a disjunction with `N (s n)`, whose other side is absurd.
+const cases_rules = nd_rules ++
+    \\term or (a b: wff): wff;
+    \\infixr or: $∨$ prec 30;
+    \\term A: wff; term B: wff; term C: wff; term D: wff;
+    \\sort nat;
+    \\term z: nat;
+    \\term s (n: nat): nat;
+    \\term N (n: nat): wff;
+    \\--| @auto trigger (hyp a)
+    \\axiom self (g: ctx) (a: wff): $ g , a ⊢ a $;
+    \\--| @auto forward
+    \\axiom next (g: ctx) (n: nat): $ g ⊢ N n $ > $ g ⊢ (N n ∧ ¬ N n) ∨ N (s n) $;
+    \\axiom absurd (g: ctx) (a c: wff): $ g , a ∧ ¬ a ⊢ c $;
+    \\--| @auto bridge
+    \\axiom weak (g h: ctx) (a: wff): $ g ⊢ a $ > $ g , h ⊢ a $;
+    \\term W: wff;
+    \\axiom w_split (g: ctx): $ g , (A ∧ ¬ A) ∨ N z ⊢ N (s z) $ > $ g ⊢ W $;
+    \\axiom w_case (g: ctx): $ g , (A ∧ ¬ A) ∨ N z , N z ⊢ N (s z) $ > $ g ⊢ W $;
+    \\
+;
+const or_elim =
+    \\axiom or_elim (g: ctx) (a b c: wff):
+    \\  $ g ⊢ a ∨ b $ > $ g , a ⊢ c $ > $ g , b ⊢ c $ > $ g ⊢ c $;
+    \\
+;
+
+const CasesRun = struct {
+    /// The first proof offered, or null.
+    offered: ?[]const u8,
+    nodes: usize,
+};
+
+/// Search for `goal`, as a theorem of its own, to `max_depth`, with
+/// `or_elim` marked `@auto cases` or not.
+fn casesSearch(
+    arena: *std.heap.ArenaAllocator,
+    comptime marked: bool,
+    comptime tactic: []const u8,
+    comptime goal: []const u8,
+    max_depth: usize,
+) !CasesRun {
+    var counters = types.SearchCounters{};
+    const suggestions = try suggestionsAtNeedle(
+        arena,
+        cases_rules ++ (if (marked) "--| @auto cases\n" else "") ++ or_elim ++
+            "theorem t: $ " ++ goal ++ " $;\n",
+        "t\n----\nl1: $ " ++ goal ++ " $ by " ++ tactic,
+        tactic,
+        .{ .counters = &counters, .generate = .{ .enabled = true, .max_depth = max_depth } },
+    );
+    try std.testing.expectEqual(@as(usize, 0), counters.core_rejects);
+    return .{
+        .offered = if (suggestions.items.len == 0) null else suggestions.items[0].replacement,
+        .nodes = counters.core_nodes,
+    };
+}
+
+test "a case split with one case left costs no depth" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // `¬ A` refutes the first case of one disjunction, `¬ D` the second of
+    // the other.
+    const goal = "¬ A , ¬ D , A ∨ ((B ∨ C) ∨ D) ⊢ B ∨ C";
+    const marked = try casesSearch(&arena, true, "auto?", goal, 1);
+    try std.testing.expect(std.mem.startsWith(u8, marked.offered orelse return error.MissingSuggestion, "or_elim "));
+    // Unmarked, each split is a step.
+    try std.testing.expect((try casesSearch(&arena, false, "auto?", goal, 1)).offered == null);
+    try std.testing.expect((try casesSearch(&arena, false, "auto?", goal, 2)).offered != null);
+}
+
+test "a case split with two cases left is a step of the search" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // Each case is a step of `imp_left` from closed.
+    const goal = "A ∨ B , A → C , B → C ⊢ C";
+    try std.testing.expect((try casesSearch(&arena, true, "auto?", goal, 1)).offered == null);
+    try std.testing.expect((try casesSearch(&arena, true, "auto?", goal, 2)).offered != null);
+}
+
+test "a case split that assumes nothing new is not taken" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // The case left of `A ∨ B` is the goal again, which `imp_left` proves.
+    const run = try casesSearch(&arena, true, "auto?", "¬ A , A ∨ B , B , B → C ⊢ D → C", 1);
+    try std.testing.expect(run.offered != null);
+}
+
+test "case splits that make further ones come to an end" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // Each split leaves `N` of the next number, of which a forward rule
+    // makes the next disjunction. Unprovable, and a goal that is split is
+    // tried no other way (37 goals otherwise).
+    const endless = try casesSearch(&arena, true, "auto?", "N z ⊢ A", 1);
+    try std.testing.expect(endless.offered == null);
+    try std.testing.expect(endless.nodes <= 32);
+    // The goals a step below have facts of their own to split on: one split
+    // above the step, the step another, and one below it.
+    const goal = "N z ⊢ N (s (s (s z)))";
+    try std.testing.expect((try casesSearch(&arena, true, "auto?", goal, 1)).offered != null);
+    try std.testing.expect((try casesSearch(&arena, false, "auto?", goal, 1)).offered == null);
+}
+
+test "a goal that fails in a case split may be proved elsewhere" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // Both rules for `W` come to the same goal, `w_split` by a split, whose
+    // case may not split on what it adds. `w_case` gets there by a step.
+    const run = try casesSearch(&arena, true, "auto?", "B ⊢ W", 1);
+    try std.testing.expect(std.mem.startsWith(u8, run.offered orelse return error.MissingSuggestion, "w_case "));
+}
+
+test "exact splits no goal into cases" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const goal = "¬ A , ¬ D , A ∨ ((B ∨ C) ∨ D) ⊢ B ∨ C";
+    try std.testing.expect((try casesSearch(&arena, true, "exact?", goal, 1)).offered == null);
+}
+
+// `ex_elim` of the fixture, as a rule of its own.
+const ex_open =
+    \\--| @freshen g y
+    \\--| @freshen h y
+    \\--| @freshen p y
+    \\--| @freshen c y
+    \\axiom ex_open {x y: obj} (g: ctx x) (h: ctx x) (p: wff x) (c: wff x):
+    \\  $ g ⊢ ∃ x p $ > $ h , [x/y] p ⊢ c $ > $ g , h ⊢ c $;
+    \\
+;
+const ex_open_cases = "--| @auto cases\n" ++ ex_open;
+
+test "an existential is opened at no depth" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const theorem =
+        "theorem opens {x y u v: obj}:\n" ++
+        "  $ ∅ ⊢ ∃ x P x $ > $ ∅ ⊢ ∃ y Q y $ > $ P u , Q v ⊢ R C C $ > $ ∅ ⊢ R C C $;\n";
+    inline for (.{ ex_open_cases, ex_open }, .{ 1, 0 }) |rule, found| {
+        var counters = types.SearchCounters{};
+        var suggestions = try ndFolSearch(&arena, rule ++ theorem, "opens", "∅ ⊢ R C C", &counters, .{ .max_depth = 1 });
+        defer suggestions.deinit();
+        try std.testing.expectEqual(@as(usize, found), suggestions.items.len);
+        try std.testing.expectEqual(@as(usize, 0), counters.core_rejects);
+    }
+}
+
+test "an existential is opened once on a path" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var counters = types.SearchCounters{};
+    // Unprovable. The existential may be opened again under each new name.
+    var suggestions = try ndFolSearch(
+        &arena,
+        ex_open_cases ++ "theorem once {x: obj}: $ ∅ ⊢ ∃ x P x $ > $ ∅ ⊢ R C C $;\n",
+        "once",
+        "∅ ⊢ R C C",
+        &counters,
+        .{ .max_depth = 1 },
+    );
+    defer suggestions.deinit();
+
+    try std.testing.expectEqual(@as(usize, 0), suggestions.items.len);
+    try std.testing.expect(counters.core_nodes <= 150);
+}
+
 // In each, `imp_intro` comes first so that the direct pass, which tries one
 // rule on the facts, cannot find the step and the core chooses the witness.
 fn expectCoreWitness(suggestions: types.SourceSuggestions, counters: *const types.SearchCounters) !void {

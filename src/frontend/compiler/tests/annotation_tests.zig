@@ -385,6 +385,78 @@ test "compiler rejects auto bridge on a hypothesis-free rule" {
     );
 }
 
+const cases_mm0_prelude =
+    \\delimiter $ ( ) $;
+    \\provable sort wff;
+    \\sort ctx;
+    \\term or (a b: wff): wff;
+    \\term join (g h: ctx): ctx;
+    \\term hyp (a: wff): ctx;
+    \\--| @auto judgement p
+    \\term nd (g: ctx) (p: wff): wff;
+    \\term ty (g: ctx) (p: wff): wff;
+    \\
+;
+
+test "compiler records the premise an auto cases rule splits" {
+    try mm0.CompilerSupport.Tactics.require("search");
+    const cases = [_]struct { rule: []const u8, major: usize }{
+        .{ .major = 0, .rule =
+        \\axiom r (g: ctx) (a b c: wff): $ nd g (or a b) $ >
+        \\  $ nd (join g (hyp a)) c $ > $ nd (join g (hyp b)) c $ > $ nd g c $;
+        },
+        .{ .major = 1, .rule =
+        \\axiom r (g h: ctx) (a b c: wff): $ nd (join g (hyp a)) c $ >
+        \\  $ nd h (or a b) $ > $ nd (join g (hyp b)) c $ > $ nd (join g h) c $;
+        },
+        // One case, as an existential has.
+        .{ .major = 0, .rule =
+        \\axiom r (g: ctx) (a c: wff): $ nd g (or a a) $ > $ nd (join g (hyp a)) c $ > $ nd g c $;
+        },
+        // What the cases are of need not be the theory's judgement.
+        .{ .major = 0, .rule =
+        \\axiom r (g: ctx) (a c: wff): $ ty g a $ > $ nd (join g (hyp a)) c $ > $ nd g c $;
+        },
+    };
+    for (cases) |case| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const mm0_src = try std.mem.concat(arena.allocator(), u8, &.{ cases_mm0_prelude, "--| @auto cases\n", case.rule });
+        var metadata = try processAnnotatedMetadata(arena.allocator(), mm0_src);
+        const rule_id = metadata.env.getRuleId("r") orelse return error.MissingRule;
+        try std.testing.expectEqual(@as(?usize, case.major), metadata.states.get(AutoRules).?.casesMajor(rule_id));
+    }
+}
+
+test "compiler rejects auto cases on a rule that splits nothing" {
+    try mm0.CompilerSupport.Tactics.require("search");
+    const rules = [_][]const u8{
+        // No case.
+        "axiom r (g: ctx) (a c: wff): $ nd g (or a c) $ > $ nd g c $;",
+        // Nothing the cases are of.
+        "axiom r (g h: ctx) (c: wff): $ nd g c $ > $ nd h c $ > $ nd (join g h) c $;",
+        // The first premise may be anything, so any fact at all fits it.
+        "axiom r (g: ctx) (a c: wff): $ nd g a $ > $ nd (join g (hyp a)) c $ > $ nd g c $;",
+        // Two premises that state something.
+        "axiom r (g: ctx) (a b c: wff): $ nd g (or a b) $ > $ nd g (or b a) $ > $ nd (join g (hyp a)) c $ > $ nd g c $;",
+        // A conclusion that states something.
+        "axiom r (g: ctx) (a b c: wff): $ nd g (or a b) $ > $ nd (join g (hyp a)) (or c c) $ > $ nd g (or c c) $;",
+        // A conclusion that is no judgement.
+        "axiom r (a b c: wff): $ or a b $ > $ c $ > $ c $;",
+        // One of a term the theory has not marked.
+        "axiom r (g: ctx) (a b c: wff): $ nd g (or a b) $ > $ ty (join g (hyp a)) c $ > $ ty g c $;",
+    };
+    for (rules) |rule| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const mm0_src = try std.mem.concat(arena.allocator(), u8, &.{ cases_mm0_prelude, "--| @auto cases\n", rule });
+        std.testing.expectError(error.InvalidCasesAnnotation, processAnnotatedMetadata(arena.allocator(), mm0_src)) catch |err| {
+            std.debug.print("rule: {s}\n", .{rule});
+            return err;
+        };
+    }
+}
+
 test "compiler records an auto judgement and its statement arguments" {
     try mm0.CompilerSupport.Tactics.require("search");
     const mm0_src =
@@ -496,7 +568,7 @@ test "compiler rejects malformed auto annotations" {
     try std.testing.expectEqual(mm0.CompilerDiagnosticSource.mm0, diag.source);
     try std.testing.expectEqualStrings("top_i", diag.name.?);
     try std.testing.expectEqualStrings(
-        "@auto expects one mode: forward, eager [PRIORITY >= 1], bridge, or trigger PATTERN on a rule; judgement on a term",
+        "@auto expects one mode: forward, eager [PRIORITY >= 1], bridge, cases, or trigger PATTERN on a rule; judgement on a term",
         mm0.compilerDiagnosticSummary(diag),
     );
     const span = diag.span orelse return error.ExpectedDiagnosticSpan;

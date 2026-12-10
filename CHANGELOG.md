@@ -7,6 +7,11 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Added
 
+- `@auto cases` marks a rule that proves a goal by cases, such as `or_elim`
+  or `ex_elim`. `auto?` applies it ahead of the ordinary rules, at no cost
+  in depth, where it already has the disjunction or existential and at
+  most one case is left to prove. A disjunction with a refuted side, or an
+  existential, is then taken apart as soon as it turns up.
 - `@auto trigger PATTERN` is back, with a new job. On a rule with no
   premises it names the parts of a goal the rule is stated for:
   `--| @auto trigger (hyp a)` above `axiom ax (g: ctx) (a: wff): $ g , a ⊢ a $;`

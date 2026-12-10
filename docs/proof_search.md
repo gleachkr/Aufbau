@@ -607,10 +607,11 @@ axiom rim ...              -- an invertible step, taken without alternatives
 ```
 
 Each `@auto` line names exactly one mode — `forward`, `eager` (with an
-optional priority), `bridge`, or `trigger` (with a pattern); anything else
-on that line is a compile error. The modes are *per line*, not per rule: a
-rule may carry several `@auto` lines. One more mode, `judgement`, goes on a
-term, not a rule: it marks the theory's turnstile (see below).
+optional priority), `bridge`, `cases`, or `trigger` (with a pattern);
+anything else on that line is a compile error. The modes are *per line*, not
+per rule: a rule may carry several `@auto` lines. One more mode,
+`judgement`, goes on a term, not a rule: it marks the theory's turnstile
+(see below).
 
 Enrollment is **entirely manual** — there is no automatic classifier that
 guesses which rules to promote. What the search does with a rule
@@ -969,6 +970,53 @@ goal whose context mentions `x` (MM0's dependency condition counts every
 occurrence, bound ones included), so a proof that must forget such a
 member *before* applying that rule needs weakening as a generating step,
 which a bridge rule no longer provides.
+
+### `@auto cases` — split a goal into cases
+
+A rule such as `or_elim` proves a goal by cases:
+
+```mm0
+--| @auto cases
+axiom or_elim (g: ctx) (a b c: wff):
+  $ g ⊢ a ∨ b $ > $ g , a ⊢ c $ > $ g , b ⊢ c $ > $ g ⊢ c $;
+```
+
+Its conclusion fits every goal. Unannotated, it is one more rule to try at
+each of them, and each use takes a level of depth. But many splits leave
+nothing to weigh up. Given `¬ a`, the case `a` of `a ∨ b` closes by
+itself, and only `b` is left; `ex_elim` has only one case to begin with.
+With `@auto cases` the search takes such a split as soon as it can.
+
+It does so at a goal no eager rule applies to, before it tries the other
+rules. A hypothesis, an axiom, a derived fact or a bridge rule must prove
+the premise that says what the cases are of (`g ⊢ a ∨ b`), and all but one
+of the cases must close by one of these too. The split then takes no
+depth, and the search commits to it, as to an eager rule. When two or more
+cases are left, the rule waits its turn as if it were unannotated.
+
+Derived facts are where the mark does the most. Beside `@auto forward` and
+[`@auto trigger`](#auto-trigger-pattern--forward-rules-from-what-a-goal-assumes),
+a disjunction or an existential that follows from a goal's assumptions is
+taken apart where it comes up, and what that adds to the assumptions gives
+the forward rules more to go on.
+
+This could go on for ever. From `∀ x ∃ y R x y`, each variable an existential
+yields gives another existential. So a statement is split once on the way
+to a goal, and what follows only from the cases of a split is not split in
+turn until the search has taken a step that costs depth.
+
+The rule concludes any statement at all, under a term marked [`@auto
+judgement`](#auto-judgement--say-what-the-turnstile-states); one premise says
+what the cases are of, and every other premise states the conclusion again
+in one of the cases. The compiler checks this. Every case keeps the goal's
+whole context. So a rule that divides it between the premises (`g , h ⊢ c`)
+is taken early only where the context is a set, its `@acui` with the
+idempotence law. A goal with a part still unknown is not split, and
+`exact?` splits none.
+
+As with `@auto eager`, the search trusts the theory that the step loses
+nothing: that whatever the goal's assumptions prove, they still prove with
+more added. A calculus with weakening has that.
 
 ## A worked example
 

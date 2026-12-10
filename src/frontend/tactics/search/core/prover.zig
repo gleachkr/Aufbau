@@ -92,6 +92,21 @@
 //! A premise that no fact closes has failed only as a bridge's, so it is
 //! not memoized; neither is a premise a passing step left to facts.
 //!
+//! A goal no safe rule applies to, and that holds no unknown, is split into
+//! cases by a rule marked `@auto cases` before its unsafe rules are tried
+//! (`takeCases`). The **major** premise says what the cases are of
+//! (`or_elim`'s `g ⊢ a ∨ b`); it is closed at once, by facts, closers and
+//! bridges alone. Every case keeps the whole context, so no proof of the
+//! goal is lost, and the goal is committed to the split, as to a safe rule.
+//! A split is taken only where at most one case is not closed at once: more
+//! would multiply the search, and the rule is left to its turn as an unsafe
+//! one. As splits cost no depth, two limits keep a branch from splitting
+//! for ever: a statement is split once on a path, and the facts that close
+//! the majors are those of the goal where the first split was taken since
+//! the last step that cost depth (`Goal.case_facts`). From `∀ x ∃ y R x y`
+//! each variable opened gives forward rules another existential to open;
+//! those wait for the next such step.
+//!
 //! A step by a rule whose view abstracts a binder (`catalog.Abstraction`)
 //! reads that binder off the view's two sides once its premises are
 //! proved, before the goal's close marker. The walk's sides and plugs
@@ -307,6 +322,14 @@ const Goal = struct {
     /// What the line says of the goal's proof; null for a hole, and for
     /// every goal of a search without a plan.
     plan: ?*const Plan = null,
+    /// For the major premise of a case split, and a case tried before the
+    /// split is taken (`Prover.takeCases`): only facts, closers and bridges
+    /// close it.
+    at_once: bool = false,
+    /// The facts the majors of its case splits may be closed by: those of
+    /// the goal where the first split was taken since the last step that
+    /// cost depth. Null before one.
+    case_facts: ?*const FactSet = null,
     /// The facts of the goal it is a premise of, until it is expanded and
     /// has its own (`Prover.seeder`); null for the root.
     facts: ?*const FactSet = null,
@@ -317,6 +340,8 @@ const PathCell = struct {
     /// The number of goals above this one.
     level: usize,
     next: ?*const PathCell,
+    /// The major premise of the case split the goal took.
+    taken: ?ExprId = null,
 };
 
 /// A goal being solved. `reached` is set once the run passes its marker.
@@ -396,6 +421,8 @@ const Agenda = struct {
         free: []const Free,
         /// Some of an abstraction's premises are proved.
         ready: *const Ready,
+        /// The major premise of a case split is proved.
+        cases: *const CaseStep,
         /// Ahead of the premises of a step to plan.
         pin: *const Pin,
         close: *Frame,
@@ -420,6 +447,14 @@ const Attempt = struct {
     after: *const Agenda,
     split: ?*const Split,
     abstract: ?*const Abstract,
+};
+
+/// A case split by an `@auto cases` rule, set up as a step for the goal of
+/// `solving` (`Prover.takeCases`).
+const CaseStep = struct {
+    solving: *Solving,
+    made: *const Attempt,
+    major: usize,
 };
 
 /// The shares of one rule application (`catalog.Rule.shares`), which split
@@ -610,6 +645,8 @@ const Expansion = struct {
     records: ArenaAllocator.Mark = undefined,
     /// The next of the step's `Attempt.firsts` to put first.
     first: usize = 0,
+    /// The goal took a case split, and is tried no other way.
+    committed: bool = false,
 };
 
 /// The values the shares a goal holds are bound to in turn, for its rules
@@ -631,6 +668,8 @@ const RuleWalk = struct {
     targets: []const ExprId,
     sort: ?[]const u8,
     any_safe: bool = false,
+    /// The next of the rules for the goal's head to try as a case split.
+    case_at: usize = 0,
     /// The unsafe alternatives, which are tried after the closers and safe
     /// rules, those whose premises the facts might close first.
     alts: std.ArrayListUnmanaged(Prover.Alt) = .empty,
@@ -949,6 +988,7 @@ pub const Prover = struct {
         const held = switch (cell.item) {
             .goal => |goal| return self.enter(goal, cell.next),
             .settle => |split| return self.settle(split, cell.next),
+            .cases => |step| return self.takeCases(step, cell.next),
             .check => |made| return self.unifyFirst(.{ .check = made }, cell.next),
             .pin => |pin| return self.unifyFirst(.{ .pin = pin }, cell.next),
             .close => |frame| return self.close(frame, cell.next),
@@ -1149,7 +1189,7 @@ pub const Prover = struct {
     fn begin(self: *Prover, solving: *Solving) Error!Move {
         const goal = solving.goal;
         if (self.repeats(goal.path, goal.expr)) return self.fail();
-        solving.full = goal.bridged == null and goal.pass.len == 0 and goal.read.len == 0 and !self.closersOnly(goal);
+        solving.full = goal.bridged == null and goal.pass.len == 0 and goal.read.len == 0 and !goal.at_once and !self.closersOnly(goal);
         const tables = if (solving.shared) &self.answers_shared else &self.answers_open;
         if (solving.memo_key) |at| if (solving.full) if (tables.get(at)) |table| if (table.depth == goal.depth) {
             solving.stage = .{ .replayed = .{ .table = table } };
@@ -1205,6 +1245,8 @@ pub const Prover = struct {
         // Nothing is remembered of a goal proved to plan, and a repeat of
         // a goal above made the failure depend on the path (`prune_floor`).
         if (goal.plan != null or !solving.full or self.prune_floor < expansion.path.level) return self.fail();
+        // Elsewhere the goal may split on facts of its own.
+        if (goal.case_facts != null) return self.fail();
         if (frame.reached) {
             // The goal ran out of proofs after all of them: they are all it
             // has at its depth.
@@ -1873,6 +1915,20 @@ pub const Prover = struct {
         while (!rules.sorted) {
             if (rules.target == rules.targets.len) {
                 if (rules.any_safe) return false;
+                if (planned == null) if (try self.nextCases(expansion)) |entry| {
+                    expansion.applier = .{
+                        .prover = self,
+                        .frame = frame,
+                        .target = rules.targets[0],
+                        .how = .{ .rule = entry },
+                        .premise_depth = goal.depth,
+                        .close = &expansion.close,
+                        .path = path,
+                        .cases = true,
+                    };
+                    expansion.against = .{ .rule = entry.statement(self.context) };
+                    return true;
+                };
                 std.mem.sort(Alt, rules.alts.items, {}, Alt.lessThan);
                 rules.sorted = true;
                 break;
@@ -1916,6 +1972,7 @@ pub const Prover = struct {
             } else {
                 if (entry.written_only) continue;
                 if (self.closersOnly(goal) and entry.role != .closer) continue;
+                if (goal.at_once and entry.role != .closer and entry.role != .bridge) continue;
                 // The rest of the list waits with it.
                 if (entry.role == .unsafe and (rules.any_safe or goal.depth == 0)) {
                     if (!rules.any_safe) self.depth_cut = true;
@@ -2093,6 +2150,8 @@ pub const Prover = struct {
         path: ?*const PathCell,
         /// For a step to plan, what its line says of it.
         plan: ?*const Planned = null,
+        /// The step is a case split (`Prover.takeCases`).
+        cases: bool = false,
         /// Some match applied.
         matched: bool = false,
         /// The match that stopped the enumeration, set up.
@@ -2186,7 +2245,7 @@ pub const Prover = struct {
                     // first. Or whose rule does: `eqmp`'s `P` in `P ⇔ Q`
                     // and `P` is `a = a` by `bineq1` when the fact `a = b`
                     // that `P` guessed fails.
-                    if (expansion.first < made.firsts.len) {
+                    if (!applier.cases and expansion.first < made.firsts.len) {
                         const first = made.firsts[expansion.first];
                         expansion.first += 1;
                         const order = try self.records.allocator().alloc(usize, made.order.len);
@@ -2203,11 +2262,13 @@ pub const Prover = struct {
                     applier.made = null;
                     self.wvars.rollback(expansion.start);
                     self.records.rewind(expansion.records);
+                    if (expansion.committed) return self.giveUp(solving);
                 }
                 if (try self.matchNext(expansion)) |made| {
                     if (made.split) |split| self.splits = split;
                     expansion.first = 0;
                     self.hold(&solving.choice);
+                    if (applier.cases) return .{ .on = try self.caseAgenda(solving, made) };
                     return .{ .on = try self.premiseAgenda(applier, made, made.order) };
                 }
                 expansion.trying = false;
@@ -2488,6 +2549,176 @@ pub const Prover = struct {
             .abstract = abstract,
         };
         return ready;
+    }
+
+    /// The next rule to split the goal of `expansion` into cases with
+    /// (`takeCases`); null when none is left, or the goal holds an unknown.
+    fn nextCases(self: *Prover, expansion: *Expansion) Error!?*const catalog_mod.Rule {
+        const goal = expansion.frame.goal;
+        const rules = &expansion.rules;
+        if (self.one_step or goal.at_once or goal.pass.len != 0 or goal.read.len != 0) return null;
+        const list = self.catalog.forHead(self.terms.headOf(rules.targets[0]) orelse return null);
+        while (rules.case_at < list.len) {
+            const entry = &list[rules.case_at];
+            rules.case_at += 1;
+            if (entry.major == null) continue;
+            if (try self.holdsUnknown(goal.expr)) return null;
+            return entry;
+        }
+        return null;
+    }
+
+    /// Whether `expr` holds an unbound wvar other than an eigenvariable.
+    fn holdsUnknown(self: *Prover, expr: ExprId) Error!bool {
+        if (!try self.wvars.holdsWVar(expr)) return false;
+        var open = std.ArrayListUnmanaged(u32).empty;
+        defer open.deinit(self.allocator);
+        try self.wvars.collectUnbound(self.allocator, expr, &open);
+        for (open.items) |idx| if (!self.wvars.isEigen(idx)) return true;
+        return false;
+    }
+
+    /// The agenda of the case split `made` sets up: its major premise, to
+    /// be closed at once, and then `takeCases`.
+    fn caseAgenda(self: *Prover, solving: *Solving, made: *const Attempt) Error!*const Agenda {
+        const applier = &solving.stage.expanded.applier;
+        const major = applier.how.rule.major.?;
+        const step = try self.records.allocator().create(CaseStep);
+        step.* = .{ .solving = solving, .made = made, .major = major };
+        return self.agendaCell(.{ .goal = .{
+            .expr = made.exprs[major],
+            .depth = applier.premise_depth,
+            .slot = &made.children[major],
+            .path = applier.path,
+            .at_once = true,
+            .facts = applier.frame.goal.case_facts orelse applier.frame.goal.facts,
+        } }, try self.agendaCell(.{ .cases = step }, made.after));
+    }
+
+    /// The major premise of the case split `step` is proved: take the split
+    /// if at most one of its cases is not closed at once (see the module
+    /// doc).
+    fn takeCases(self: *Prover, step: *const CaseStep, next: ?*const Agenda) Error!Move {
+        const made = step.made;
+        const expansion = &step.solving.stage.expanded;
+        const goal = expansion.frame.goal;
+        const allocator = self.records.allocator();
+        // Every case keeps the whole context, as only a set law allows.
+        if (made.split) |split| {
+            if (!split.bag.combiner.law.isIdempotent()) return .failed;
+            const whole = (try split.bag.combiner.build(self.terms.theorem, split.bag.members)) orelse return .failed;
+            for (split.shares) |idx| {
+                if (self.wvars.vars.items[idx].value != null) continue;
+                if (!try self.wvars.bind(idx, whole)) return .failed;
+            }
+        }
+        const exprs = try allocator.alloc(ExprId, made.exprs.len);
+        for (exprs, made.exprs, 0..) |*out, expr, idx| {
+            out.* = self.terms.resolveGoal(expr) catch |err| switch (err) {
+                error.Unsupported => return .failed,
+                else => |e| return e,
+            };
+            if (try self.holdsUnknown(out.*)) return .failed;
+            if (idx != step.major and out.* == goal.expr) return .failed;
+        }
+        // Split again in one of its own cases, a statement gives that case
+        // back, or the same one under another name for its variable. So
+        // refusing that loses nothing, and the goal's failure does not
+        // depend on the path.
+        var above: ?*const PathCell = expansion.path.next;
+        while (above) |cell| : (above = cell.next) {
+            if (cell.taken) |taken| if (self.sameStatement(taken, exprs[step.major])) return .failed;
+        }
+        // The case left to prove: one that is not closed at once, or the
+        // last when the others are.
+        const last = if (step.major == exprs.len - 1) exprs.len - 2 else exprs.len - 1;
+        var open: ?usize = null;
+        for (exprs, 0..) |expr, idx| {
+            if (idx == step.major) continue;
+            if (open == null and idx == last) {
+                open = idx;
+            } else if (!try self.closesAtOnce(expr, expansion)) {
+                if (open != null) return .failed;
+                open = idx;
+            }
+        }
+        while (self.choices.? != &step.solving.choice) self.pop();
+        expansion.committed = true;
+        expansion.path.taken = exprs[step.major];
+        var head = try self.caseCell(step, exprs, open.?, false, next);
+        for (0..exprs.len) |idx| {
+            if (idx == step.major or idx == open.?) continue;
+            head = try self.caseCell(step, exprs, idx, true, head);
+        }
+        return .{ .on = head };
+    }
+
+    /// The agenda cell that proves case `idx` of `step`, and then goes on
+    /// with `next`.
+    fn caseCell(
+        self: *Prover,
+        step: *const CaseStep,
+        exprs: []const ExprId,
+        idx: usize,
+        at_once: bool,
+        next: ?*const Agenda,
+    ) Error!*const Agenda {
+        const expansion = &step.solving.stage.expanded;
+        const goal = expansion.frame.goal;
+        return self.agendaCell(.{ .goal = .{
+            .expr = exprs[idx],
+            .depth = goal.depth,
+            .slot = &step.made.children[idx],
+            .path = &expansion.path,
+            .at_once = at_once,
+            .facts = goal.facts,
+            .case_facts = goal.case_facts orelse goal.facts,
+        } }, next);
+    }
+
+    /// Whether `a` and `b` state the same, whatever their contexts.
+    fn sameStatement(self: *const Prover, a: ExprId, b: ExprId) bool {
+        const interner = &self.terms.theorem.interner;
+        if (a == b) return true;
+        const one = interner.node(a).*;
+        const two = interner.node(b).*;
+        if (one != .app or two != .app or one.app.term_id != two.app.term_id) return false;
+        const stated = self.catalog.auto_rules.statementArgs(one.app.term_id) orelse return false;
+        for (one.app.args, two.app.args, 0..) |x, y, idx| {
+            if (idx < 64 and (stated >> @intCast(idx)) & 1 != 0 and x != y) return false;
+        }
+        return true;
+    }
+
+    /// Whether the goal `expr`, a case of the goal of `expansion`, is
+    /// closed by facts, closers and bridges alone. A search of its own,
+    /// which leaves nothing behind.
+    fn closesAtOnce(self: *Prover, expr: ExprId, expansion: *const Expansion) Error!bool {
+        const choices = self.choices;
+        const root = self.root;
+        const close_out = self.close_out;
+        defer {
+            self.choices = choices;
+            self.root = root;
+            self.close_out = close_out;
+        }
+        var slot: ?*const Node = null;
+        self.choices = null;
+        self.root = &slot;
+        self.close_out = .{ .ctx = self, .tryFn = acceptAny };
+        const agenda = Agenda{ .item = .{ .goal = .{
+            .expr = expr,
+            .depth = 0,
+            .slot = &slot,
+            .path = &expansion.path,
+            .at_once = true,
+            .facts = expansion.frame.goal.facts,
+        } }, .next = null };
+        return self.search(&agenda);
+    }
+
+    fn acceptAny(_: *anyopaque, _: *const Node) Error!bool {
+        return true;
     }
 
     /// The record of a step by the combined rule `combined` with binder
@@ -2900,6 +3131,7 @@ pub const Prover = struct {
                     .read = if (applier.plan) |plan| (if (plan.premises[idx] == .hole) applier.read else &.{}) else &.{},
                     .plan = if (applier.plan) |plan| planOf(&plan.premises[idx]) else null,
                     .facts = applier.frame.goal.facts,
+                    .case_facts = if (applier.premise_depth == applier.frame.goal.depth) applier.frame.goal.case_facts else null,
                 } },
                 .next = head,
             };

@@ -204,6 +204,7 @@ calculus](lambda-calculus.md).
 --| @auto forward
 --| @auto eager      -- optionally: @auto eager N
 --| @auto bridge
+--| @auto cases
 --| @auto trigger (hyp a)
 ```
 
@@ -224,6 +225,14 @@ proofs.
 only from the reference pool and forward-derived facts. This is intended to 
 accommodate weakening and similar rules , where a generating application would 
 enumerate every subset of the context. A bridge rule must have a hypothesis.
+
+`cases` marks a rule that proves a goal by cases, such as the elimination
+rules for `∨` and `∃`. Its conclusion is an arbitrary statement of an
+`@auto judgement` term, one premise says what the cases are of, and every
+other premise states the conclusion again in one case. Search applies the
+rule early, at no cost in depth, when the first premise is already in hand
+and at most one case is left to prove. If the rule divides its context
+between the premises, that context must be a set.
 
 `trigger` goes on a rule with no premises and takes a pattern in prefix
 form over term names, the rule's binder names and `_`. For each part of a

@@ -31,7 +31,8 @@
 //!   search applies it to the facts it holds before it starts, and never
 //!   at a goal (`Catalog.forward`);
 //! - any other is left out. A conclusion that states nothing over several
-//!   premises is a case split, which no search here takes yet.
+//!   premises is a case split, which the search takes only of a rule the
+//!   theory marks `@auto cases` (`Prover.takeCases`).
 
 const std = @import("std");
 const Rules = @import("../../../rules.zig");

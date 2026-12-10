@@ -10,6 +10,10 @@
 //! - an **unsafe** rule is any other rule; each application charges one
 //!   unit of the depth budget.
 //!
+//! A rule marked `@auto cases` (`or_elim`, `ex_elim`) also splits goals
+//! into cases ahead of the unsafe rules, at no depth, where at most one
+//! case is left to prove (`Rule.major`, `Prover.takeCases`).
+//!
 //! A binder the conclusion does not fix is one of:
 //!
 //! - a **witness**: a binder a `@view` reads back with `@recover` from a
@@ -103,6 +107,9 @@ pub const Rule = struct {
     /// unsafe rules, the one whose conclusion says more about the goal is
     /// tried first.
     specificity: u8 = 0,
+    /// For an `@auto cases` rule, the premise that says what the cases are
+    /// of (`Prover.takeCases`).
+    major: ?usize = null,
     /// Applied only as a step a line writes (`Prover` `Plan`).
     written_only: bool = false,
     /// For a combined rule, the rules it is made of; `rule_id` is then
@@ -273,6 +280,7 @@ pub fn build(allocator: std.mem.Allocator, context: *const Context, terms: *cons
             entry.role = .safe;
             entry.priority = priority;
         }
+        if (entry.abstraction == null) entry.major = auto_rules.casesMajor(rule_id);
         if (combined.isPlain(context, &entry)) try plain.append(allocator, rule_id);
         const gop = try lists.getOrPut(allocator, headOf(terms, concl));
         if (!gop.found_existing) gop.value_ptr.* = .empty;

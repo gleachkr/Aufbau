@@ -374,3 +374,30 @@ never generates a sub-proof for them. So `weak [#1]` still closes `Γ , q ⊢
 p` from a hypothesis `Γ ⊢ p` wherever that sub-goal arises, while the
 forgetting searches disappear. The annotation requires at least one
 hypothesis.
+
+## `@auto cases`: split a goal into cases
+
+The elimination rules for `∨` and `∃` conclude an arbitrary statement, so
+backward search can apply them at any goal. Each use costs one level of
+depth. Often, though, no choice is involved: an existential has a single
+case, and a disjunction whose other side is refuted leaves only one to
+prove.
+
+```mm0
+--| @auto cases
+axiom or_elim (g: ctx) (a b c: wff):
+  $ g ⊢ a ∨ b $ > $ g , a ⊢ c $ > $ g , b ⊢ c $ > $ g ⊢ c $;
+```
+
+With this annotation, search applies the rule before the ordinary rules
+when two conditions hold. The premise that says what the cases are of must
+already be in hand, as a hypothesis or as a fact the forward rules derived.
+And at most one case may be left to prove, the others closing from facts
+in hand. Such a step does not count toward the depth limit, and search
+commits to it. Otherwise, the rule is applied as usual.
+
+The annotation requires a conclusion that is an arbitrary statement of a
+term marked `@auto judgement`, one premise that says what the cases are of,
+and other premises that each state the conclusion again. If the rule
+divides its context between the premises, that context must be a set, with
+an idempotent `@acui` combiner.

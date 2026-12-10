@@ -5,6 +5,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const tactic = @import("../../tactic/api.zig");
+const TemplateExpr = @import("../../rules.zig").TemplateExpr;
 const hasPremiseOnlyBinder = @import("../../rules.zig").hasPremiseOnlyBinder;
 const ExprId = @import("../../expr.zig").ExprId;
 const TheoremContext = @import("../../expr.zig").TheoremContext;
@@ -71,6 +72,11 @@ pub const AutoRules = struct {
     /// forward rules start from at that goal.
     triggers: std.AutoHashMapUnmanaged(u32, std.ArrayListUnmanaged(Pattern)) = .empty,
 
+    /// `@auto cases`: a rule that splits a goal into cases, by rule id; the
+    /// value is the premise that says what the cases are of (`or_elim`'s
+    /// `g ⊢ a ∨ b`).
+    cases: std.AutoHashMapUnmanaged(u32, usize) = .empty,
+
     pub const state_spec = tactic.stateSpec(AutoRules);
 
     const none: AutoRules = .{};
@@ -93,6 +99,7 @@ pub const AutoRules = struct {
             .eager = try self.eager.clone(allocator),
             .bridge = try self.bridge.clone(allocator),
             .judgements = try self.judgements.clone(allocator),
+            .cases = try self.cases.clone(allocator),
         };
     }
 
@@ -120,6 +127,12 @@ pub const AutoRules = struct {
 
     pub fn triggerCount(self: *const AutoRules) usize {
         return self.triggers.count();
+    }
+
+    /// The major premise of rule `rule_id`, when it is an `@auto cases`
+    /// rule.
+    pub fn casesMajor(self: *const AutoRules, rule_id: u32) ?usize {
+        return self.cases.get(rule_id);
     }
 
     /// The statement arguments of term `term_id` as a bit mask, when it
@@ -181,9 +194,49 @@ fn handle(_: ?*anyopaque, site: *const tactic.DirectiveSite) anyerror!void {
         // there is nothing to link.
         if (site.env.rules.items[rule_id].hyps.len == 0) return error.BridgeRuleHasNoHypotheses;
         try rules.bridge.put(allocator, rule_id, {});
+    } else if (std.mem.eql(u8, mode, "cases")) {
+        const rule_id = site.env.getRuleId(site.name) orelse return;
+        const major = casesMajorOf(rules, &site.env.rules.items[rule_id]) orelse return error.InvalidCasesAnnotation;
+        try rules.cases.put(allocator, rule_id, major);
     } else {
         return error.InvalidAutoAnnotation;
     }
+}
+
+/// The premise that says what the cases of `rule` are of; null when the
+/// rule is no case split. The conclusion of one may state anything (`g ⊢ c`),
+/// and every premise but that one states it again.
+fn casesMajorOf(rules: *const AutoRules, rule: *const RuleDecl) ?usize {
+    if (!statesAnything(rules, rule.concl)) return null;
+    var major: ?usize = null;
+    for (rule.hyps, 0..) |hyp, idx| {
+        if (sameStatement(rules, hyp, rule.concl)) continue;
+        if (major != null or statesAnything(rules, hyp)) return null;
+        major = idx;
+    }
+    return if (rule.hyps.len > 1) major else null;
+}
+
+/// Whether `template` is a judgement whose statement arguments are binders.
+fn statesAnything(rules: *const AutoRules, template: TemplateExpr) bool {
+    if (template != .app) return false;
+    const stated = rules.statementArgs(template.app.term_id) orelse return false;
+    for (template.app.args, 0..) |arg, idx| {
+        if (idx < 64 and (stated >> @intCast(idx)) & 1 != 0 and arg != .binder) return false;
+    }
+    return true;
+}
+
+/// Whether `hyp` states what `concl` does, whose statement arguments are
+/// binders, whatever the contexts.
+fn sameStatement(rules: *const AutoRules, hyp: TemplateExpr, concl: TemplateExpr) bool {
+    if (hyp != .app or hyp.app.term_id != concl.app.term_id) return false;
+    const stated = rules.statementArgs(concl.app.term_id).?;
+    for (hyp.app.args, concl.app.args, 0..) |arg, same, idx| {
+        if (idx >= 64 or (stated >> @intCast(idx)) & 1 == 0) continue;
+        if (arg != .binder or arg.binder != same.binder) return false;
+    }
+    return true;
 }
 
 /// `@auto judgement ARG...`: the term is a judgement, and the arguments
