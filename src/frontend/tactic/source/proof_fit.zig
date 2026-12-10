@@ -41,12 +41,14 @@ pub const Fit = struct {
     read_from: ?usize = null,
 
     /// Whether the block still checks with `replacement` in place of
-    /// `span`, a span inside it.
+    /// `span`, a span inside it. A search asks this of each proof it finds,
+    /// and the text may be that of a whole library: only the block is
+    /// copied, and its check ends at the first failure that decides.
     pub fn keeps(self: *Fit, span: Span, replacement: []const u8) !bool {
         const allocator = self.allocator;
         if (self.failing == null) {
             var failing: std.StringHashMapUnmanaged(void) = .empty;
-            for (try failures(allocator, self.point, self.mm0_src, self.proof_src, self.block)) |diag| {
+            for (try failures(allocator, self.point, self.mm0_src, self.proof_src, self.block, null)) |diag| {
                 if (waits(diag)) continue;
                 try failing.put(allocator, diag.line_label orelse "", {});
             }
@@ -58,15 +60,14 @@ pub const Fit = struct {
         const read_from = self.read_from orelse try ProofScript.blockReadFrom(scratch, self.proof_src, self.block);
         self.read_from = read_from;
         const text = try std.mem.concat(scratch, u8, &.{
-            self.proof_src[0..span.start],
+            self.proof_src[read_from..span.start],
             replacement,
-            self.proof_src[span.end..],
+            self.proof_src[span.end..self.block.body_end],
         });
         // The edit lies inside the block and leaves the text before it
-        // alone, so the block is read from the same place and the edit's
-        // start is in it.
-        const rewritten = (try ProofScript.blockTouchingFrom(scratch, text, read_from, span.start)) orelse return false;
-        for (try failures(scratch, self.point, self.mm0_src, text, rewritten)) |diag| {
+        // alone, so its start is in the block.
+        const rewritten = (try ProofScript.blockTouching(scratch, text, span.start - read_from)) orelse return false;
+        for (try failures(scratch, self.point, self.mm0_src, text, rewritten, &self.failing.?)) |diag| {
             if (!self.failing.?.contains(diag.line_label orelse "")) return false;
         }
         return true;
@@ -84,22 +85,24 @@ pub fn keptInProof(fit: *Fit, items: []const SourceSuggestion) ![]const SourceSu
     return kept.items;
 }
 
-/// The failures of `block` of `proof_src`, checked past them with search
-/// placeholders admitted as the analysis admits them: each failed line's
-/// diagnostic but the last, which the check holds as its own error.
+/// The failures of `block` of `proof_src`, checked with search placeholders
+/// admitted as the analysis admits them: each failed line's diagnostic but
+/// the last, which the check holds as its own error. The check goes past
+/// the failures of the lines `only_past` labels, or past all when null.
 fn failures(
     allocator: std.mem.Allocator,
     point: Analyze.BlockPoint,
     mm0_src: []const u8,
     proof_src: []const u8,
     block: ProofBlock,
+    only_past: ?*const std.StringHashMapUnmanaged(void),
 ) ![]const Diagnostic {
     const sink = try allocator.create(DiagnosticSink);
     sink.* = DiagnosticSink.init(mm0_src, proof_src);
     var held: ?Diagnostic = null;
     point.checkAlone(allocator, mm0_src, proof_src, block, .{
         .placeholders = true,
-        .past_failures = true,
+        .past_failures = if (only_past) |labels| .{ .of_lines = labels } else .all,
         .diagnostics = sink,
     }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,

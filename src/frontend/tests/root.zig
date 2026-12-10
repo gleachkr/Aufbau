@@ -931,8 +931,12 @@ test "a block read from where its parser came to it keeps its annotations" {
     for ([_]usize{ first.len - 2, first.len + second.len - 2, src.len }) |offset| {
         const whole = (try ProofScript.blockTouching(allocator, src, offset)).?;
         const from = try ProofScript.blockReadFrom(allocator, src, whole);
-        const block = (try ProofScript.blockTouchingFrom(allocator, src, from, offset)).?;
-        try std.testing.expectEqualDeep(whole, block);
+        const alone = src[from..whole.body_end];
+        const block = (try ProofScript.blockTouching(allocator, alone, offset - from)).?;
+        try std.testing.expectEqualStrings(whole.name, block.name);
+        try std.testing.expectEqualDeep(whole.annotations, block.annotations);
+        try std.testing.expectEqualStrings(whole.bodyText(src), block.bodyText(alone));
+        try std.testing.expectEqual(whole.lines.len, block.lines.len);
     }
     const second_block = (try ProofScript.blockTouching(allocator, src, first.len + second.len - 2)).?;
     try std.testing.expectEqual(@as(usize, 1), second_block.annotations.len);

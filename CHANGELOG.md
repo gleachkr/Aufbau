@@ -197,6 +197,10 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Fixed
 
+- A failed `auto?` on a line with a hole in its statement could take five
+  times as long as the work budget means it to, or more, in a theory with
+  a large library. For each proof it found, it copied the proofs of the
+  whole library to check the rest of the one at hand.
 - `auto?` finds proofs of many steps. The search kept every goal it had
   proved on the call stack, so a proof of a few hundred goals stopped at
   the call-stack guard with "search cut short", and in the browser at

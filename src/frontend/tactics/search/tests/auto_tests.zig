@@ -465,6 +465,46 @@ test "auto passes over a proof that fills a hole as a later line cannot take" {
     try std.testing.expectEqual(@as(usize, 6), counters.rest_check_lines);
 }
 
+test "auto checks a proof among others whose line fails already" {
+    // As above, but `bad` fails whatever proves `l2`, and other proofs
+    // stand before and after.
+    const mm0_src = bag_context_rules ++
+        \\axiom rq (G: ctx): $ G , R ⊢ Q $;
+        \\theorem s: $ R ⊢ R $;
+        \\theorem t: $ R ⊢ Q ∧ R $;
+        \\theorem u: $ Q ⊢ Q $;
+        \\
+    ;
+    const proof_src =
+        \\s
+        \\---
+        \\l1: $ R ⊢ R $ by ax
+        \\
+        \\t
+        \\---
+        \\l1: $ R ⊢ R $ by ax
+        \\l2: $ _c ⊢ Q $ by auto?
+        \\bad: $ R ⊢ Q ↔ Q $ by ax
+        \\l3: $ R ⊢ Q ∧ R $ by and_intro [l2, l1]
+        \\
+        \\u
+        \\---
+        \\l1: $ Q ⊢ Q $ by ax
+        \\
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var counters = types.SearchCounters{};
+    var suggestions = try suggestionsAtNeedle(&arena, mm0_src, proof_src, "auto?", .{
+        .counters = &counters,
+        .generate = .{ .enabled = true },
+    });
+    defer suggestions.deinit();
+
+    try expectOffered(suggestions.items, &.{"rq (G := $ ∅ $)"});
+    try std.testing.expectEqual(@as(usize, 8), counters.rest_check_lines);
+}
+
 test "auto lets a line's context hole hold a variable its rule's context may depend on" {
     // `ex_use` binds `x` in its first premise only, and its contexts may
     // depend on `x`: `#1` gives `H` the theorem's `G`, which does, and `ax`

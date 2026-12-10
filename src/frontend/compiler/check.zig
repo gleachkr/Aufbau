@@ -207,7 +207,8 @@ pub const LineWalk = struct {
     }
 
     /// Check `line`. With `CompilerContext.keep_checking`, a line that fails
-    /// is reported and its statement taken as written, so the walk goes on.
+    /// is reported and its statement taken as written, so the walk goes on,
+    /// unless it does not go past this failure (`KeepChecking.goesPast`).
     pub fn step(self: *LineWalk, line: ProofLine) !Next {
         const checked_mark = self.checked.items.len;
         self.open_goals.clearRetainingCapacity();
@@ -231,6 +232,9 @@ pub const LineWalk = struct {
                     .rule_name = line.application.rule_name,
                     .span = line.ruleApplicationSpan(),
                 });
+            }
+            if (self.compiler.keep_checking) |keep| {
+                if (!keep.goesPast(self.compiler.getDiagnostic().?)) return err;
             }
             try self.noteUndeterminedNames(line);
             try self.reportOpenGoals(line);

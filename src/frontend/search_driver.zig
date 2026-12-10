@@ -482,7 +482,7 @@ const RunState = struct {
         point.checkAlone(arena, self.mm0_src, text, block, .{
             .holes = &sink,
             .placeholders = true,
-            .past_failures = true,
+            .past_failures = .all,
         }) catch |err| {
             if (err == error.OutOfMemory) return err;
         };

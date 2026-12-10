@@ -285,19 +285,7 @@ pub fn blockTouching(
     src: []const u8,
     offset: usize,
 ) std.mem.Allocator.Error!?ProofBlock {
-    return blockTouchingFrom(allocator, src, 0, offset);
-}
-
-/// `blockTouching`, reading `src` from `from` on: a place where a parser
-/// of `src` stood between two items.
-pub fn blockTouchingFrom(
-    allocator: std.mem.Allocator,
-    src: []const u8,
-    from: usize,
-    offset: usize,
-) std.mem.Allocator.Error!?ProofBlock {
     var parser = Parser.initLenient(allocator, src);
-    parser.pos = from;
     while (try parser.nextBlockRecovering()) |block| {
         if (block.bodyTouches(offset)) return block;
     }

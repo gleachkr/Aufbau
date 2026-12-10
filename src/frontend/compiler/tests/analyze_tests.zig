@@ -1285,6 +1285,47 @@ const placeholder_chain_mm0 =
     \\theorem t: $ R $;
 ;
 
+test "a check goes past the failed lines it is told to" {
+    // `l1`, `l3` and `l4` fail.
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ P $ by pq
+        \\l2: $ Q $ by pq [l1]
+        \\l3: $ R $ by qr [l1]
+        \\l4: $ Q $ by pq [l3]
+        \\l5: $ R $ by qr [l2]
+    ;
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const block = (try mm0.ProofScript.blockTouching(arena, proof_src, proof_src.len)).?;
+    const point = try mm0.CompilerSupport.Analyze.blockPoint(arena, placeholder_chain_mm0, proof_src, block, null, null);
+    var first: std.StringHashMapUnmanaged(void) = .empty;
+    try first.put(arena, "l1", {});
+    const PastFailures = mm0.CompilerSupport.Analyze.BlockPoint.PastFailures;
+    for ([_]struct { past: PastFailures, failed: []const []const u8 }{
+        .{ .past = .none, .failed = &.{"l1"} },
+        .{ .past = .{ .of_lines = &first }, .failed = &.{"l3"} },
+        .{ .past = .all, .failed = &.{ "l1", "l3", "l4" } },
+    }) |case| {
+        const sink = try arena.create(mm0.CompilerSupport.DiagnosticSink.DiagnosticSink);
+        sink.* = .init(placeholder_chain_mm0, proof_src);
+        point.checkAlone(arena, placeholder_chain_mm0, proof_src, block, .{
+            .past_failures = case.past,
+            .diagnostics = sink,
+        }) catch {};
+        const last = sink.last_diagnostic orelse return error.ExpectedDiagnostic;
+        // The last failure is the check's own error.
+        const reported = sink.primaryDiagnostics();
+        try std.testing.expectEqual(case.failed.len, reported.len + 1);
+        for (case.failed[0..reported.len], reported) |label, diag| {
+            try std.testing.expectEqualStrings(label, diag.line_label.?);
+        }
+        try std.testing.expectEqualStrings(case.failed[reported.len], last.line_label.?);
+    }
+}
+
 test "analysis admits a concrete placeholder line and checks past it" {
     const proof_src =
         \\t

@@ -46,7 +46,7 @@ pub fn ofBlock(
     };
     point.checkAlone(work, mm0_src, proof_src, block, .{
         .holes = &found,
-        .past_failures = true,
+        .past_failures = .all,
     }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {},

@@ -353,6 +353,15 @@ pub const InferenceStatsSink = struct {
 pub const KeepChecking = struct {
     /// The rules the analysis dropped because their own check failed.
     invalid_rules: *const std.StringHashMap(void),
+    /// When set, the labels of the only lines whose failure the check goes
+    /// past; that of any other line ends it.
+    only_past: ?*const std.StringHashMapUnmanaged(void) = null,
+
+    /// Whether the check goes past the failure `diag` reports.
+    pub fn goesPast(self: KeepChecking, diag: Diagnostic) bool {
+        const labels = self.only_past orelse return true;
+        return labels.contains(diag.line_label orelse "");
+    }
 
     /// False for a failure that only cites a dropped rule: that rule's own
     /// failure is already reported.

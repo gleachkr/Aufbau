@@ -113,6 +113,14 @@ pub const BlockPoint = struct {
     theory: *TheoryState,
     assertion: AssertionStmt,
 
+    /// The failed lines a check of one proof alone goes on past.
+    pub const PastFailures = union(enum) {
+        none,
+        all,
+        /// Those with these labels.
+        of_lines: *const std.StringHashMapUnmanaged(void),
+    };
+
     /// What a check of one proof alone collects and admits.
     pub const Alone = struct {
         holes: ?*HoleInferenceSink = null,
@@ -121,7 +129,7 @@ pub const BlockPoint = struct {
         placeholders: bool = false,
         /// Go on past a line that fails, as an analysis does. Either way
         /// the check fails with the proof's first error.
-        past_failures: bool = false,
+        past_failures: PastFailures = .none,
         /// Receives the check's diagnostics, which are dropped when null.
         /// It is initialized over the same sources.
         diagnostics: ?*DiagnosticSink = null,
@@ -154,7 +162,11 @@ pub const BlockPoint = struct {
         // Which failures a whole analysis would report does not matter
         // here, so no rule counts as invalid.
         const no_rules = std.StringHashMap(void).init(allocator);
-        if (alone.past_failures) context.keep_checking = .{ .invalid_rules = &no_rules };
+        switch (alone.past_failures) {
+            .none => {},
+            .all => context.keep_checking = .{ .invalid_rules = &no_rules },
+            .of_lines => |labels| context.keep_checking = .{ .invalid_rules = &no_rules, .only_past = labels },
+        }
         try analyzeBlock(&context, allocator, self.theory, self.assertion, block);
     }
 };
