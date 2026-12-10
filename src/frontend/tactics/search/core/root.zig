@@ -600,7 +600,8 @@ fn forwardFacts(
 /// its own, as when a step added a member to the context, and the pool's
 /// pass otherwise (`forward.Saturator.extend`). A derived fact stands for
 /// its proof as steps of the record, so that a fresh variable in it is
-/// named with the rest of the proof.
+/// named with the rest of the proof, as is the hidden variable of a
+/// definition the pass unfolded (`CloseOut.withBoundNames`).
 const Seeder = struct {
     request: Request,
     theorem: *TheoremContext,
@@ -951,15 +952,19 @@ const CloseOut = struct {
     /// later routes to them.
     collected: usize = 0,
 
-    fn tryRoot(ctx: *anyopaque, root: *const Node) prover_mod.Error!bool {
+    fn tryRoot(ctx: *anyopaque, record: *const Node) prover_mod.Error!bool {
         const self: *CloseOut = @ptrCast(@alignCast(ctx));
         // A pool fact that states the goal is no proof line; a derived
         // fact that does is proved by the fact's recipe.
-        switch (root.step) {
+        switch (record.step) {
             .rule => {},
             .ref => |ref| if (ref != .application) return false,
         }
         const request = self.request;
+        var local = ArenaAllocator.init(request.scratch);
+        defer local.deinit();
+        var bound_names = std.AutoHashMapUnmanaged(ExprId, ExprId).empty;
+        const root = try self.withBoundNames(record, &bound_names, local.allocator());
         var namer = forward.Namer.init(request.scratch);
         defer namer.deinit();
         try namer.collectTheoremVars(self.theorem, self.prover.theorem_vars);
@@ -1010,6 +1015,68 @@ const CloseOut = struct {
         }
         self.found = application;
         return true;
+    }
+
+    /// `node`'s proof with bound names (`wvars.zig`) for the hidden
+    /// variables of the definitions a forward pass unfolded in deriving a
+    /// fact, which its recipe (`Seeder.nodeOf`) holds as placeholders. Like
+    /// a dummy of `Terms.unfold`, such a name is kept out of the unfolding:
+    /// of the premises that hold it of the step that unfolded the
+    /// definition, the one nearest the facts. `named` gives each expression
+    /// met so far with its names.
+    fn withBoundNames(
+        self: *CloseOut,
+        node: *const Node,
+        named: *std.AutoHashMapUnmanaged(ExprId, ExprId),
+        arena: std.mem.Allocator,
+    ) prover_mod.Error!*const Node {
+        const step = switch (node.step) {
+            .ref => return node,
+            .rule => |rule| rule,
+        };
+        const children = try arena.alloc(?*const Node, node.children.len);
+        for (children, node.children) |*out, child| out.* = try self.withBoundNames(child.?, named, arena);
+        const bindings = try arena.alloc(ExprId, step.bindings.len);
+        const first = self.wvars.count();
+        for (bindings, step.bindings) |*out, value| out.* = try self.nameHidden(value, named, arena);
+        if (self.wvars.count() != first) for (self.request.context.env.rules.items[step.rule_id].hyps) |hyp| {
+            const premise = self.theorem.instantiateTemplate(hyp, bindings) catch |err| switch (err) {
+                error.TemplateBinderOutOfRange => unreachable,
+                else => |e| return e,
+            };
+            for (self.wvars.vars.items[first..]) |*wvar| {
+                if (self.wvars.mentions(premise, wvar.expr)) wvar.introduced_at = premise;
+            }
+        };
+        const out = try arena.create(Node);
+        out.* = .{ .step = .{ .rule = .{ .rule_id = step.rule_id, .bindings = bindings } }, .children = children };
+        return out;
+    }
+
+    /// `expr` with the bound names of the hidden variables in it, made now
+    /// for those `named` does not have.
+    fn nameHidden(
+        self: *CloseOut,
+        expr: ExprId,
+        named: *std.AutoHashMapUnmanaged(ExprId, ExprId),
+        arena: std.mem.Allocator,
+    ) prover_mod.Error!ExprId {
+        if (self.theorem.interner.placeholderFree(expr)) return expr;
+        if (named.get(expr)) |known| return known;
+        const result = switch (self.theorem.interner.node(expr).*) {
+            .variable => unreachable,
+            .placeholder => |pid| if (self.wvars.of(expr) != null)
+                expr
+            else
+                try self.wvars.introduceName(self.theorem.placeholderInfo(pid).?.sort_name, null),
+            .app => |app| result: {
+                const args = try arena.alloc(ExprId, app.args.len);
+                for (args, app.args) |*out, arg| out.* = try self.nameHidden(arg, named, arena);
+                break :result try self.theorem.interner.internApp(app.term_id, args);
+            },
+        };
+        try named.put(arena, expr, result);
+        return result;
     }
 
     /// `node` as an application with every binding explicit, or null when

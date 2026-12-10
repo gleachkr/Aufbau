@@ -219,7 +219,9 @@ kept per set of seeds (`Seeder.by_seeds`), holding a `forward.Saturator`: a
 copy (`fork`) of the state of the goal above when that one's seeds are among
 this goal's, else of the pool's, taken further with the new seeds
 (`extend`). Its ground derived facts become core facts as proof nodes
-(`Fact.proof = .derived`), so the close-out names any eigenvariable in them;
+(`Fact.proof = .derived`), so the close-out names any eigenvariable in them,
+and any hidden variable of a definition the pass unfolded, which the nodes
+hold as a placeholder until then (`CloseOut.withBoundNames`);
 a seed is a derived fact with no sources and is no core fact. The time is
 counted in `SearchCounters.seed_ticks`, the sets in `seeded_contexts`.
 

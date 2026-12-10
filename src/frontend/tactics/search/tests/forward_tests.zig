@@ -1484,6 +1484,40 @@ test "a fact refused as new is derived once an assumption states it" {
     try std.testing.expectEqual(@as(usize, 2), seeded.seeded);
 }
 
+// `gen` applies to `D v` by unfolding it, which hides a variable. Any
+// variable but `v` will do for it.
+const fwd_seed_hidden_mm0 = fwd_seed_head_mm0 ++
+    \\sort obj;
+    \\term all {x: obj} (p: wff x): wff;
+    \\term R (a b: obj): wff;
+    \\def D (a: obj) (.x: obj): wff = $ all x (R a x) $;
+    \\--| @auto trigger (hyp a)
+    \\
+++ fwd_seed_tail_mm0 ++
+    \\--| @auto forward
+    \\axiom gen {x: obj} (g: ctx x) (p: wff x): $ g ⊢ all x p $ > $ g ⊢ A1 $;
+    \\theorem t {v w: obj}: $ D v , A1 → A2 ⊢ A2 $;
+    \\
+;
+
+test "a fact derived from a goal's assumptions names what a definition hides" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var counters = types.SearchCounters{};
+    var suggestions = try suggestionsAtNeedle(
+        &arena,
+        fwd_seed_hidden_mm0,
+        "t\n----\nl1: $ D v , A1 → A2 ⊢ A2 $ by auto?",
+        "auto?",
+        .{ .counters = &counters, .generate = .{ .enabled = true, .max_depth = 1 } },
+    );
+    defer suggestions.deinit();
+    try expectOffered(suggestions.items, &.{
+        "mp [ax (g := $ ∅ $, a := $ A1 → A2 $) [], gen (p := $ R v w $) [ax (g := $ ∅ $, a := $ D v $) []]]",
+    });
+    try std.testing.expectEqual(@as(usize, 0), counters.core_rejects);
+}
+
 test "auto co-solves a complementary two-meta ax leaf through the rule template" {
     // Regenerating `⊢ (∃ x ¬ R x y) , (∃ w R z w)` from the bare goal takes
     // two nested `rex` slots whose witnesses only the `ax` leaf forces: the
