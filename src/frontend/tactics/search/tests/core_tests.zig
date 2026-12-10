@@ -773,6 +773,28 @@ test "a goal that fails in a case split may be proved elsewhere" {
     try std.testing.expect(std.mem.startsWith(u8, run.offered orelse return error.MissingSuggestion, "w_case "));
 }
 
+test "a lemma that holds in any context splits no goal into cases" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // `only` proves `B ⊢ D` as it stands, not with `E` assumed too. A lemma
+    // whose own context says when its cases arise does split a goal.
+    const lemma = "axiom lemma (g: ctx): $ g ⊢ (A ∧ ¬ A) ∨ E $;\n";
+    const of_context = "axiom lemma (g: ctx) (a: wff): $ g , a ⊢ (a ∧ ¬ a) ∨ E $;\n";
+    inline for (.{ lemma, of_context }, .{ 1, 0 }) |rule, found| {
+        var counters = types.SearchCounters{};
+        const suggestions = try suggestionsAtNeedle(
+            &arena,
+            cases_rules ++ "--| @auto cases\n" ++ or_elim ++ "term E: wff;\n" ++ rule ++
+                "axiom only: $ A ⊢ C $ > $ B ⊢ D $;\naxiom step: $ A ⊢ B $ > $ A ⊢ C $;\n" ++
+                "theorem t: $ A ⊢ B $ > $ B ⊢ D $;\n",
+            "t\n----\nl1: $ B ⊢ D $ by auto?",
+            "auto?",
+            .{ .counters = &counters, .generate = .{ .enabled = true, .max_depth = 2 } },
+        );
+        try std.testing.expectEqual(@as(usize, found), suggestions.items.len);
+    }
+}
+
 test "exact splits no goal into cases" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -792,15 +814,17 @@ const ex_open =
 ;
 const ex_open_cases = "--| @auto cases\n" ++ ex_open;
 
-test "an existential is opened at no depth" {
+test "existentials are opened at no depth" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const theorem =
-        "theorem opens {x y u v: obj}:\n" ++
-        "  $ ∅ ⊢ ∃ x P x $ > $ ∅ ⊢ ∃ y Q y $ > $ P u , Q v ⊢ R C C $ > $ ∅ ⊢ R C C $;\n";
+        "theorem opens {x y u v w a b c d e: obj}:\n" ++
+        "  $ ∅ ⊢ ∃ x R x u $ > $ ∅ ⊢ ∃ x R x v $ > $ ∅ ⊢ ∃ x R x w $ >\n" ++
+        "  $ ∅ ⊢ ∃ y R v y $ > $ ∅ ⊢ ∃ y R w y $ >\n" ++
+        "  $ R a u , R b v , R c w , R v d , R w e ⊢ P C $ > $ ∅ ⊢ P C $;\n";
     inline for (.{ ex_open_cases, ex_open }, .{ 1, 0 }) |rule, found| {
         var counters = types.SearchCounters{};
-        var suggestions = try ndFolSearch(&arena, rule ++ theorem, "opens", "∅ ⊢ R C C", &counters, .{ .max_depth = 1 });
+        var suggestions = try ndFolSearch(&arena, rule ++ theorem, "opens", "∅ ⊢ P C", &counters, .{ .max_depth = 1 });
         defer suggestions.deinit();
         try std.testing.expectEqual(@as(usize, found), suggestions.items.len);
         try std.testing.expectEqual(@as(usize, 0), counters.core_rejects);
@@ -816,6 +840,26 @@ test "an existential is opened once on a path" {
         &arena,
         ex_open_cases ++ "theorem once {x: obj}: $ ∅ ⊢ ∃ x P x $ > $ ∅ ⊢ R C C $;\n",
         "once",
+        "∅ ⊢ R C C",
+        &counters,
+        .{ .max_depth = 1 },
+    );
+    defer suggestions.deinit();
+
+    try std.testing.expectEqual(@as(usize, 0), suggestions.items.len);
+    try std.testing.expect(counters.core_nodes <= 150);
+}
+
+test "an existential a definition hides is opened once on a path" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var counters = types.SearchCounters{};
+    // Unprovable. Each unfolding of `some` has a variable of its own.
+    var suggestions = try ndFolSearch(
+        &arena,
+        "def some (.x: obj): wff = $ ∃ x P x $;\n" ++ ex_open_cases ++
+            "theorem hidden: $ ∅ ⊢ some $ > $ ∅ ⊢ R C C $;\n",
+        "hidden",
         "∅ ⊢ R C C",
         &counters,
         .{ .max_depth = 1 },

@@ -721,6 +721,50 @@ pub const Terms = struct {
         return closed;
     }
 
+    /// Two variables bound in the same place of two expressions.
+    const Counterparts = struct { one: ExprId, two: ExprId, outer: ?*const Counterparts };
+
+    /// Whether `a` and `b` are the same up to the names of the variables
+    /// bound in them. `bound` pairs those bound around the two.
+    pub fn sameUpToNames(self: *const Terms, a: ExprId, b: ExprId, bound: ?*const Counterparts) bool {
+        const one = self.wvars.resolve(a);
+        const two = self.wvars.resolve(b);
+        if (one == two and bound == null) return true;
+        const app = switch (self.theorem.interner.node(one).*) {
+            .app => |app| app,
+            .variable, .placeholder => {
+                var at = bound;
+                while (at) |pair| : (at = pair.outer) {
+                    if (pair.one == one or pair.two == two) return pair.one == one and pair.two == two;
+                    // `p` in `p: wff x` speaks of `x`, whatever binds it.
+                    if (pair.one != pair.two and
+                        (self.wvars.dependsOn(one, pair.one) or self.wvars.dependsOn(two, pair.two))) return false;
+                }
+                return one == two;
+            },
+        };
+        const other = switch (self.theorem.interner.node(two).*) {
+            .app => |other| other,
+            .variable, .placeholder => return false,
+        };
+        if (app.term_id != other.term_id or app.args.len > catalog.max_args) return false;
+        const decl = &self.context.env.terms.items[app.term_id];
+        const capturing = capturingDeps(decl);
+        for (app.args, other.args, decl.args) |x, y, info| {
+            const held = info.deps & capturing;
+            if (info.bound and held != 0) continue;
+            var pairs: [catalog.max_args]Counterparts = undefined;
+            var inner = bound;
+            for (app.args, other.args, decl.args, pairs[0..app.args.len]) |m, n, binder, *pair| {
+                if (!binder.bound or binder.deps & held == 0) continue;
+                pair.* = .{ .one = self.wvars.resolve(m), .two = self.wvars.resolve(n), .outer = inner };
+                inner = pair;
+            }
+            if (!self.sameUpToNames(x, y, inner)) return false;
+        }
+        return true;
+    }
+
     /// `closedBy`, for a term with an `@alpha` rule, which can rename its
     /// binders; none for another.
     fn renamedBy(self: *Terms, app: expr_mod.ExprNode.App, variable: ExprId) u55 {

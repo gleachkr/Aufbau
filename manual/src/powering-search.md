@@ -391,10 +391,14 @@ axiom or_elim (g: ctx) (a b c: wff):
 
 With this annotation, search applies the rule before the ordinary rules
 when two conditions hold. The premise that says what the cases are of must
-already be in hand, as a hypothesis or as a fact the forward rules derived.
-And at most one case may be left to prove, the others closing from facts
-in hand. Such a step does not count toward the depth limit, and search
-commits to it. Otherwise, the rule is applied as usual.
+already be in hand, as an assumption of the goal, a hypothesis, or a fact
+the forward rules derived. A library lemma that holds in any context does
+not count. And at most one case may be left to prove, the others closing
+from facts in hand. Such a step does not count toward the depth limit, and
+search commits to it. Otherwise, the rule is applied as usual.
+
+If the theory's facts need weakening to fit a larger context, mark the
+weakening rule `@auto bridge` as well.
 
 The annotation requires a conclusion that is an arbitrary statement of a
 term marked `@auto judgement`, one premise that says what the cases are of,

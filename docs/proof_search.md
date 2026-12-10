@@ -994,6 +994,16 @@ of the cases must close by one of these too. The split then takes no
 depth, and the search commits to it, as to an eager rule. When two or more
 cases are left, the rule waits its turn as if it were unannotated.
 
+The cases have to be of something the goal's assumptions or the facts in
+hand say. An axiom or a lemma that holds in any context, such as
+`g ⊢ ∃ x (x = x)`, would split every goal alike, so it splits none early.
+An axiom such as `g , a ⊢ a`, whose context bears on what it states, may.
+
+A fact is often stated in a smaller context than the goal's: an axiom may
+give `a ⊢ a` and leave the rest to weakening. Mark weakening [`@auto
+bridge`](#auto-bridge--apply-only-to-facts-already-in-hand) there, or few
+splits will find what they need in hand.
+
 Derived facts are where the mark does the most. Beside `@auto forward` and
 [`@auto trigger`](#auto-trigger-pattern--forward-rules-from-what-a-goal-assumes),
 a disjunction or an existential that follows from a goal's assumptions is
@@ -1002,8 +1012,9 @@ the forward rules more to go on.
 
 This could go on for ever. From `∀ x ∃ y R x y`, each variable an existential
 yields gives another existential. So a statement is split once on the way
-to a goal, and what follows only from the cases of a split is not split in
-turn until the search has taken a step that costs depth.
+to a goal, whatever its bound variables are called, and what follows only
+from the cases of a split is not split in turn until the search has taken a
+step that costs depth.
 
 The rule concludes any statement at all, under a term marked [`@auto
 judgement`](#auto-judgement--say-what-the-turnstile-states); one premise says

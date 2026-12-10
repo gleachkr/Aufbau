@@ -110,6 +110,9 @@ pub const Rule = struct {
     /// For an `@auto cases` rule, the premise that says what the cases are
     /// of (`Prover.takeCases`).
     major: ?usize = null,
+    /// For a closer, whether its context bears on what it states
+    /// (`AutoRules.statesOfContext`).
+    of_context: bool = false,
     /// Applied only as a step a line writes (`Prover` `Plan`).
     written_only: bool = false,
     /// For a combined rule, the rules it is made of; `rule_id` is then
@@ -274,6 +277,7 @@ pub fn build(allocator: std.mem.Allocator, context: *const Context, terms: *cons
         entry.specificity = specificity(context, concl);
         if (rule.hyps.len == 0) {
             entry.role = .closer;
+            entry.of_context = auto_rules.statesOfContext(entry.statement(context));
         } else if (auto_rules.isBridge(rule_id)) {
             entry.role = .bridge;
         } else if (auto_rules.eagerPriority(rule_id)) |priority| {

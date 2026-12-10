@@ -536,14 +536,19 @@ rule; `catalog.Rule.major` marks it for the prover.
 At a goal that holds no unknown, once no safe rule has applied,
 `Prover.nextCases` takes each such rule in turn as a step whose agenda is
 the major premise, closed `at_once` (facts, closers and bridges), and then
-a `cases` cell. That cell (`Prover.takeCases`) binds the step's shares, if
-it has any, to the whole context, which needs a set law, and tries each
-case at once in a search of its own. If at most one case is left, the choices made since the
-goal's own are dropped (`Expansion.committed`) and the cases go on the
-agenda at the goal's depth; else the major's next closing is tried.
+a `cases` cell. A closer closes the major only if its statement and its
+context share a binder, as in `ax`'s `g , a ⊢ a`
+(`AutoRules.statesOfContext`): any other holds in every context, and would
+split every goal. The `cases` cell (`Prover.takeCases`) binds the step's
+shares, if it has any, to the whole context, which needs a set law, and
+tries each case at once in a search of its own. If at most one case is left,
+the choices made since the goal's own are dropped (`Expansion.committed`) and
+the cases go on the agenda at the goal's depth; else the major's next closing
+is tried.
 
 Two limits keep a branch from splitting for ever, as the steps cost no
-depth. A statement is split once on a path (`PathCell.taken`). And the
+depth. A statement is split once on a path (`PathCell.taken`), up to the
+names of the variables bound in it (`Terms.sameUpToNames`). And the
 majors are closed by the facts of the goal where the first split was taken
 since the last step that cost depth (`Goal.case_facts`), not by those the
 splits add. The failure of a goal held to such facts is not memoized.

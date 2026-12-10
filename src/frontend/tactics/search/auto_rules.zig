@@ -7,6 +7,7 @@ const Allocator = std.mem.Allocator;
 const tactic = @import("../../tactic/api.zig");
 const TemplateExpr = @import("../../rules.zig").TemplateExpr;
 const hasPremiseOnlyBinder = @import("../../rules.zig").hasPremiseOnlyBinder;
+const templateBinderMask = @import("../../rules.zig").templateBinderMask;
 const ExprId = @import("../../expr.zig").ExprId;
 const TheoremContext = @import("../../expr.zig").TheoremContext;
 const GlobalEnv = @import("../../env.zig").GlobalEnv;
@@ -139,6 +140,22 @@ pub const AutoRules = struct {
     /// is an `@auto judgement`.
     pub fn statementArgs(self: *const AutoRules, term_id: u32) ?u64 {
         return self.judgements.get(term_id);
+    }
+
+    /// Whether `rule` concludes a judgement whose statement speaks of what
+    /// its context does (`ax`'s `g , a ⊢ a`): some binder is in both. The
+    /// statement of one that does not holds in any context.
+    pub fn statesOfContext(self: *const AutoRules, rule: *const RuleDecl) bool {
+        if (rule.concl != .app) return false;
+        const app = rule.concl.app;
+        const stated = self.statementArgs(app.term_id) orelse return false;
+        var in_statement: u64 = 0;
+        var in_context: u64 = 0;
+        for (app.args, 0..) |arg, idx| {
+            const held = if (idx < 64 and (stated >> @intCast(idx)) & 1 != 0) &in_statement else &in_context;
+            held.* |= templateBinderMask(arg).mask;
+        }
+        return in_statement & in_context != 0;
     }
 };
 

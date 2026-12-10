@@ -96,16 +96,19 @@
 //! cases by a rule marked `@auto cases` before its unsafe rules are tried
 //! (`takeCases`). The **major** premise says what the cases are of
 //! (`or_elim`'s `g ⊢ a ∨ b`); it is closed at once, by facts, closers and
-//! bridges alone. Every case keeps the whole context, so no proof of the
-//! goal is lost, and the goal is committed to the split, as to a safe rule.
-//! A split is taken only where at most one case is not closed at once: more
-//! would multiply the search, and the rule is left to its turn as an unsafe
-//! one. As splits cost no depth, two limits keep a branch from splitting
-//! for ever: a statement is split once on a path, and the facts that close
-//! the majors are those of the goal where the first split was taken since
-//! the last step that cost depth (`Goal.case_facts`). From `∀ x ∃ y R x y`
-//! each variable opened gives forward rules another existential to open;
-//! those wait for the next such step.
+//! bridges alone. A closer whose statement holds in any context is left
+//! out: a lemma `g ⊢ ∃ x p` would open its existential at every goal, and
+//! commit the goal to it, where nothing in the goal calls for it. Every case
+//! keeps the whole context, so no proof of the goal is lost, and the goal is
+//! committed to the split, as to a safe rule. A split is taken only where at
+//! most one case is not closed at once: more would multiply the search, and
+//! the rule is left to its turn as an unsafe one. As splits cost no depth,
+//! two limits keep a branch from splitting for ever: a statement is split
+//! once on a path, whatever the variables bound in it are called, and the
+//! facts that close the majors are those of the goal where the first split
+//! was taken since the last step that cost depth (`Goal.case_facts`). From
+//! `∀ x ∃ y R x y` each variable opened gives forward rules another
+//! existential to open; those wait for the next such step.
 //!
 //! A step by a rule whose view abstracts a binder (`catalog.Abstraction`)
 //! reads that binder off the view's two sides once its premises are
@@ -326,6 +329,9 @@ const Goal = struct {
     /// split is taken (`Prover.takeCases`): only facts, closers and bridges
     /// close it.
     at_once: bool = false,
+    /// For the major premise of a case split: a closer closes it only if
+    /// its context bears on what it states (`catalog.Rule.of_context`).
+    major: bool = false,
     /// The facts the majors of its case splits may be closed by: those of
     /// the goal where the first split was taken since the last step that
     /// cost depth. Null before one.
@@ -1973,6 +1979,7 @@ pub const Prover = struct {
                 if (entry.written_only) continue;
                 if (self.closersOnly(goal) and entry.role != .closer) continue;
                 if (goal.at_once and entry.role != .closer and entry.role != .bridge) continue;
+                if (goal.major and entry.role == .closer and !entry.of_context) continue;
                 // The rest of the list waits with it.
                 if (entry.role == .unsafe and (rules.any_safe or goal.depth == 0)) {
                     if (!rules.any_safe) self.depth_cut = true;
@@ -2591,6 +2598,7 @@ pub const Prover = struct {
             .slot = &made.children[major],
             .path = applier.path,
             .at_once = true,
+            .major = true,
             .facts = applier.frame.goal.case_facts orelse applier.frame.goal.facts,
         } }, try self.agendaCell(.{ .cases = step }, made.after));
     }
@@ -2622,7 +2630,8 @@ pub const Prover = struct {
             if (idx != step.major and out.* == goal.expr) return .failed;
         }
         // Split again in one of its own cases, a statement gives that case
-        // back, or the same one under another name for its variable. So
+        // back, or the same one under other names for its variables,
+        // whatever the variables bound in the statement are called. So
         // refusing that loses nothing, and the goal's failure does not
         // depend on the path.
         var above: ?*const PathCell = expansion.path.next;
@@ -2676,7 +2685,8 @@ pub const Prover = struct {
         } }, next);
     }
 
-    /// Whether `a` and `b` state the same, whatever their contexts.
+    /// Whether `a` and `b` state the same up to the names of bound
+    /// variables, whatever their contexts.
     fn sameStatement(self: *const Prover, a: ExprId, b: ExprId) bool {
         const interner = &self.terms.theorem.interner;
         if (a == b) return true;
@@ -2685,7 +2695,7 @@ pub const Prover = struct {
         if (one != .app or two != .app or one.app.term_id != two.app.term_id) return false;
         const stated = self.catalog.auto_rules.statementArgs(one.app.term_id) orelse return false;
         for (one.app.args, two.app.args, 0..) |x, y, idx| {
-            if (idx < 64 and (stated >> @intCast(idx)) & 1 != 0 and x != y) return false;
+            if (idx < 64 and (stated >> @intCast(idx)) & 1 != 0 and !self.terms.sameUpToNames(x, y, null)) return false;
         }
         return true;
     }
