@@ -8,4 +8,5 @@ comptime {
     _ = @import("./conditional_tests.zig");
     _ = @import("./ring_tests.zig");
     _ = @import("./frame_tests.zig");
+    _ = @import("./pelletier_tests.zig");
 }

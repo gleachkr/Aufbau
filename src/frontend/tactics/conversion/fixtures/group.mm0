@@ -1,0 +1,37 @@
+-- Equations over an associative operation with a left identity, the
+-- common ground of Pelletier's problems 61 and 63-65. Associativity is an
+-- ordinary rule here, not `@acui`: the operation need not commute.
+delimiter $ ( ) $;
+
+provable sort wff;
+sort G;
+
+term bi (a b: wff): wff;
+infixl bi: $↔$ prec 20;
+term eq (a b: G): wff;
+infixl eq: $=$ prec 50;
+
+term e: G;
+term mul (a b: G): G;
+infixl mul: $*$ prec 70;
+
+--| @relation wff bi bi_refl bi_trans bi_symm mpbi
+axiom bi_refl (a: wff): $ a ↔ a $;
+axiom bi_trans (a b c: wff): $ a ↔ b $ > $ b ↔ c $ > $ a ↔ c $;
+axiom bi_symm (a b: wff): $ a ↔ b $ > $ b ↔ a $;
+axiom mpbi (a b: wff): $ a ↔ b $ > $ a $ > $ b $;
+
+--| @relation G eq eq_refl eq_trans eq_symm _
+axiom eq_refl (a: G): $ a = a $;
+axiom eq_trans (a b c: G): $ a = b $ > $ b = c $ > $ a = c $;
+axiom eq_symm (a b: G): $ a = b $ > $ b = a $;
+
+--| @congr
+axiom eq_congr (a b c d: G): $ a = b $ > $ c = d $ > $ (a = c) ↔ (b = d) $;
+--| @congr
+axiom mul_congr (a b c d: G): $ a = b $ > $ c = d $ > $ a * c = b * d $;
+
+--| @conversion both
+axiom assoc (a b c: G): $ (a * b) * c = a * (b * c) $;
+--| @conversion ltr
+axiom left_id (a: G): $ e * a = a $;
