@@ -206,6 +206,12 @@ const proof_cases = [_]ProofCase{
         .stem = "fail_hidden_dummy_dep",
         .outcome = .{ .fail = error.DepViolation },
     },
+    // The same proof where a `@rewrite` rule of the substitution's own takes
+    // it away, past the argument its `@congr` rule may not rewrite.
+    .{ .stem = "pass_rewrite_past_blocked_arg", .outcome = .pass },
+    // A substitution its `@congr` rule may not rewrite into, the same on
+    // both sides of a line, while the context beside it is rewritten.
+    .{ .stem = "pass_rewrite_beside_blocked_arg", .outcome = .pass },
     .{
         .stem = "fail_def_body_free_hidden_binder",
         .outcome = .{ .fail = error.DepViolation },

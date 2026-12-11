@@ -216,6 +216,13 @@ This file records notable user-facing changes to Aufbau. The project follows
 - `conversion?` could take minutes to write out a proof, or to give up on
   one, when the terms in it held the same part many times over. It
   compared that part again in every place it stood.
+- A line is checked with the `@rewrite` rules for a term even where the
+  term's `@congr` rule keeps its arguments from being rewritten, and the
+  rest of the line is still rewritten around such a term. Both were
+  refused with a dependency error: `[w := a w] (S w)` when that rule
+  keeps `a` apart from `w`, although the rule for `[x := a] (S e)`
+  applies, and any line that held such a term anywhere. The error is
+  still reported when the line cannot be proved without it.
 - `conversion?` proves a goal from a hypothesis in a theory with no
   `@congr` rule for the relation the chain ends in, such as `↔`. The
   proof never cites that rule, but writing the chain's last line asked

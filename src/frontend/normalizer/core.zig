@@ -67,16 +67,21 @@ pub fn normalizeUncached(
     }
     const node = self.theorem.interner.node(expr_id);
 
-    const child_result = switch (node.*) {
-        .app => |app| try ChildNorm.normalizeChildren(self, expr_id, app),
-        .variable => NormalizeResult{
-            .result_expr = expr_id,
-            .conv_line_idx = null,
+    const unchanged: NormalizeResult = .{
+        .result_expr = expr_id,
+        .conv_line_idx = null,
+    };
+    // Where the head's `@congr` rule may not carry the arguments' rewrites,
+    // they stay as they are: a `@rewrite` rule of the head's may still take
+    // them out of there, and otherwise the expression is its own normal
+    // form. The clash stays in the scratch, for a caller whose conversion
+    // then fails to report.
+    const child_result: NormalizeResult = switch (node.*) {
+        .app => |app| ChildNorm.normalizeChildren(self, expr_id, app) catch |err| switch (err) {
+            error.DepViolation => unchanged,
+            else => return err,
         },
-        .placeholder => NormalizeResult{
-            .result_expr = expr_id,
-            .conv_line_idx = null,
-        },
+        .variable, .placeholder => unchanged,
     };
 
     const relation = Support.relationFor(self, expr_id) orelse {
@@ -149,7 +154,10 @@ pub fn normalizeUncached(
                 // which closes any cycle met below it.
                 const outer_rule_id = self.last_rule_id;
                 self.last_rule_id = rule.rule_id;
-                const rhs_norm = try normalize(self, step_result.result_expr);
+                const rhs_norm = normalize(self, step_result.result_expr) catch |err| {
+                    self.last_rule_id = outer_rule_id;
+                    return err;
+                };
                 self.last_rule_id = outer_rule_id;
                 const rhs_proof = try ProofEmit.composeTransitivity(
                     self,

@@ -105,6 +105,26 @@ pub const Scratch = struct {
         }) catch {};
     }
 
+    /// Whether an entry for `err` was recorded since `scratch_mark`.
+    pub fn holdsSince(self: *const Scratch, scratch_mark: Mark, err: anyerror) bool {
+        for (self.entries.items[scratch_mark.start..]) |entry| {
+            if (entry.err == err) return true;
+        }
+        return false;
+    }
+
+    /// Drop what was recorded since `scratch_mark` but the entries for
+    /// `err`.
+    pub fn keepOnlySince(self: *Scratch, scratch_mark: Mark, err: anyerror) void {
+        var kept = scratch_mark.start;
+        for (self.entries.items[scratch_mark.start..]) |entry| {
+            if (entry.err != err) continue;
+            self.entries.items[kept] = entry;
+            kept += 1;
+        }
+        self.entries.shrinkRetainingCapacity(kept);
+    }
+
     pub fn takeSince(
         self: *Scratch,
         scratch_mark: Mark,

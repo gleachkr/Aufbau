@@ -161,12 +161,14 @@ pub fn buildNormalizedConversionWithProviderAndDebug(
     const norm_actual = normalizer.normalize(actual) catch |err| {
         return err;
     };
-    scratch.discard(actual_mark);
+    // A `@congr` rule that kept an argument from being rewritten is the
+    // likely reason the comparison fails, if it does.
+    scratch.keepOnlySince(actual_mark, error.DepViolation);
     const expected_mark = scratch.mark();
     const norm_expected = normalizer.normalize(expected) catch |err| {
         return err;
     };
-    scratch.discard(expected_mark);
+    scratch.keepOnlySince(expected_mark, error.DepViolation);
 
     const common_target: CommonTargetResult = if (norm_actual.result_expr ==
         norm_expected.result_expr)
@@ -274,7 +276,7 @@ pub fn buildExpectedNormalizationWithDebug(
     const normalized = normalizer.normalize(expected) catch |err| {
         return err;
     };
-    scratch.discard(mark);
+    scratch.keepOnlySince(mark, error.DepViolation);
     if (normalized.result_expr == expected and normalized.conv_line_idx == null) {
         return null;
     }

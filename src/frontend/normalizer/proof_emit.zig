@@ -200,6 +200,44 @@ fn failCongruenceDeps(
     return error.DepViolation;
 }
 
+/// The dependency check `emitCongruenceLine` makes on a term's `@congr`
+/// instance, for an engine that writes no line. Where no line could be
+/// written at all, the proof-free engine goes on as before.
+fn checkProofFreeCongruenceDeps(
+    self: anytype,
+    term_id: u32,
+    old_args: []const ExprId,
+    new_args: []const ExprId,
+) !void {
+    if (term_id >= self.env.terms.items.len) return;
+    const term_decl = &self.env.terms.items[term_id];
+    const congr_rule = self.registry.getCongruenceRule(term_id) orelse return;
+    const bindings = try self.allocator.alloc(ExprId, congr_rule.num_binders);
+    defer self.allocator.free(bindings);
+    var binding_idx: usize = 0;
+    for (old_args, new_args, term_decl.args) |old_arg, new_arg, arg_decl| {
+        const width: usize = if (arg_decl.bound) 1 else 2;
+        if (binding_idx + width > bindings.len) return;
+        if (arg_decl.bound) {
+            if (old_arg != new_arg) return;
+            bindings[binding_idx] = old_arg;
+        } else {
+            bindings[binding_idx] = old_arg;
+            bindings[binding_idx + 1] = new_arg;
+        }
+        binding_idx += width;
+    }
+    if (binding_idx != bindings.len) return;
+    if (try CheckedIr.ruleDepViolation(
+        self.env,
+        self.theorem,
+        congr_rule.rule_id,
+        bindings,
+    )) |detail| {
+        return failCongruenceDeps(self, congr_rule.rule_id, detail, bindings);
+    }
+}
+
 pub fn emitCongruenceLine(
     self: anytype,
     term_id: u32,
@@ -212,7 +250,12 @@ pub fn emitCongruenceLine(
         any_changed = any_changed or old_arg != new_arg;
     }
     if (!any_changed) return null;
-    if (!Support.emitsProofs(self)) return Support.proof_free_line;
+    if (!Support.emitsProofs(self)) {
+        // The proof-free engine reaches the normal forms the proof-producing
+        // one does, so it refuses the congruences that one would.
+        try checkProofFreeCongruenceDeps(self, term_id, old_args, new_args);
+        return Support.proof_free_line;
+    }
 
     const term_decl = if (term_id < self.env.terms.items.len)
         &self.env.terms.items[term_id]

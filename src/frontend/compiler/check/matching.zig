@@ -127,7 +127,9 @@ pub fn convertTo(
     // A rung that throws (a rewrite under a term with no @congr, say) only
     // rules itself out: a later rung may relate the two without that step.
     // The first such error, with its scratch detail, is reported if no rung
-    // succeeds.
+    // succeeds. So is a `@congr` rule that kept an argument from being
+    // rewritten on the way, when nothing else went wrong.
+    const rungs_scratch = ctx.scratch.mark();
     var first_err: ?anyerror = null;
     inline for (.{
         convertFolded,
@@ -150,6 +152,7 @@ pub fn convertTo(
         CheckedIr.rollbackToMark(ctx.allocator, ctx.checked, mark);
     }
     if (first_err) |err| return err;
+    if (ctx.scratch.holdsSince(rungs_scratch, error.DepViolation)) return error.DepViolation;
     return null;
 }
 
@@ -203,10 +206,12 @@ fn mayMeet(ctx: ConversionContext, have: ExprId, want: ExprId) !bool {
         };
     }
     // Past their normal forms, two exprs meet only through a definition
-    // (`SemanticCompare.meetsOtherForms`).
+    // (`SemanticCompare.meetsOtherForms`). Where a `@congr` rule kept an
+    // argument from being rewritten, the rungs say so.
     return canonical[0] == canonical[1] or
         support.isDefBearing(canonical[0]) or
-        support.isDefBearing(canonical[1]);
+        support.isDefBearing(canonical[1]) or
+        ctx.scratch.holdsSince(mark, error.DepViolation);
 }
 
 fn materialize(

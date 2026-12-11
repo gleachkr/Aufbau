@@ -160,8 +160,7 @@ axiom const_ty_congr (y1 y2: tm) (A B: ty):
   > $ ty_eq (const_ty y1 A) (const_ty y2 B) $;
 
 --| @rewrite
-axiom sb_ty_const {y: tm} (u: tm y) (A: ty):
-  $ ty_eq ([y/u] (const_ty y A)) (const_ty y A) $;
+axiom sb_ty_vac {y: tm} (u: tm y) (A: ty): $ ty_eq ([y/u] A) A $;
 
 --| @rewrite
 axiom const_ty_eval (y: tm) (A: ty):
@@ -169,7 +168,7 @@ axiom const_ty_eval (y: tm) (A: ty):
 
 axiom cast_step (g: ctx) (A: ty) {y z: tm} (t: tm z):
   $ g , y : Nat , z : A ⊢ t : A $
-  > $ g , y : Nat , z : A ⊢ t : [y/suc y] (const_ty y A) $;
+  > $ g , y : Nat , z : A ⊢ t : [y/suc y] A $;
 
 axiom nat_ind_ty (g: ctx) {y z: tm} (C: ty y) (z0: tm) (s: tm y z)
   (n: tm):
