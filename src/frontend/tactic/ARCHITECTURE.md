@@ -388,31 +388,31 @@ Otherwise every twin would fire its own copy of the redex in a different
 pair order, and each intermediate of a cancellation cascade would spawn a
 second chain that is twinned in turn — the alternative-order closure the
 ledger exists to refuse (the zero-class blow-up of #244).
-Extraction (`tactics/conversion/egraph/explain.zig`) renders every class position as the
-class's minimal representative and runs twice at most: a cancellation can
-leave a class containing itself (`-(p/3)³ = (q/2)² + -(q/2)² + -(p/3)³`),
-and that class's representative is the chain's own source, which inside a
-route endpoint re-poses the alignment in flight until the active guard
-kills every route. The second pass (`ExplainCtx.destination_mode`, taken
-only when the default pass fails so every chain it can extract stays
-identical) lets the outermost alignment on a self-containing class register
-its destination, and every member of that class rendered while it is in
-flight takes the destination instead (`memberTerm`; representatives built
-under it are not memoized). The lowered chain then crosses a def opening
-into a bag (`q / 2` beside `q` and `inv 2`), which the checker's ACUI
-comparison closes by opening the uncovered def leaf
-(`normalizer/acui/target.zig`; see `docs/transparent_defs.md`).
+Extraction (`tactics/conversion/egraph/explain.zig`) proves each union from
+older ones. The graph dates what it records (`EGraph.clock`): each edge
+between two nodes, each node (`StoredNode.built`), each rule firing.
+`tactics/conversion/egraph/history.zig` reads the record back (`History`):
+when two nodes became one class, as a forest of joins in age order, and the
+smallest term each class held at each point. A congruence edge is redated
+to when its arguments' classes had joined, since the graph often notices
+later. An edge is proved with older edges only, so a proof inside a proof
+has a lower bound, or the same bound and smaller terms, and no chain goes
+round in a circle; that includes a class a cancellation leaves containing
+itself (`-(p/3)³ = (q/2)² + -(q/2)² + -(p/3)³`). Every question extraction
+asks of the classes is asked as of that bound: whether two nodes were one
+class, which term a class held, which member's variables agreed with what
+the chain shows beside it.
 
-Extraction reads classes as they stand at the end of saturation, so while
-it explains why two nodes are equal it must not take anything that holds
-only through that equality as known. Each alignment between distinct nodes
-records the union that first joined them (`ExplainCtx.in_flight`), and
-`knownJoined` answers "are these one class" by a forest path that crosses
-no such union. It decides which in-hand subterm may stand for a binding,
-which member renders a binding or an inner pattern node, whether two
-look-alike applications align child by child, and which congruence edges a
-route may cross. Nodes keep the shape they were first inserted with
-(`StoredNode.born`) for this.
+A node's own term is its head over the smallest terms its child classes
+held when it was built. A walk crosses a route's edges in order: with the
+term in hand where what was known by the edge's age is enough, else with
+the node's own term; where a `@congr` rule keeps the chain from that, with
+the term in hand on what was known when the chain came by it. A route that
+meets an edge it cannot cross goes round it, and an equation tried in vain
+is not tried again under the same conditions. The lowered chain then
+crosses a def opening into a bag (`q / 2` beside `q` and `inv 2`), which
+the checker's ACUI comparison closes by opening the uncovered def leaf
+(`normalizer/acui/target.zig`; see `docs/transparent_defs.md`).
 
 **Relations in a frame.** A relation may be declared under a context,
 `G ⊢ a = b`; the wrapper `G ⊢ □` is its frame
@@ -806,6 +806,7 @@ Notes:
 | `tactics/conversion/egraph.zig` | `conversion?` e-graph core: hashcons + congruence closure, AC bag nodes, dep-safety gate, saturation |
 | `tactics/conversion/egraph/alpha.zig` | alpha pairing scheduler (`collectAlphaMatches`): pairs `@conversion alpha` rule instances under a lexical renaming; its settled cache and watermarks live on the `EGraph` |
 | `tactics/conversion/egraph/explain.zig` | explanation extraction (`ExplainCtx`) + the `Term`/`Step` vocabulary, re-exported through `egraph.zig` |
+| `tactics/conversion/egraph/history.zig` | when nodes became one class and the smallest term each class held then (`History`), read by extraction |
 | `tactics/conversion/egraph/tests.zig` | egraph unit tests (public-API only) |
 | `tactics/conversion/driver.zig` | `conversion?` driver: `@conversion` enrollment, pool/goal seeding, absorbed AC certificates, forced-negative reporting |
 | `tactics/conversion/lowerer.zig` | `Lowerer`: explanation chain → proof-script lines (AC re-treeing seams, congruence descent, pool-equation citation) |

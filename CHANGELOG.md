@@ -216,6 +216,15 @@ This file records notable user-facing changes to Aufbau. The project follows
 - `conversion?` could take minutes to write out a proof, or to give up on
   one, when the terms in it held the same part many times over. It
   compared that part again in every place it stood.
+- `conversion?` finds more proofs. It could see that two terms were equal
+  and still report that "a proof chain could not be extracted", mostly
+  when the terms came to equal larger terms that hold them, as happens in
+  rings and groups with equations for hypotheses. A proof now uses each
+  equation only after the ones it rests on, so none goes round in a
+  circle.
+- `conversion?` could take several gigabytes on a goal in a theory with
+  `@compute` rules, such as a ring, and miss it. It takes a few hundred
+  megabytes.
 - A line is checked with the `@rewrite` rules for a term even where the
   term's `@congr` rule keeps its arguments from being rewritten, and the
   rest of the line is still rewritten around such a term. Both were

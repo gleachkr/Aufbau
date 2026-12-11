@@ -1029,6 +1029,33 @@ test "conversion? reads a relation through its definition: a line about the imag
     // The chain is written from the goal's side, where h1 stands as it
     // is stated: it is cited, and not turned round twice.
     const mm0_src = image_rewrites ++
+        \\term f (a: set): set;
+        \\--| @conversion ltr
+        \\axiom f_drop (a: set): $ seq (f a) a $;
+        \\theorem main (a b: set) (A: class)
+        \\  (h1: $ ceq (cv b) (cv (g a)) $) (h2: $ el a A $): $ el (f b) A $;
+    ;
+    const proof_src =
+        \\main
+        \\----
+        \\goal: $ el (f b) A $ by conversion?
+        \\
+    ;
+    var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
+    defer found.deinit();
+    try std.testing.expectEqual(types.SearchStatus.found, found.status);
+    const replacement = found.items[0].replacement;
+    try std.testing.expect(std.mem.indexOf(u8, replacement, "by seq_trans [goal_1, #1]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, replacement, "ceq_symm") == null);
+    try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
+}
+
+test "conversion? reads a relation through its definition: the images of a chain under one more function" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // h1 equates two images; the goal holds one more image of each. The
+    // proof may cite h1 turned round, but it must be found and compile.
+    const mm0_src = image_rewrites ++
         \\theorem main (a b: set) (A: class)
         \\  (h1: $ ceq (cv (g b)) (cv (g a)) $) (h2: $ el a A $): $ el (g (g b)) A $;
     ;
@@ -1041,9 +1068,6 @@ test "conversion? reads a relation through its definition: a line about the imag
     var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
     defer found.deinit();
     try std.testing.expectEqual(types.SearchStatus.found, found.status);
-    const replacement = found.items[0].replacement;
-    try std.testing.expect(std.mem.indexOf(u8, replacement, "by seq_trans [goal_2, #1]") != null);
-    try std.testing.expect(std.mem.indexOf(u8, replacement, "ceq_symm") == null);
     try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
 }
 

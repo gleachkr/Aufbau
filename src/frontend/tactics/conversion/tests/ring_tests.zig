@@ -223,14 +223,11 @@ test "ring conversion?: Cardano substitution as a goal equal to zero" {
 // The Cardano resolvent: `u³v³ = (-(p/3))³` from `s² = (q/2)² + (p/3)³` and
 // the two cubes, with `neg_add` as `@conversion ltr`. Cancelling `(q/2)²`
 // against `-(q/2)²` leaves the goal class self-containing (`-(p/3)³ =
-// (q/2)² + -(q/2)² + -(p/3)³`), and its representative is the chain's
-// own source `u³v³`: rendered inside a route endpoint it re-posed the
-// alignment in flight and the active guard killed every route. A member
-// of a self-containing class now renders as the destination of the
-// alignment in flight on that class (`memberTerm`). The chain also
+// (q/2)² + -(q/2)² + -(p/3)³`), so a proof about one of its members must
+// not take that member to equal the class's other terms. The chain also
 // crosses a `div` opening into a product bag, which the checker's ACUI
 // comparison has to see through (`normalizer/acui/target.zig`).
-test "ring conversion?: resolvent (destination rendering on a self-containing class)" {
+test "ring conversion?: resolvent (a class that contains itself)" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const mm0_src = radical_theory ++

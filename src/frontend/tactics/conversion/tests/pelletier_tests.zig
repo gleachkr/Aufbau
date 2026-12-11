@@ -114,12 +114,34 @@ test "Pelletier 64: an inverse on one side is one on the other" {
     , &.{ "inv c * (c * (b * c)) = e", "b * c = e" });
 }
 
+// With a line about each letter, the terms that come to equal one another
+// hold each other many times over. A proof that spelled out each equation
+// wherever it is used would not end. So with the last two hints for 65.
+test "Pelletier 63: each letter's inverse is one on the other side too" {
+    try expectProves(left_inverses,
+        \\theorem thm (b c d: G) (h: $ b * c = d * c $): $ b * inv b = e $;
+    , &.{
+        "inv (inv c) * (inv c * (c * inv c)) = e",
+        "inv (inv b) * (inv b * (b * inv b)) = e",
+        "inv (inv d) * (inv d * (d * inv d)) = e",
+        "c * inv c = e",
+        "b * inv b = e",
+    });
+}
+
 test "Pelletier 65: a group whose squares are the identity commutes" {
-    try expectProves(theory ++
+    const squares = theory ++
         \\--| @conversion ltr
         \\axiom square (a: G): $ a * a = e $;
         \\
-    ,
+    ;
+    try expectProves(squares,
         \\theorem thm (a b c: G) (h: $ a * b = c $): $ b * a = c $;
     , &.{ "a * (((a * b) * (a * b)) * b) = b * a", "b * a = c" });
+    try expectProves(squares,
+        \\theorem thm (a b c: G) (h: $ a * b = c $) (k: $ (b * c) * c = b $): $ b * a = c $;
+    , &.{"b * a = c"});
+    try expectProves(squares,
+        \\theorem thm (a b c: G) (h: $ a * b = c $) (k: $ b * (c * c) = b $): $ b * a = c $;
+    , &.{"b * a = c"});
 }

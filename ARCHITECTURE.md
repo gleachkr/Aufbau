@@ -1371,7 +1371,8 @@ There are distinct engines with different contracts:
   premise the goal and the written references fix and some fact states, and
   every other premise becomes a new `?`.
 - `tactics/conversion/driver.zig` drives a separate e-graph. `egraph.zig` records justified
-  equality unions; `tactics/conversion/egraph/explain.zig` extracts explanations;
+  equality unions; `tactics/conversion/egraph/explain.zig` extracts explanations, each
+  equality from ones recorded before it, as `tactics/conversion/egraph/history.zig` dates them;
   `tactics/conversion/lowerer.zig` renders proof-script steps. Between
   `@compute` fold rounds the graph is brought forward from what changed
   rather than recomputed: `tactics/conversion/egraph/bag_index.zig` keeps

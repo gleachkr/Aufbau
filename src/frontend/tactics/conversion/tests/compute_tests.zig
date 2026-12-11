@@ -426,13 +426,53 @@ test "conversion? church addition lifts only through dep-valid sb_congr" {
     try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
 }
 
+test "conversion? evaluates under the dep-valid sb_congr" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const restricted = try std.mem.replaceOwned(
+        u8,
+        arena.allocator(),
+        @embedFile("../fixtures/lambda_one_plus_one.mm0"),
+        "(a1 a2: tm x)",
+        "(a1 a2: tm)",
+    );
+    try std.testing.expect(std.mem.indexOf(u8, restricted, "(a1 a2: tm)") != null);
+    const theory_end = std.mem.indexOf(u8, restricted, "theorem one_plus_one").?;
+    const plus = "(λ m. λ n. λ f. λ x. m · f · (n · f · x))";
+    const one = "(λ g. λ y. g · y)";
+    const two = "(λ g. λ y. g · (g · y))";
+    for ([_][]const u8{
+        plus ++ " · " ++ one ++ " · " ++ two ++ " · (λ w. S w) · 0 = S S S 0",
+        plus ++ " · " ++ two ++ " · " ++ two ++ " · (λ w. S w) · 0 = S S S S 0",
+        "(λ x. x · x) · (λ x. x) · (λ x. x) = (λ x. x)",
+        // A `λ` inside rebinds the variable the argument mentions.
+        "(λ m. λ g. " ++ one ++ " · (m · g)) · f = (λ g. λ y. f · g · y)",
+    }) |goal| {
+        const mm0_src = try std.mem.concat(arena.allocator(), u8, &.{
+            restricted[0..theory_end],
+            "theorem goal {m n f x g y w: tm}: $ ",
+            goal,
+            " $;\n",
+        });
+        const proof_src = try std.mem.concat(arena.allocator(), u8, &.{
+            "goal\n----\nl1: $ ",
+            goal,
+            " $ by conversion?\n",
+        });
+        var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
+        defer found.deinit();
+        try std.testing.expectEqual(types.SearchStatus.found, found.status);
+        try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
+    }
+}
+
 test "conversion? cites a stuck substitution the goal itself states" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     // The goal's right side is `beta`'s result with the argument left as
     // `[m := …] f`, a node no step may enter under the restrictive
     // sb_congr. Citing `f` (the liftable preference) can never come back
-    // to it, so extraction must retry with the plain rendering.
+    // to it, so the rule has to be applied to the argument as it is.
     const restricted = try std.mem.replaceOwned(
         u8,
         arena.allocator(),

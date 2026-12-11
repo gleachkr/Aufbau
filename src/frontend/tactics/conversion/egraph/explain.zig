@@ -1,6 +1,5 @@
-//! Explanation extraction for the `conversion?` egraph: renders the
-//! union-forest path between two resolved terms as a sequence of
-//! single-rule rewrite `Step`s. `EGraph.explain` (in `egraph.zig`) is the
+//! Explanation extraction for the `conversion?` egraph: writes out why two
+//! resolved terms are equal as a sequence of single-rule rewrite `Step`s. `EGraph.explain` (in `egraph.zig`) is the
 //! entry point; it builds an `ExplainCtx` over the saturated graph and the
 //! rule slice. The step vocabulary defined here (`Term`, `Step`,
 //! `BindingValue`, `ExplainOptions`) is re-exported by `egraph.zig`, so
@@ -22,9 +21,13 @@ const BlockedLift = eg_mod.BlockedLift;
 const Justification = eg_mod.Justification;
 const SpliceJust = eg_mod.SpliceJust;
 const SpliceExpansion = eg_mod.SpliceExpansion;
-const ExplEdge = eg_mod.ExplEdge;
 const PremiseJust = eg_mod.PremiseJust;
 const justEndpoints = eg_mod.justEndpoints;
+const history_mod = @import("history.zig");
+const History = history_mod.History;
+const Mask = history_mod.Mask;
+const no_mask = history_mod.no_mask;
+const no_bound = history_mod.no_bound;
 
 /// A resolved term: a concrete tree of graph nodes, one representative per
 /// e-class hole. `children` parallels the node's children; entries are null
@@ -103,6 +106,109 @@ pub fn termEql(eg: *const EGraph, a: *const Term, b: *const Term) bool {
                 }
             }
             return true;
+        },
+    }
+}
+
+/// Whether a rendered term's denotation avoids every listed atom,
+/// counting declared leaf dependencies (`leafAvoids`).
+pub fn termAvoids(
+    eg: *const EGraph,
+    term: *const Term,
+    atoms: []const LeafId,
+) bool {
+    if (atoms.len == 0) return true;
+    switch (eg.nodes.items[term.node].node) {
+        .leaf => |leaf| {
+            for (atoms) |atom| {
+                if (!eg.leafAvoids(leaf, atom)) return false;
+            }
+        },
+        .app => |app| {
+            for (app.children) |child| {
+                if (child != .bound) continue;
+                for (atoms) |atom| {
+                    if (child.bound == atom) return false;
+                }
+            }
+            for (term.children) |maybe_child| {
+                const child = maybe_child orelse continue;
+                if (!termAvoids(eg, child, atoms)) return false;
+            }
+        },
+        .bag => {
+            for (term.children) |maybe_child| {
+                const child = maybe_child orelse return false;
+                if (!termAvoids(eg, child, atoms)) return false;
+            }
+        },
+    }
+    return true;
+}
+
+/// Re-pair a seed-time term's children with its nodes' current member
+/// order. Bag members re-sort in place as unions land, so a Term built
+/// before saturation may no longer parallel its node. Children are
+/// reused verbatim (they pin the written formula's representatives) —
+/// only the bag-level pairing moves. Null when no pairing exists: a
+/// splice changed the member count, or a member's class drifted away
+/// from every child (the caller treats the edge as unexplainable).
+pub fn refreshTerm(
+    eg: *EGraph,
+    term: *const Term,
+) error{OutOfMemory}!?*const Term {
+    if (eg.ac_heads.count() == 0) return term;
+    switch (eg.nodes.items[term.node].node) {
+        .leaf => return term,
+        .app => {
+            var children: ?[]?*const Term = null;
+            for (term.children, 0..) |maybe_child, idx| {
+                const child = maybe_child orelse continue;
+                const fixed = (try refreshTerm(eg, child)) orelse {
+                    return null;
+                };
+                if (fixed == child) continue;
+                if (children == null) {
+                    children = try eg.allocator.dupe(
+                        ?*const Term,
+                        term.children,
+                    );
+                }
+                children.?[idx] = fixed;
+            }
+            const updated = children orelse return term;
+            const copy = try eg.allocator.create(Term);
+            copy.* = .{ .node = term.node, .children = updated };
+            return copy;
+        },
+        .bag => |bag| {
+            if (term.children.len != bag.members.len) return null;
+            const children = try eg.allocator.alloc(
+                ?*const Term,
+                bag.members.len,
+            );
+            @memset(children, null);
+            for (term.children) |maybe_child| {
+                const child = maybe_child orelse return null;
+                const fixed = (try refreshTerm(eg, child)) orelse {
+                    return null;
+                };
+                const root = eg.find(
+                    eg.nodes.items[fixed.node].class,
+                );
+                var placed = false;
+                for (bag.members, 0..) |member, idx| {
+                    if (children[idx] != null) continue;
+                    if (eg.find(member) != root) continue;
+                    children[idx] = fixed;
+                    placed = true;
+                    break;
+                }
+                if (!placed) return null;
+            }
+            const copy = try eg.allocator.create(Term);
+            copy.* = .{ .node = term.node, .children = children };
+            return copy;
         },
     }
 }
@@ -218,49 +324,39 @@ pub const Step = struct {
 pub const ExplainOptions = struct {
     /// Give up (clean miss) beyond this many extracted steps.
     max_steps: usize = 512,
-    /// Recursion cap over forest stitching + congruence descent.
+    /// How deep proofs within proofs may go.
     max_depth: usize = 64,
-    /// Total route attempts across the extraction. Failed routes roll
-    /// their steps back (so `max_steps` does not bound cumulative work),
-    /// and each failing pair retries up to two detours — an adversarial
-    /// nest of failing pairs could otherwise branch exponentially. Far
-    /// above any legitimate chain (which needs about one attempt per
-    /// alignment).
-    max_routes: usize = 4096,
 };
 
 const Traversed = struct {
     just: Justification,
+    /// When what the edge rests on was known.
+    age: u32,
     /// True when the traversal runs the justification's semantic direction
     /// (endpoint a -> endpoint b).
     forward: bool,
 };
 
-const AlignKey = struct {
-    from: ENodeId,
-    to: ENodeId,
-};
-
+/// Writes out why two terms are equal.
+///
+/// The e-graph records what it did in order, so every edge between two
+/// nodes has an age, and the proof of an edge uses only older ones
+/// (`bound`). This alone keeps proofs from going round in circles: a
+/// proof inside a proof has a lower bound, or the same one and smaller
+/// terms. The price is that everything must be read as it was then: when
+/// a step asks whether two classes are one, or for a term of a class, the
+/// answer is the one at the time (`History`).
 pub const ExplainCtx = struct {
     eg: *EGraph,
     rules: []const Rule,
     opts: ExplainOptions,
-    /// Set for a premise sub-explanation: only union edges of age below
-    /// this (recorded before the conditional rule fired) may be
-    /// traversed, so a premise is never proven through the union it
-    /// licensed or anything later. Null = the whole forest.
-    age_bound: ?u32 = null,
+    history: *History,
+    /// What may be used: the edges older than this.
+    bound: u32 = no_bound,
+    /// The step being written, if one is.
+    crossing: ?*Crossing = null,
     steps: std.ArrayListUnmanaged(Step) = .empty,
     depth: usize = 0,
-    /// Route attempts consumed (successful and rolled-back alike); see
-    /// `ExplainOptions.max_routes`.
-    routes: usize = 0,
-    /// (from node, to node) alignment subgoals currently active on the
-    /// recursion stack. Re-entering the same node-pair means the forest-path /
-    /// re-anchoring is circling a cyclic e-class (idempotence / absorption
-    /// unions merge a class into a same-head compound containing itself);
-    /// cutting the re-entry keeps extraction well-founded.
-    active: std.AutoHashMapUnmanaged(AlignKey, void) = .{},
     /// Pattern targets that still hold a free slot somewhere at their own
     /// level (see `patternTarget`).
     partials: std.AutoHashMapUnmanaged(*const Term, void) = .{},
@@ -276,18 +372,6 @@ pub const ExplainCtx = struct {
     /// `EGraph.scoped_slots`): a fact resting on that part where it
     /// mentions one cannot be cited (see `factInScope`).
     scope: std.ArrayListUnmanaged(ScopeEntry) = .empty,
-    /// Interned avoid-masks: sorted atom lists a representative's subtree
-    /// must not mention. Index 0 is always the empty mask.
-    mask_atoms: std.ArrayListUnmanaged([]const LeafId) = .empty,
-    /// Masks whose extraction fixpoint has run.
-    masks_computed: std.AutoArrayHashMapUnmanaged(u32, void) = .{},
-    /// Extraction state: minimal-size representative per (class root,
-    /// avoid-mask). Restricted rule binders extract under a nonzero mask
-    /// so the cited term satisfies the instance's disjointness
-    /// conditions; everything else uses mask 0.
-    class_cost: std.AutoArrayHashMapUnmanaged(u64, usize) = .{},
-    class_best: std.AutoArrayHashMapUnmanaged(u64, ENodeId) = .{},
-    class_term: std.AutoArrayHashMapUnmanaged(u64, *const Term) = .{},
     /// Per-binder term overrides for the rule edge currently rendering
     /// its endpoints (null outside `renderRuleEndpoints`). A residual
     /// binder claimed member-wise as a same-head sub-bag must render as
@@ -296,42 +380,6 @@ pub const ExplainCtx = struct {
     /// or the lowering's rule-instance seam cannot align (the class's
     /// minimal representative may not even share the bag's head).
     rule_binder_terms: ?[]?*const Term = null,
-    /// The unions under explanation: for each alignment in flight between
-    /// two distinct nodes, the union that first made them one class (its
-    /// place in the union log). Classes are read as they stand at the
-    /// end, but an equation that only holds through one of these unions
-    /// may not be taken as known while that union is being explained —
-    /// `x` may not stand in for `y` in a step towards `x = y`. Consulted
-    /// wherever rendering asks whether two nodes are one class
-    /// (`knownJoined`).
-    in_flight: std.ArrayListUnmanaged(u32) = .empty,
-    /// `birthTerm` results by node.
-    birth_terms: std.AutoHashMapUnmanaged(ENodeId, *const Term) = .{},
-    /// Second-pass extraction (see `EGraph.explain`): the destination of
-    /// the alignment in flight stands in for every member of a
-    /// self-containing class rendered under it (`memberTerm`). Off in
-    /// the first pass, so every chain the default representatives can
-    /// extract stays identical.
-    destination_mode: bool = false,
-    /// Rule edges first try bindings that keep their endpoints liftable
-    /// (`liftableMasks`). The preference is per edge, so a chain whose
-    /// endpoint itself holds a node no step may enter can need the plain
-    /// rendering instead; `EGraph.explain` retries with this off.
-    prefer_liftable: bool = true,
-    /// Destination term of the alignment in flight on a self-containing
-    /// class, by class root; see `memberTerm`.
-    route_targets: std.AutoHashMapUnmanaged(EClassId, *const Term) = .{},
-    /// Memo for `classSelfContaining`, by class root.
-    self_containing: std.AutoHashMapUnmanaged(EClassId, bool) = .{},
-    /// Lazily built child-class adjacency (root -> roots of every member
-    /// node's children), for `classSelfContaining`.
-    class_children: ?std.AutoHashMapUnmanaged(
-        EClassId,
-        std.ArrayListUnmanaged(EClassId),
-    ) = null,
-    /// Set when a rendering took a route target: such a term is not the
-    /// class representative and must not be memoized as one.
-    route_target_used: bool = false,
     /// Lazily built undirected adjacency over forest + alternate edges;
     /// see `routeAdj`.
     route_adj: ?[]std.ArrayListUnmanaged(RouteEdge) = null,
@@ -341,6 +389,16 @@ pub const ExplainCtx = struct {
     /// Reused `weightedPath` scratch (one distance/backlink slot per
     /// node); allocated once, wiped per call — the weighted search runs
     /// on every alignment.
+    /// Each term's size, counted once: terms share their parts, so a
+    /// term counted as a tree could cost its size many times over.
+    sizes: std.AutoHashMapUnmanaged(*const Term, usize) = .{},
+    /// The equations already tried in vain, with what they were tried
+    /// under (`Attempt`): the same attempt would fail the same way.
+    failed: std.AutoHashMapUnmanaged(Attempt, void) = .{},
+    /// How many times `max_steps` or `max_depth` cut an attempt short. An
+    /// attempt during which this grew may not fail again elsewhere, so it
+    /// is not recorded in `failed`.
+    cuts: usize = 0,
     dijkstra: ?struct {
         dist: []usize,
         prev: []?WeightedPrev,
@@ -350,315 +408,8 @@ pub const ExplainCtx = struct {
         return self.eg.allocator;
     }
 
-    fn maskedKey(root: EClassId, mask_id: u32) u64 {
-        return (@as(u64, mask_id) << 32) | root;
-    }
-
     fn maskContains(atoms: []const LeafId, leaf: LeafId) bool {
         return std.mem.indexOfScalar(LeafId, atoms, leaf) != null;
-    }
-
-    /// Intern a sorted, deduplicated atom list. Linear scan: distinct
-    /// masks per explanation are few (one per restricted atom set).
-    fn internMask(self: *ExplainCtx, atoms: []const LeafId) !u32 {
-        if (self.mask_atoms.items.len == 0) {
-            try self.mask_atoms.append(self.allocator(), &.{});
-        }
-        for (self.mask_atoms.items, 0..) |existing, idx| {
-            if (std.mem.eql(LeafId, existing, atoms)) return @intCast(idx);
-        }
-        try self.mask_atoms.append(
-            self.allocator(),
-            try self.allocator().dupe(LeafId, atoms),
-        );
-        return @intCast(self.mask_atoms.items.len - 1);
-    }
-
-    fn maskAtoms(self: *const ExplainCtx, mask_id: u32) []const LeafId {
-        if (mask_id == 0) return &.{};
-        return self.mask_atoms.items[mask_id];
-    }
-
-    /// Fixpoint pass computing, per class root, the minimal-size member
-    /// node (ties broken by first node id) whose subtree avoids the
-    /// mask's atoms. Well-founded by construction: a best node's children
-    /// always have strictly smaller cost. Classes with no avoiding
-    /// member simply get no entry (`classTerm` then returns null).
-    fn ensureExtraction(self: *ExplainCtx, mask_id: u32) !void {
-        const gop = try self.masks_computed.getOrPut(
-            self.allocator(),
-            mask_id,
-        );
-        if (gop.found_existing) return;
-        const atoms = self.maskAtoms(mask_id);
-        while (true) {
-            var changed = false;
-            node_loop: for (self.eg.nodes.items, 0..) |stored, node_id| {
-                var cost: usize = 1;
-                switch (stored.node) {
-                    // Mirrors the dep gate's `leafAvoids`: a leaf is
-                    // masked out when it IS a masked atom or its declared
-                    // deps include one (a `(m: tm y)` theorem variable
-                    // never renders where y must be avoided).
-                    .leaf => |leaf| for (atoms) |atom| {
-                        if (!self.eg.leafAvoids(leaf, atom)) {
-                            continue :node_loop;
-                        }
-                    },
-                    .app => |app| for (app.children) |child| {
-                        switch (child) {
-                            .bound => |leaf| if (maskContains(atoms, leaf)) {
-                                continue :node_loop;
-                            },
-                            .class => |c| {
-                                const child_cost = self.class_cost.get(
-                                    maskedKey(self.eg.find(c), mask_id),
-                                ) orelse continue :node_loop;
-                                cost += child_cost;
-                            },
-                        }
-                    },
-                    .bag => |bag| for (bag.members) |member| {
-                        const child_cost = self.class_cost.get(
-                            maskedKey(self.eg.find(member), mask_id),
-                        ) orelse continue :node_loop;
-                        cost += child_cost;
-                    },
-                }
-                const root = self.eg.find(stored.class);
-                const key = maskedKey(root, mask_id);
-                const cost_gop = try self.class_cost.getOrPut(
-                    self.allocator(),
-                    key,
-                );
-                if (!cost_gop.found_existing or cost < cost_gop.value_ptr.*) {
-                    cost_gop.value_ptr.* = cost;
-                    try self.class_best.put(
-                        self.allocator(),
-                        key,
-                        @intCast(node_id),
-                    );
-                    changed = true;
-                }
-            }
-            if (!changed) break;
-        }
-    }
-
-    /// The extracted representative term of a class under an avoid-mask
-    /// (memoized per root and mask). Null when the class has no member
-    /// avoiding the masked atoms.
-    fn classTerm(
-        self: *ExplainCtx,
-        class: EClassId,
-        mask_id: u32,
-    ) error{OutOfMemory}!?*const Term {
-        try self.ensureExtraction(mask_id);
-        const key = maskedKey(self.eg.find(class), mask_id);
-        if (self.class_term.get(key)) |term| return term;
-        const best = self.class_best.get(key) orelse return null;
-        const outer_used = self.route_target_used;
-        self.route_target_used = false;
-        const term = (try self.termForNode(best, mask_id)) orelse return null;
-        const used = self.route_target_used;
-        self.route_target_used = outer_used or used;
-        if (!used) try self.class_term.put(self.allocator(), key, term);
-        return term;
-    }
-
-    /// The rendering of a class in a member position: the destination of
-    /// the alignment in flight on that class when one is registered (a
-    /// self-containing class, see `explainTerms`), else the class
-    /// representative. The representative of a self-containing class is
-    /// the chain's own source; rendering it inside a route endpoint
-    /// re-poses the alignment one position deeper, which the active
-    /// guard then kills. The destination is where the chain ends anyway,
-    /// so the residual obligation at that position is trivial.
-    fn memberTerm(
-        self: *ExplainCtx,
-        class: EClassId,
-        mask_id: u32,
-    ) error{OutOfMemory}!?*const Term {
-        if (self.route_targets.get(self.eg.find(class))) |target| {
-            if (self.termAvoidsAtoms(target, self.maskAtoms(mask_id))) {
-                self.route_target_used = true;
-                return target;
-            }
-        }
-        return try self.classTerm(class, mask_id);
-    }
-
-    /// Whether a member node's subtree reaches the class itself
-    /// (`-(p/3)³ = (q/2)² + -(q/2)² + -(p/3)³` after a cancellation).
-    /// Memoized per root over a lazily built child-class adjacency; the
-    /// graph is fixed during extraction.
-    fn classSelfContaining(
-        self: *ExplainCtx,
-        root: EClassId,
-    ) error{OutOfMemory}!bool {
-        if (self.self_containing.get(root)) |known| return known;
-        const adj = try self.classChildren();
-        const alloc = self.allocator();
-        var seen: std.AutoHashMapUnmanaged(EClassId, void) = .{};
-        defer seen.deinit(alloc);
-        var stack: std.ArrayListUnmanaged(EClassId) = .empty;
-        defer stack.deinit(alloc);
-        if (adj.get(root)) |children| {
-            try stack.appendSlice(alloc, children.items);
-        }
-        var found = false;
-        while (stack.pop()) |class| {
-            if (class == root) {
-                found = true;
-                break;
-            }
-            if ((try seen.getOrPut(alloc, class)).found_existing) continue;
-            if (adj.get(class)) |children| {
-                try stack.appendSlice(alloc, children.items);
-            }
-        }
-        try self.self_containing.put(alloc, root, found);
-        return found;
-    }
-
-    fn classChildren(
-        self: *ExplainCtx,
-    ) error{OutOfMemory}!*std.AutoHashMapUnmanaged(
-        EClassId,
-        std.ArrayListUnmanaged(EClassId),
-    ) {
-        if (self.class_children == null) {
-            const alloc = self.allocator();
-            var adj: std.AutoHashMapUnmanaged(
-                EClassId,
-                std.ArrayListUnmanaged(EClassId),
-            ) = .{};
-            for (self.eg.nodes.items) |stored| {
-                const root = self.eg.find(stored.class);
-                const gop = try adj.getOrPut(alloc, root);
-                if (!gop.found_existing) gop.value_ptr.* = .empty;
-                switch (stored.node) {
-                    .leaf => {},
-                    .app => |app| for (app.children) |child| switch (child) {
-                        .bound => {},
-                        .class => |c| try gop.value_ptr.append(
-                            alloc,
-                            self.eg.find(c),
-                        ),
-                    },
-                    .bag => |bag| for (bag.members) |member| {
-                        try gop.value_ptr.append(alloc, self.eg.find(member));
-                    },
-                }
-            }
-            self.class_children = adj;
-        }
-        return &self.class_children.?;
-    }
-
-    /// A resolved term with `node` at the top and extracted representatives
-    /// below, all avoiding the mask's atoms.
-    fn termForNode(
-        self: *ExplainCtx,
-        node_id: ENodeId,
-        mask_id: u32,
-    ) error{OutOfMemory}!?*const Term {
-        const node = self.eg.nodes.items[node_id].node;
-        const children: []?*const Term = switch (node) {
-            .leaf => &.{},
-            .bag => |bag| blk: {
-                const children = try self.allocator().alloc(
-                    ?*const Term,
-                    bag.members.len,
-                );
-                for (bag.members, 0..) |member, idx| {
-                    children[idx] = (try self.memberTerm(
-                        member,
-                        mask_id,
-                    )) orelse return null;
-                }
-                break :blk children;
-            },
-            .app => |app| blk: {
-                const children = try self.allocator().alloc(
-                    ?*const Term,
-                    app.children.len,
-                );
-                for (app.children, 0..) |child, idx| {
-                    children[idx] = switch (child) {
-                        .bound => null,
-                        .class => |c| (try self.memberTerm(c, mask_id)) orelse {
-                            return null;
-                        },
-                    };
-                }
-                break :blk children;
-            },
-        };
-        const term = try self.allocator().create(Term);
-        term.* = .{ .node = node_id, .children = children };
-        return term;
-    }
-
-    /// Path between two same-class nodes in the explanation forest, as
-    /// justifications tagged with traversal direction.
-    fn forestPath(
-        self: *ExplainCtx,
-        n1: ENodeId,
-        n2: ENodeId,
-    ) !?[]const Traversed {
-        const alloc = self.allocator();
-        // Ancestor chain of n1 with positions for LCA lookup.
-        var chain1_nodes: std.ArrayListUnmanaged(ENodeId) = .empty;
-        var chain1_edges: std.ArrayListUnmanaged(ExplEdge) = .empty;
-        var positions: std.AutoArrayHashMapUnmanaged(ENodeId, usize) = .{};
-        var current = n1;
-        while (true) {
-            try positions.put(alloc, current, chain1_nodes.items.len);
-            try chain1_nodes.append(alloc, current);
-            const edge = self.eg.expl_parent.items[current] orelse break;
-            // An over-age edge ends the usable ancestor chain: whatever
-            // lies above it was joined too late for this explanation.
-            if (!self.edgeInAge(edge.age)) break;
-            try chain1_edges.append(alloc, edge);
-            current = edge.to;
-        }
-        // Walk up from n2 until the chains meet.
-        var chain2_edges: std.ArrayListUnmanaged(ExplEdge) = .empty;
-        var lca_pos: usize = undefined;
-        current = n2;
-        while (true) {
-            if (positions.get(current)) |pos| {
-                lca_pos = pos;
-                break;
-            }
-            const edge = self.eg.expl_parent.items[current] orelse {
-                return null;
-            };
-            if (!self.edgeInAge(edge.age)) return null;
-            try chain2_edges.append(alloc, edge);
-            current = edge.to;
-        }
-
-        var path: std.ArrayListUnmanaged(Traversed) = .empty;
-        for (chain1_edges.items[0..lca_pos]) |edge| {
-            // Traversed child -> parent: as stored.
-            try path.append(alloc, .{
-                .just = edge.just,
-                .forward = edge.forward,
-            });
-        }
-        var idx = chain2_edges.items.len;
-        while (idx > 0) {
-            idx -= 1;
-            // Traversed parent -> child: reversed.
-            const edge = chain2_edges.items[idx];
-            try path.append(alloc, .{
-                .just = edge.just,
-                .forward = !edge.forward,
-            });
-        }
-        return path.items;
     }
 
     fn pushPos(
@@ -673,185 +424,487 @@ pub const ExplainCtx = struct {
     }
 
     /// Emit the steps rewriting `from` into exactly `to` at `pos`. Returns
-    /// false to give up (caps or an unexplainable gap) — the caller treats
-    /// the whole extraction as a miss.
-    /// Re-pair a seed-time term's children with its nodes' current member
-    /// order. Bag members re-sort in place as unions land, so a Term built
-    /// before saturation may no longer parallel its node. Children are
-    /// reused verbatim (they pin the written formula's representatives) —
-    /// only the bag-level pairing moves. Null when no pairing exists: a
-    /// splice changed the member count, or a member's class drifted away
-    /// from every child (the caller treats the edge as unexplainable).
-    pub fn refreshSeedTerm(
-        self: *ExplainCtx,
-        term: *const Term,
-    ) error{OutOfMemory}!?*const Term {
-        if (self.eg.ac_heads.count() == 0) return term;
-        switch (self.eg.nodes.items[term.node].node) {
-            .leaf => return term,
-            .app => {
-                var children: ?[]?*const Term = null;
-                for (term.children, 0..) |maybe_child, idx| {
-                    const child = maybe_child orelse continue;
-                    const fixed = (try self.refreshSeedTerm(child)) orelse {
-                        return null;
-                    };
-                    if (fixed == child) continue;
-                    if (children == null) {
-                        children = try self.allocator().dupe(
-                            ?*const Term,
-                            term.children,
-                        );
-                    }
-                    children.?[idx] = fixed;
-                }
-                const updated = children orelse return term;
-                const copy = try self.allocator().create(Term);
-                copy.* = .{ .node = term.node, .children = updated };
-                return copy;
-            },
-            .bag => |bag| {
-                if (term.children.len != bag.members.len) return null;
-                const children = try self.allocator().alloc(
-                    ?*const Term,
-                    bag.members.len,
-                );
-                @memset(children, null);
-                for (term.children) |maybe_child| {
-                    const child = maybe_child orelse return null;
-                    const fixed = (try self.refreshSeedTerm(child)) orelse {
-                        return null;
-                    };
-                    const root = self.eg.find(
-                        self.eg.nodes.items[fixed.node].class,
-                    );
-                    var placed = false;
-                    for (bag.members, 0..) |member, idx| {
-                        if (children[idx] != null) continue;
-                        if (self.eg.find(member) != root) continue;
-                        children[idx] = fixed;
-                        placed = true;
-                        break;
-                    }
-                    if (!placed) return null;
-                }
-                const copy = try self.allocator().create(Term);
-                copy.* = .{ .node = term.node, .children = children };
-                return copy;
-            },
-        }
-    }
-
+    /// false to give up (caps or an unexplainable gap), with nothing
+    /// emitted.
     pub fn explainTerms(
         self: *ExplainCtx,
         from: *const Term,
         to: *const Term,
         pos: []const u32,
     ) error{OutOfMemory}!bool {
-        if (self.steps.items.len > self.opts.max_steps) return false;
-        if (self.depth >= self.opts.max_depth) return false;
+        if (self.steps.items.len > self.opts.max_steps or self.depth >= self.opts.max_depth) {
+            self.cuts += 1;
+            return false;
+        }
         self.depth += 1;
         defer self.depth -= 1;
-
-        // The two nodes became one class at some union: nothing that
-        // rests on that union may be taken as known while it is being
-        // explained (see `in_flight`).
-        const flight_mark = self.in_flight.items.len;
-        defer self.in_flight.shrinkRetainingCapacity(flight_mark);
-        if (from.node != to.node) {
-            if (self.joinAge(from.node, to.node)) |joined| {
-                try self.in_flight.append(self.allocator(), joined);
-            }
-        }
-
-        if (nodeShapeEql(self.eg, from.node, to.node)) {
-            if (from.node == to.node) {
-                return try self.alignChildren(from, to, pos);
-            }
-            // Shape equality reads the FINAL union-find. Two nodes whose
-            // children joined only after the nodes did (`f ∘ x` and
-            // `f ∘ y` under a pool equation between them, once `x = y`)
-            // are not equal by their children: that is the route search's
-            // business. So are two nodes under a head no `@congr` rule
-            // lifts through: equal children never joined them, and no
-            // line could say they did.
-            if (self.eg.congruenceAllowed(self.eg.nodes.items[from.node].node) and
-                self.childrenKnownEqual(from, to) and
-                !self.imagesJoinedArguments(from.node, to.node))
-            {
-                const mark = self.steps.items.len;
-                if (try self.alignChildren(from, to, pos)) return true;
-                self.steps.shrinkRetainingCapacity(mark);
-            }
-        }
-
-        // Guard against re-entering the same node-pair alignment while it is
-        // already on the recursion stack. Idempotence / absorption unions make
-        // an e-class self-containing (a same-head compound whose child is the
-        // class itself, e.g. `(hZ:x0)+(hZ:x0) = hZ:x0`); aligning the minimal
-        // form to that compound then re-poses the identical `(from, to)`
-        // subgoal one position deeper, expanding without bound. A genuinely
-        // nested repeat of one node-pair only arises from such self-reference,
-        // so cutting it keeps extraction well-founded (finite: at most one
-        // active entry per ordered node-pair).
-        const key = AlignKey{ .from = from.node, .to = to.node };
-        if (self.active.contains(key)) return false;
-        try self.active.put(self.allocator(), key, {});
-        defer _ = self.active.remove(key);
-
-        // In destination mode, the outermost alignment on a
-        // self-containing class registers its destination for every
-        // member of the class rendered while it is in flight (see
-        // `memberTerm`); nested alignments on the class are route
-        // endpoints on the way to that destination.
-        const route_root = self.eg.find(self.eg.nodes.items[to.node].class);
-        const registers_target = self.destination_mode and
-            !self.partials.contains(to) and
-            !self.route_targets.contains(route_root) and
-            try self.classSelfContaining(route_root);
-        if (registers_target) {
-            try self.route_targets.put(self.allocator(), route_root, to);
-        }
-        defer if (registers_target) {
-            _ = self.route_targets.remove(route_root);
-        };
-        return try self.explainRoutes(from, to, pos);
+        if (!self.partials.contains(to) and termEql(self.eg, from, to)) return true;
+        const attempt = self.attemptOf(from, to);
+        if (self.failed.contains(attempt)) return false;
+        const cuts = self.cuts;
+        if (try self.explainAnew(from, to, pos)) return true;
+        if (self.cuts == cuts) try self.failed.put(self.allocator(), attempt, {});
+        return false;
     }
 
-    /// The two route attempts of an alignment, in order.
-    fn explainRoutes(
+    fn explainAnew(
         self: *ExplainCtx,
         from: *const Term,
         to: *const Term,
         pos: []const u32,
     ) error{OutOfMemory}!bool {
-        // Primary route: cheapest over the full recorded edge graph
-        // (forest + no-op alternates), where cost prefers traversing
-        // directed rules along their enrolled (reducing) direction. The
-        // union forest's tree route is union-recording order and can
-        // wander through expand/re-contract cycles the lowering then pays
-        // for line by line; the weighted route states the same conversion
-        // through the reductions, each cited as its rule is stated.
-        const path = try self.fuseImages(
-            (try self.weightedPath(from.node, to.node)) orelse return false,
-        );
+        if (from.node == to.node) return try self.alignChildren(from, to, pos);
+        if (self.equalByParts(from, to) and try self.alignChildren(from, to, pos)) {
+            return true;
+        }
         const mark = self.steps.items.len;
-        if (try self.processPath(from, to, path, pos)) return true;
-        self.steps.shrinkRetainingCapacity(mark);
-
-        // A route can be inherently circular on a self-containing class:
-        // an edge on the path re-poses the path's own endpoints as its
-        // child obligation (e.g. an assoc instance whose subterm slot
-        // holds the very sum being aligned). Retry with the forest's tree
-        // route — a differently-shaped detour is exactly what escapes
-        // the circularity.
-        const tree = try self.fuseImages(
-            (try self.forestPath(from.node, to.node)) orelse return false,
-        );
-        if (sameRoute(path, tree)) return false;
-        if (try self.processPath(from, to, tree, pos)) return true;
+        if (try self.walk(from, to, pos)) return true;
         self.steps.shrinkRetainingCapacity(mark);
         return false;
+    }
+
+    /// An equation to be proved, with all that its proof depends on
+    /// besides the terms: what may be used, what must be avoided, and
+    /// what the step being written takes the classes to be.
+    const Attempt = struct {
+        from: *const Term,
+        to: *const Term,
+        bound: u32,
+        limit: u32,
+        partial: bool,
+        overrides: usize,
+        avoid: u64,
+        scope: u64,
+    };
+
+    fn attemptOf(self: *const ExplainCtx, from: *const Term, to: *const Term) Attempt {
+        var scope = std.hash.Wyhash.init(0);
+        for (self.scope.items) |entry| {
+            std.hash.autoHash(&scope, entry.atom);
+            std.hash.autoHash(&scope, entry.part);
+        }
+        return .{
+            .from = from,
+            .to = to,
+            .bound = self.bound,
+            .limit = if (self.crossing) |crossing| crossing.limit else self.bound,
+            .partial = self.partials.contains(to),
+            .overrides = if (self.rule_binder_terms) |terms| @intFromPtr(terms.ptr) else 0,
+            .avoid = std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(self.lift_avoid.items)),
+            .scope = scope.final(),
+        };
+    }
+
+    /// `explainTerms` using only what is older than `bound`.
+    fn explainBefore(
+        self: *ExplainCtx,
+        bound: u32,
+        from: *const Term,
+        to: *const Term,
+        pos: []const u32,
+    ) error{OutOfMemory}!bool {
+        const outer = self.bound;
+        self.bound = bound;
+        defer self.bound = outer;
+        return try self.explainTerms(from, to, pos);
+    }
+
+    /// The steps from `from` to `to`, using only what is older than
+    /// `bound`, as a proof of its own: what a premise needs.
+    fn explainPremise(
+        self: *ExplainCtx,
+        bound: u32,
+        from: *const Term,
+        to: *const Term,
+    ) error{OutOfMemory}!?[]const Step {
+        const steps = self.steps;
+        const lift_avoid = self.lift_avoid;
+        const lift_avoid_origin = self.lift_avoid_origin;
+        self.steps = .empty;
+        self.lift_avoid = .empty;
+        self.lift_avoid_origin = .empty;
+        defer {
+            self.steps = steps;
+            self.lift_avoid = lift_avoid;
+            self.lift_avoid_origin = lift_avoid_origin;
+        }
+        if (!try self.explainBefore(bound, from, to, &.{})) return null;
+        return self.steps.items;
+    }
+
+    /// Whether two terms of one shape are equal because their parts are,
+    /// as far as is known. Their nodes look alike now; a pair whose parts
+    /// joined only later (`f ∘ x` and `f ∘ y` under a pool equation
+    /// between them, once `x = y`) is the route search's business. So is
+    /// a pair under a head no `@congr` rule lifts through: equal parts
+    /// never joined them, and no line could say they did.
+    fn equalByParts(self: *const ExplainCtx, from: *const Term, to: *const Term) bool {
+        return nodeShapeEql(self.eg, from.node, to.node) and
+            self.eg.congruenceAllowed(self.eg.nodes.items[from.node].node) and
+            self.childrenKnownEqual(from, to) and
+            !self.imagesJoinedArguments(from.node, to.node);
+    }
+
+    /// The chain's term on its way along a route.
+    const Hand = struct {
+        term: *const Term,
+        /// The node of the route the chain has come to.
+        vertex: ENodeId,
+        /// The bound the term was come by under.
+        bound: u32,
+        /// Whether it is still the term the walk set out with.
+        unmoved: bool = false,
+    };
+
+    /// One edge being crossed.
+    const Crossing = struct {
+        /// The bound what the step states needs. It starts at the edge's
+        /// age, and a term for one of the rule's variables that was found
+        /// only later raises it: what a `@congr` rule keeps apart from a
+        /// variable has to be rid of it before the rule is applied, and a
+        /// term without it may be younger than the edge.
+        needed: u32,
+        /// The bound of the walk, which `needed` has to stay below.
+        limit: u32,
+        /// The term the step has to end at, when nothing can be rewritten
+        /// in that term afterwards.
+        landing: ?*const Term,
+    };
+
+    /// The node a traversed edge leads to.
+    fn endOf(edge: Traversed) ENodeId {
+        const ends = justEndpoints(edge.just);
+        return if (edge.forward) ends.b else ends.a;
+    }
+
+    /// The nodes a chain has left, and the size of the term it had there.
+    const Left = std.AutoArrayHashMapUnmanaged(ENodeId, usize);
+
+    /// Whether `term` is at a node the chain has left, and no smaller than
+    /// the term it had there.
+    fn wentBack(self: *ExplainCtx, left: *const Left, term: *const Term) !bool {
+        const was = left.get(term.node) orelse return false;
+        return try self.sizeOf(term) >= was;
+    }
+
+    /// The number of nodes in `term` read as a tree, saturating.
+    fn sizeOf(self: *ExplainCtx, term: *const Term) error{OutOfMemory}!usize {
+        if (self.sizes.get(term)) |size| return size;
+        var size: usize = 1;
+        for (term.children) |maybe_child| {
+            if (maybe_child) |child| size +|= try self.sizeOf(child);
+        }
+        try self.sizes.put(self.allocator(), term, size);
+        return size;
+    }
+
+    /// Walk a route: cross its edges in order, then close what is left to
+    /// `to`.
+    fn walk(
+        self: *ExplainCtx,
+        from: *const Term,
+        to: *const Term,
+        pos: []const u32,
+    ) error{OutOfMemory}!bool {
+        var left: Left = .empty;
+        var closed: Closed = .empty;
+        var path = (try self.findRoute(from.node, to.node, left.keys(), &closed)) orelse return false;
+        var hand = Hand{ .term = from, .vertex = from.node, .bound = self.bound, .unmoved = true };
+        var i: usize = 0;
+        while (i < path.len) {
+            try left.put(self.allocator(), hand.vertex, try self.sizeOf(hand.term));
+            const before = hand;
+            const mark = self.steps.items.len;
+            if (againstRule(path[i])) {
+                const stretch = path[i..stretchEnd(path, i)];
+                const last = if (i + stretch.len == path.len) to else null;
+                if (try self.crossBack(&hand, stretch, last, pos)) {
+                    i += stretch.len;
+                    continue;
+                }
+            } else {
+                const landing = self.fixedLanding(to, path[i..]);
+                if (try self.cross(&hand, path[i], landing, &left, pos)) {
+                    i += 1;
+                    if (nodeShapeEql(self.eg, hand.term.node, hand.vertex)) continue;
+                    // The rule wrote what the term showed, which is not the
+                    // node the route went on from: go on from there.
+                    const node = hand.term.node;
+                    if (try self.wentBack(&left, hand.term)) return false;
+                    path = (try self.findRoute(node, to.node, left.keys(), &closed)) orelse return false;
+                    hand = .{ .term = hand.term, .vertex = node, .bound = self.bound };
+                    i = 0;
+                    continue;
+                }
+            }
+            // The edge cannot be crossed from here: go round it, if there
+            // is another way.
+            hand = before;
+            self.steps.shrinkRetainingCapacity(mark);
+            // A route made of fused edges may offer the same one again.
+            const gop = try closed.set.getOrPut(self.allocator(), Closed.keyOf(path[i].just, path[i].age));
+            if (gop.found_existing) return false;
+            path = (try self.findRoute(hand.vertex, to.node, left.keys(), &closed)) orelse return false;
+            i = 0;
+        }
+        if (hand.term == to) return true;
+        if (nodeShapeEql(self.eg, hand.term.node, to.node) and
+            try self.alignChildren(hand.term, to, pos)) return true;
+        if (!try self.toOwnTerm(&hand, pos)) return false;
+        return try self.alignChildren(hand.term, to, pos);
+    }
+
+    /// Edges a walk has found it cannot cross.
+    const Closed = struct {
+        set: std.AutoHashMapUnmanaged(Key, void) = .{},
+
+        const empty: Closed = .{};
+        const Key = struct { a: ENodeId, b: ENodeId, age: u32 };
+
+        fn keyOf(just: Justification, age: u32) Key {
+            const ends = justEndpoints(just);
+            return .{ .a = ends.a, .b = ends.b, .age = age };
+        }
+
+        fn has(self: *const Closed, just: Justification, age: u32) bool {
+            return self.set.contains(keyOf(just, age));
+        }
+    };
+
+    /// Where the stretch of `path` from `start` ends that runs against
+    /// its rules.
+    fn stretchEnd(path: []const Traversed, start: usize) usize {
+        var end = start;
+        for (path[start..], start..) |edge, i| {
+            if (withRule(edge)) break;
+            if (againstRule(edge)) end = i + 1;
+        }
+        return end;
+    }
+
+    /// Cross a stretch that runs against its rules: walk it from its far
+    /// end, with the rules, and flip the steps. `to` is the term the
+    /// whole route has to come to, where the stretch ends the route.
+    fn crossBack(
+        self: *ExplainCtx,
+        hand: *Hand,
+        stretch: []const Traversed,
+        to: ?*const Term,
+        pos: []const u32,
+    ) error{OutOfMemory}!bool {
+        const first = stretch[0];
+        const last = stretch[stretch.len - 1];
+        const vertex = last.just.rule.from_node;
+        const given = if (to) |term| term.node == vertex else false;
+        if (given) try self.concretize(to.?);
+        const far = if (given) to.? else try self.ownTerm(vertex);
+        const mark = self.steps.items.len;
+        var back = Hand{ .term = far, .vertex = vertex, .bound = self.bound, .unmoved = true };
+        var i = stretch.len;
+        while (i > 0) {
+            i -= 1;
+            const flipped = Traversed{
+                .just = stretch[i].just,
+                .age = stretch[i].age,
+                .forward = !stretch[i].forward,
+            };
+            if (!try self.cross(&back, flipped, null, &.empty, pos)) return false;
+        }
+        const written = try self.allocator().dupe(Step, self.steps.items[mark..]);
+        self.steps.shrinkRetainingCapacity(mark);
+        // The stretch's first edge may have been crossed with terms known
+        // only later than it; the join may use what they rest on, but
+        // never what the walk itself is bounded by.
+        const join = if (back.bound < self.bound) @max(first.age, back.bound) else first.age;
+        if (!try self.explainBefore(join, hand.term, back.term, pos)) {
+            if (!try self.toOwnTerm(hand, pos)) return false;
+            if (!try self.explainBefore(join, hand.term, back.term, pos)) return false;
+        }
+        std.mem.reverse(Step, written);
+        for (written) |step| try self.steps.append(self.allocator(), flipStep(step));
+        hand.* = .{ .term = far, .vertex = vertex, .bound = last.age };
+        return true;
+    }
+
+    /// The cheapest route between two nodes of a class that passes none
+    /// of `left`.
+    fn findRoute(
+        self: *ExplainCtx,
+        n1: ENodeId,
+        n2: ENodeId,
+        left: []const ENodeId,
+        closed: *const Closed,
+    ) error{OutOfMemory}!?[]const Traversed {
+        return try self.fuseImages((try self.weightedPath(n1, n2, left, closed)) orelse return null);
+    }
+
+    /// Bring the term in hand to the own term of the node it has come to.
+    /// The bound covers both terms: the own term's parts may have joined
+    /// their classes after the parts of the term in hand did.
+    fn toOwnTerm(self: *ExplainCtx, hand: *Hand, pos: []const u32) error{OutOfMemory}!bool {
+        const own = try self.ownTerm(hand.vertex);
+        const bound = @min(self.bound, @max(hand.bound, try self.history.holdsFrom(own)));
+        if (!try self.explainBefore(bound, hand.term, own, pos)) return false;
+        hand.term = own;
+        return true;
+    }
+
+    /// `to`, when the rule at the head of `rest` has to write it as it
+    /// is: the route has no other rule to go, and nothing can be
+    /// rewritten in `to`.
+    fn fixedLanding(
+        self: *const ExplainCtx,
+        to: *const Term,
+        rest: []const Traversed,
+    ) ?*const Term {
+        if (!withRule(rest[0]) or self.partials.contains(to)) return null;
+        for (rest[1..]) |edge| if (edge.just != .congruence) return null;
+        if (self.unliftable(to, self.liftRestrictions(to.node)) == null) return null;
+        return to;
+    }
+
+    /// Cross one edge: with the term in hand if what was known before the
+    /// edge is enough for that and it takes the chain on, else with the
+    /// node's own term, which always fits. Where a `@congr` rule keeps the chain from reaching
+    /// that, the term in hand has to do after all, on what was known when
+    /// the chain came by it. The bound falls at each of these, but for
+    /// the term the walk set out with: what is proved then is of its
+    /// parts, which are smaller.
+    fn cross(
+        self: *ExplainCtx,
+        hand: *Hand,
+        edge: Traversed,
+        landing: ?*const Term,
+        left: *const Left,
+        pos: []const u32,
+    ) error{OutOfMemory}!bool {
+        if (hand.term.node == hand.vertex) {
+            hand.bound = @min(self.bound, try self.history.holdsFrom(hand.term));
+        }
+        const late = hand.*;
+        const mark = self.steps.items.len;
+        if (try self.crossWith(hand, edge, edge.age, landing, pos) and
+            !try self.wentBack(left, hand.term)) return true;
+        hand.* = late;
+        self.steps.shrinkRetainingCapacity(mark);
+        if (try self.toOwnTerm(hand, pos)) {
+            return try self.crossWith(hand, edge, edge.age, landing, pos);
+        }
+        self.steps.shrinkRetainingCapacity(mark);
+        if (late.bound <= edge.age or (late.bound == self.bound and !late.unmoved)) return false;
+        return try self.crossWith(hand, edge, late.bound, landing, pos);
+    }
+
+    /// Cross one edge with the term in hand, on what is older than
+    /// `bound`.
+    fn crossWith(
+        self: *ExplainCtx,
+        hand: *Hand,
+        edge: Traversed,
+        bound: u32,
+        landing: ?*const Term,
+        pos: []const u32,
+    ) error{OutOfMemory}!bool {
+        var crossing = Crossing{
+            .needed = bound,
+            .limit = self.bound,
+            .landing = landing,
+        };
+        const outer_crossing = self.crossing;
+        const outer_bound = self.bound;
+        self.crossing = &crossing;
+        self.bound = bound;
+        defer {
+            self.crossing = outer_crossing;
+            self.bound = outer_bound;
+        }
+        hand.* = .{
+            .term = (try self.processEdge(hand.term, edge, pos)) orelse return false,
+            .vertex = endOf(edge),
+            .bound = crossing.needed,
+        };
+        return true;
+    }
+
+    fn knownJoined(self: *const ExplainCtx, n1: ENodeId, n2: ENodeId) bool {
+        return self.history.joined(n1, n2, self.bound);
+    }
+
+    /// Whether `node` may be taken as a member of `class` (a class id as
+    /// a rule match recorded it).
+    fn knownIn(self: *const ExplainCtx, node: ENodeId, class: EClassId) bool {
+        return self.knownJoined(node, self.eg.class_node.items[class]);
+    }
+
+    /// Whether two classes may be taken as one.
+    fn knownOne(self: *const ExplainCtx, a: EClassId, b: EClassId) bool {
+        const class_node = self.eg.class_node.items;
+        return self.knownJoined(class_node[a], class_node[b]);
+    }
+
+    /// Whether `term` may be taken as a term of `class`: its node is a
+    /// member, and its parts belong in that node.
+    fn holdsIn(self: *ExplainCtx, term: *const Term, class: EClassId) error{OutOfMemory}!bool {
+        return self.knownIn(term.node, class) and
+            try self.history.holdsFrom(term) <= self.bound;
+    }
+
+    /// Whether `term`, read over `node`, may be taken as a term of it.
+    fn standsFor(self: *ExplainCtx, term: *const Term, node: ENodeId) error{OutOfMemory}!bool {
+        if (!nodeShapeEql(self.eg, term.node, node)) return false;
+        switch (self.eg.nodes.items[node].born) {
+            .leaf => {},
+            .app => |app| for (app.children, term.children) |child, part| {
+                if (child == .class and !try self.holdsIn(part.?, child.class)) return false;
+            },
+            .bag => for (try self.history.bagMembers(node), term.children) |member, part| {
+                if (!try self.holdsIn(part.?, member)) return false;
+            },
+        }
+        return true;
+    }
+
+    /// What a rule's premises may be proved with: what was known when it
+    /// fired, or, where the step states a term known only later, from
+    /// then on.
+    fn premiseBound(
+        self: *ExplainCtx,
+        fired_at: u32,
+        bindings: []const ?BindingValue,
+    ) error{OutOfMemory}!u32 {
+        var bound = fired_at;
+        for (bindings) |maybe_binding| {
+            const binding = maybe_binding orelse continue;
+            switch (binding) {
+                .term => |term| bound = @max(bound, try self.history.holdsFrom(term)),
+                else => {},
+            }
+        }
+        return bound;
+    }
+
+    /// A node's own term (`History.termOfNode`).
+    fn ownTerm(self: *ExplainCtx, node: ENodeId) error{OutOfMemory}!*const Term {
+        return (try self.history.termOfNode(node, no_mask)).?;
+    }
+
+    /// The smallest term of a class without the variables of `mask`, as
+    /// things stand; the step being written may make do with one found
+    /// later (see `Crossing.needed`).
+    fn classTerm(self: *ExplainCtx, class: EClassId, mask: Mask) error{OutOfMemory}!?*const Term {
+        const node = self.eg.class_node.items[class];
+        const limit = if (self.crossing) |crossing| crossing.limit else self.bound;
+        const found = (try self.history.termOfClass(node, mask, self.bound, limit)) orelse return null;
+        if (self.crossing) |crossing| crossing.needed = @max(crossing.needed, found.bound);
+        return found.term;
+    }
+
+    /// A bag node as it was built, its members in their order now.
+    fn bagOf(self: *ExplainCtx, node: ENodeId) error{OutOfMemory}!ENode.Bag {
+        return .{
+            .term_id = self.eg.nodes.items[node].born.bag.term_id,
+            .members = try self.history.bagMembers(node),
+        };
     }
 
     /// `path` with each run of joins through one image node read as one
@@ -886,87 +939,13 @@ pub const ExplainCtx = struct {
         const b = second.just.image;
         if ((if (first.forward) a.right else a.left) !=
             (if (second.forward) b.left else b.right)) return null;
-        return .{ .forward = true, .just = .{ .image = .{
+        return .{ .forward = true, .age = @max(first.age, second.age), .just = .{ .image = .{
             .left = if (first.forward) a.left else a.right,
             .right = if (second.forward) b.right else b.left,
             .left_arg = if (first.forward) a.left_arg else a.right_arg,
             .right_arg = if (second.forward) b.right_arg else b.left_arg,
             .fired_at = @max(a.fired_at, b.fired_at),
         } } };
-    }
-
-    /// Process one route's edges in order, then close the residual gap to
-    /// `to`. Anchored endpoints keep the running term's node in lockstep
-    /// with the route vertices, so the closing call reduces to the
-    /// shape-equal fast path; it is a real re-alignment only when an
-    /// endpoint fell back to class-anchored rendering.
-    fn processPath(
-        self: *ExplainCtx,
-        from: *const Term,
-        to: *const Term,
-        path: []const Traversed,
-        pos: []const u32,
-    ) error{OutOfMemory}!bool {
-        self.routes += 1;
-        if (self.routes > self.opts.max_routes) return false;
-        var current = from;
-        var i: usize = 0;
-        while (i < path.len) {
-            const edge = path[i];
-            if (!againstRule(edge)) {
-                current = (try self.processEdge(current, edge, pos)) orelse {
-                    return false;
-                };
-                i += 1;
-                if (self.landedElsewhere(edge, current)) {
-                    // The step wrote what the term showed, which is not
-                    // the node the route went on from: plan again.
-                    self.depth -= 1;
-                    defer self.depth += 1;
-                    return try self.explainTerms(current, to, pos);
-                }
-                continue;
-            }
-            // A stretch that runs against its rules: walk it from its far
-            // end, with the rules, and flip the steps.
-            var j = i + 1;
-            var k = i + 1;
-            while (k < path.len and !withRule(path[k])) : (k += 1) {
-                if (againstRule(path[k])) j = k + 1;
-            }
-            const far_node = path[j - 1].just.rule.from_node;
-            const given = j == path.len and to.node == far_node;
-            if (given) try self.concretize(to);
-            const far = if (given) to else try self.birthTerm(far_node);
-            const mark = self.steps.items.len;
-            var walked = far;
-            var n = j;
-            while (n > i) {
-                n -= 1;
-                const flipped = Traversed{
-                    .just = path[n].just,
-                    .forward = !path[n].forward,
-                };
-                walked = (try self.processEdge(walked, flipped, pos)) orelse {
-                    return false;
-                };
-                if (self.landedElsewhere(flipped, walked)) break;
-            }
-            const walk = try self.allocator().dupe(
-                Step,
-                self.steps.items[mark..],
-            );
-            self.steps.shrinkRetainingCapacity(mark);
-            if (!try self.explainTerms(current, walked, pos)) return false;
-            var w = walk.len;
-            while (w > 0) {
-                w -= 1;
-                try self.steps.append(self.allocator(), flipStep(walk[w]));
-            }
-            current = far;
-            i = j;
-        }
-        return try self.explainTerms(current, to, pos);
     }
 
     /// A rule edge the route takes from the side the rule wrote to the
@@ -977,21 +956,6 @@ pub const ExplainCtx = struct {
 
     fn withRule(edge: Traversed) bool {
         return edge.just == .rule and edge.forward;
-    }
-
-    /// Whether a rule step, walked with its rule, left the chain at a
-    /// term other than the node the edge was recorded to: the rule wrote
-    /// what the term showed at its variables.
-    fn landedElsewhere(
-        self: *const ExplainCtx,
-        edge: Traversed,
-        landed: *const Term,
-    ) bool {
-        const rule_just = switch (edge.just) {
-            .rule => |r| r,
-            else => return false,
-        };
-        return !nodeShapeEql(self.eg, landed.node, rule_just.to_node);
     }
 
     /// The fixed structure of `pattern` standing at `node_id`, with a
@@ -1009,7 +973,7 @@ pub const ExplainCtx = struct {
             .app => |app| app,
             .binder => return null,
         };
-        const member = switch (self.eg.nodes.items[node_id].node) {
+        const member = switch (self.eg.nodes.items[node_id].born) {
             .app => |app| app,
             .leaf, .bag => return null,
         };
@@ -1040,11 +1004,11 @@ pub const ExplainCtx = struct {
                             binding,
                             .{ .class = child_class },
                         )) return null;
-                        // What the chain shows here must be the variable's
-                        // without the union under explanation.
+                        // What the chain shows here must be known to be
+                        // the variable's.
                         if (binding == .class) {
                             if (shown) |term| {
-                                if (!self.knownIn(term.node, binding.class)) {
+                                if (!try self.holdsIn(term, binding.class)) {
                                     return null;
                                 }
                             }
@@ -1063,6 +1027,7 @@ pub const ExplainCtx = struct {
                             sub,
                             subst,
                             shown,
+                            .{ .args = pattern_app.args, .term = hint },
                         )) orelse return null;
                     },
                 },
@@ -1085,36 +1050,75 @@ pub const ExplainCtx = struct {
         return term.children[idx];
     }
 
+    /// What the chain shows for the variables that stand beside a part of
+    /// a pattern.
+    const Beside = struct { args: []const TemplateExpr, term: ?*const Term };
+
     /// `patternTarget` at a member of `class` that was built in the
-    /// pattern's shape: the one `hint` shows, else the first.
+    /// pattern's shape: the one `hint` shows, else the one whose own
+    /// variables were the first to be what `beside` shows for them.
     fn patternTargetIn(
         self: *ExplainCtx,
         class: EClassId,
         pattern: TemplateExpr,
         subst: []const ?Child,
         hint: ?*const Term,
+        beside: Beside,
     ) error{OutOfMemory}!?*const Term {
-        const root = self.eg.find(class);
         if (hint) |h| {
-            const hint_root = self.eg.find(self.eg.nodes.items[h.node].class);
-            if (hint_root == root and self.bornInstance(h.node, pattern, subst)) {
+            if (self.knownIn(h.node, class) and self.bornInstance(h.node, pattern, subst)) {
                 if (try self.patternTarget(h.node, pattern, subst, h)) |term| {
                     return term;
                 }
             }
         }
-        const members = self.eg.class_index.get(root) orelse return null;
+        const members = self.eg.class_index.get(self.eg.find(class)) orelse return null;
+        var best: ?*const Term = null;
+        var best_from: u32 = undefined;
         for (members.items) |member_id| {
+            if (!self.knownIn(member_id, class)) continue;
             if (!self.bornInstance(member_id, pattern, subst)) continue;
-            if (try self.patternTarget(member_id, pattern, subst, null)) |term| {
-                return term;
-            }
+            const from = self.agreesFrom(member_id, pattern, beside);
+            if (best != null and from >= best_from) continue;
+            best = (try self.patternTarget(member_id, pattern, subst, null)) orelse continue;
+            best_from = from;
         }
-        return null;
+        return best;
     }
 
-    /// Fill what is still free in a pattern target with the terms its
-    /// nodes were built over.
+    /// The least bound under which the variables of `pattern` at `node`
+    /// are what `beside` shows for them.
+    fn agreesFrom(
+        self: *const ExplainCtx,
+        node: ENodeId,
+        pattern: TemplateExpr,
+        beside: Beside,
+    ) u32 {
+        const term = beside.term orelse return 0;
+        if (term.children.len != beside.args.len) return 0;
+        const born = switch (self.eg.nodes.items[node].born) {
+            .app => |app| app,
+            .leaf, .bag => return 0,
+        };
+        if (born.children.len != pattern.app.args.len) return 0;
+        var bound: u32 = 0;
+        for (pattern.app.args, born.children) |arg, child| {
+            if (arg != .binder or child != .class) continue;
+            for (beside.args, term.children) |other, maybe_shown| {
+                if (other != .binder or other.binder != arg.binder) continue;
+                const shown = maybe_shown orelse continue;
+                const from = self.history.joinedFrom(
+                    self.eg.class_node.items[child.class],
+                    shown.node,
+                );
+                bound = @max(bound, from orelse no_bound);
+            }
+        }
+        return bound;
+    }
+
+    /// Fill what is still free in a pattern target with the own terms of
+    /// the nodes its nodes were built over.
     fn concretize(self: *ExplainCtx, term: *const Term) error{OutOfMemory}!void {
         if (!self.partials.remove(term)) return;
         const born = switch (self.eg.nodes.items[term.node].born) {
@@ -1126,7 +1130,7 @@ pub const ExplainCtx = struct {
             const child = slot.* orelse continue;
             if (child == free_slot) {
                 slot.* = switch (born.children[idx]) {
-                    .class => |c| try self.birthTerm(self.eg.class_node.items[c]),
+                    .class => |c| try self.ownTerm(self.eg.class_node.items[c]),
                     .bound => null,
                 };
             } else try self.concretize(child);
@@ -1135,6 +1139,7 @@ pub const ExplainCtx = struct {
 
     const RouteEdge = struct {
         just: Justification,
+        age: u32,
         /// Traversal along this entry runs the justification's semantic
         /// direction (endpoint a -> endpoint b).
         forward: bool,
@@ -1142,7 +1147,7 @@ pub const ExplainCtx = struct {
     };
 
     /// Undirected adjacency over the full recorded edge graph (forest +
-    /// alternates); materialized only when a tree path fails.
+    /// alternates).
     fn routeAdj(
         self: *ExplainCtx,
     ) error{OutOfMemory}![]std.ArrayListUnmanaged(RouteEdge) {
@@ -1152,42 +1157,27 @@ pub const ExplainCtx = struct {
             self.eg.nodes.items.len,
         );
         @memset(adj, .empty);
-        for (self.eg.expl_parent.items) |maybe_edge| {
-            const edge = maybe_edge orelse continue;
-            try self.addRouteEdge(adj, edge.just, edge.age);
-        }
-        for (self.eg.alt_edges.items) |alt| {
-            try self.addRouteEdge(adj, alt.just, alt.age);
+        for (self.history.edges) |edge| {
+            const ends = justEndpoints(edge.just);
+            // The images are one class because the arguments are, and the
+            // other way round: see `imagesJoinedArguments`.
+            if (edge.just == .congruence and
+                self.imagesJoinedArguments(ends.a, ends.b)) continue;
+            try adj[ends.a].append(self.allocator(), .{
+                .just = edge.just,
+                .age = edge.age,
+                .forward = true,
+                .to = ends.b,
+            });
+            try adj[ends.b].append(self.allocator(), .{
+                .just = edge.just,
+                .age = edge.age,
+                .forward = false,
+                .to = ends.a,
+            });
         }
         self.route_adj = adj;
         return adj;
-    }
-
-    /// Whether an edge recorded at union index `age` may be traversed
-    /// under this context's age bound.
-    fn edgeInAge(self: *const ExplainCtx, age: u32) bool {
-        const bound = self.age_bound orelse return true;
-        return age < bound;
-    }
-
-    fn addRouteEdge(
-        self: *ExplainCtx,
-        adj: []std.ArrayListUnmanaged(RouteEdge),
-        just: Justification,
-        age: u32,
-    ) error{OutOfMemory}!void {
-        if (!self.edgeInAge(age)) return;
-        const ends = justEndpoints(just);
-        try adj[ends.a].append(self.allocator(), .{
-            .just = just,
-            .forward = true,
-            .to = ends.b,
-        });
-        try adj[ends.b].append(self.allocator(), .{
-            .just = just,
-            .forward = false,
-            .to = ends.a,
-        });
     }
 
     /// Emission-cost heuristic for traversing one recorded edge. A
@@ -1232,6 +1222,7 @@ pub const ExplainCtx = struct {
     const WeightedPrev = struct {
         from: ENodeId,
         just: Justification,
+        age: u32,
         forward: bool,
     };
 
@@ -1256,6 +1247,8 @@ pub const ExplainCtx = struct {
         self: *ExplainCtx,
         n1: ENodeId,
         n2: ENodeId,
+        left: []const ENodeId,
+        closed: *const Closed,
     ) error{OutOfMemory}!?[]const Traversed {
         const adj = try self.routeAdj();
         const alloc = self.allocator();
@@ -1267,6 +1260,7 @@ pub const ExplainCtx = struct {
         }
         const dist = self.dijkstra.?.dist;
         @memset(dist, std.math.maxInt(usize));
+        for (left) |node| dist[node] = 0;
         const prev = self.dijkstra.?.prev;
         @memset(prev, null);
         var queue = std.PriorityQueue(WeightedItem, void, WeightedItem.order)
@@ -1279,13 +1273,14 @@ pub const ExplainCtx = struct {
             if (item.cost > dist[item.node]) continue;
             if (item.node == n2) break;
             for (adj[item.node].items) |re| {
+                if (re.age >= self.bound or closed.has(re.just, re.age)) continue;
                 const cost = item.cost + try self.edgeCost(re);
                 if (cost >= dist[re.to]) continue;
-                if (!self.edgeUsable(re.just)) continue;
                 dist[re.to] = cost;
                 prev[re.to] = .{
                     .from = item.node,
                     .just = re.just,
+                    .age = re.age,
                     .forward = re.forward,
                 };
                 seq += 1;
@@ -1299,6 +1294,7 @@ pub const ExplainCtx = struct {
             const link = prev[cursor].?;
             try route.append(alloc, .{
                 .just = link.just,
+                .age = link.age,
                 .forward = link.forward,
             });
             cursor = link.from;
@@ -1307,33 +1303,8 @@ pub const ExplainCtx = struct {
         return route.items;
     }
 
-    fn sameRoute(a: []const Traversed, b: []const Traversed) bool {
-        if (a.len != b.len) return false;
-        for (a, b) |x, y| {
-            if (x.forward != y.forward) return false;
-            if (!sameJust(x.just, y.just)) return false;
-        }
-        return true;
-    }
-
-    fn sameJust(a: Justification, b: Justification) bool {
-        if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
-        return switch (a) {
-            .rule => |r| r.rule_slot == b.rule.rule_slot and
-                r.from_node == b.rule.from_node and
-                r.to_node == b.rule.to_node,
-            .congruence => |c| c.left == b.congruence.left and
-                c.right == b.congruence.right,
-            .pool_equation => |eq| eq.pool_index ==
-                b.pool_equation.pool_index,
-            .splice => |sp| sp.from == b.splice.from and
-                sp.to == b.splice.to,
-            .image => |img| img.left == b.image.left and
-                img.right == b.image.right,
-        };
-    }
-
     /// Same top node: recursively align differing child representatives.
+    /// Emits nothing when it fails.
     fn alignChildren(
         self: *ExplainCtx,
         from: *const Term,
@@ -1346,8 +1317,10 @@ pub const ExplainCtx = struct {
         const partial = self.partials.contains(to);
         const slots = @constCast(to.children);
         var filled: u64 = 0;
+        const mark = self.steps.items.len;
         var done = false;
         defer if (!done) {
+            self.steps.shrinkRetainingCapacity(mark);
             for (slots, 0..) |*slot, idx| {
                 const bit = @as(u64, 1) << @intCast(idx);
                 if (filled & bit != 0) slot.* = free_slot;
@@ -1369,9 +1342,13 @@ pub const ExplainCtx = struct {
                     filled |= @as(u64, 1) << @intCast(idx);
                     continue;
                 }
-                if (self.partials.contains(tc.?) or
-                    !termEql(self.eg, from_child, tc.?))
-                {
+                const before = self.steps.items.len;
+                const same = if (self.partials.contains(tc.?))
+                    try self.explainTerms(from_child, tc.?, pos) and
+                        self.steps.items.len == before
+                else
+                    termEql(self.eg, from_child, tc.?);
+                if (!same) {
                     self.noteBlocked(self.blockedAt(from.node, blocked));
                     return false;
                 }
@@ -1433,7 +1410,7 @@ pub const ExplainCtx = struct {
         for (restrictions) |restriction| {
             const atom = self.restrictedAtom(term.node, restriction) orelse continue;
             const child = term.children[restriction.term_slot] orelse continue;
-            if (!self.termAvoidsAtoms(child, &.{atom})) return restriction;
+            if (!termAvoids(self.eg, child, &.{atom})) return restriction;
         }
         return null;
     }
@@ -1548,12 +1525,12 @@ pub const ExplainCtx = struct {
             },
             .rule, .ac_flatten, .image => {},
         }
-        if (!self.termAvoidsAtoms(step.before, self.lift_avoid.items) or
-            !self.termAvoidsAtoms(step.after, self.lift_avoid.items))
+        if (!termAvoids(self.eg, step.before, self.lift_avoid.items) or
+            !termAvoids(self.eg, step.after, self.lift_avoid.items))
         {
             for (self.lift_avoid.items, self.lift_avoid_origin.items) |atom, origin| {
-                if (!self.termAvoidsAtoms(step.before, &.{atom}) or
-                    !self.termAvoidsAtoms(step.after, &.{atom}))
+                if (!termAvoids(self.eg, step.before, &.{atom}) or
+                    !termAvoids(self.eg, step.after, &.{atom}))
                 {
                     self.noteBlocked(origin);
                     break;
@@ -1575,31 +1552,23 @@ pub const ExplainCtx = struct {
             .congruence => |congr| {
                 const u = if (edge.forward) congr.left else congr.right;
                 const v = if (edge.forward) congr.right else congr.left;
-                var aligned = current;
-                if (!nodeShapeEql(self.eg, aligned.node, u)) {
-                    const anchor = (try self.termForNode(u, 0)) orelse {
-                        return null;
-                    };
-                    if (!try self.explainTerms(aligned, anchor, pos)) {
-                        return null;
-                    }
-                    aligned = anchor;
-                }
+                if (!try self.standsFor(current, u)) return null;
                 // Congruent nodes share canonical shape (same head, same
                 // child classes, same bound atoms), so re-anchoring is
                 // free: the term tree is unchanged.
                 const reanchored = try self.allocator().create(Term);
-                reanchored.* = .{ .node = v, .children = aligned.children };
+                reanchored.* = .{ .node = v, .children = current.children };
                 return reanchored;
             },
             .rule => |rule_just| {
                 // A rule is only ever walked from its matched side to
-                // the side it wrote (see `processPath`).
+                // the side it wrote (see `walk`).
                 std.debug.assert(edge.forward);
                 const rule = self.rules[rule_just.rule_slot];
                 const pattern_in = rule.match_side;
                 const pattern_out = rule.target_side;
                 const needs_symm = rule.reversed;
+                const crossing = self.crossing.?;
                 const before_node = rule_just.from_node;
                 const after_node = rule_just.to_node;
 
@@ -1607,18 +1576,6 @@ pub const ExplainCtx = struct {
                     rule,
                     rule_just.subst,
                 );
-                // The rendering runs under the liftable masks first (see
-                // `liftableMasks`), then under the plain ones.
-                const mask_variants = [2]?[]const u32{
-                    try self.liftableMasks(
-                        rule,
-                        pattern_in,
-                        pattern_out,
-                        rule_just.subst,
-                        binder_masks,
-                    ),
-                    binder_masks,
-                };
                 // Bring the term into the pattern's fixed structure only;
                 // where the rule has a variable, what the chain shows
                 // stands.
@@ -1629,21 +1586,27 @@ pub const ExplainCtx = struct {
                     rule_just.subst,
                     current,
                 )) |target| {
-                    const entry_mark = self.steps.items.len;
                     if (try self.explainTerms(current, target, pos)) {
                         try self.concretize(target);
                         entered = target;
-                    } else {
-                        self.steps.shrinkRetainingCapacity(entry_mark);
                     }
                 }
-                const step_mark = self.steps.items.len;
-                var rendered: RenderedEndpoints = undefined;
+                const seed = if (entered.node == before_node or
+                    pattern_in == .binder) entered else null;
+                const lift_masks = if (crossing.landing != null)
+                    null
+                else
+                    try self.liftableMasks(
+                        rule,
+                        pattern_in,
+                        pattern_out,
+                        rule_just.subst,
+                        binder_masks,
+                    );
                 var masks = binder_masks;
-                for (mask_variants) |variant| {
-                    masks = variant orelse continue;
-                    self.steps.shrinkRetainingCapacity(step_mark);
-                    rendered = (try self.renderRuleEndpoints(
+                const rendered = for ([_]?[]const Mask{ lift_masks, binder_masks }) |choice| {
+                    masks = choice orelse continue;
+                    if (try self.renderRuleEndpoints(
                         rule,
                         pattern_in,
                         pattern_out,
@@ -1651,17 +1614,11 @@ pub const ExplainCtx = struct {
                         after_node,
                         rule_just.subst,
                         masks,
-                        if (entered.node == before_node or
-                            pattern_in == .binder) entered else null,
+                        seed,
                         rule_just.extension.len != 0,
-                    )) orelse continue;
-                    if (try self.explainTerms(entered, rendered.lhs, pos)) {
-                        break;
-                    }
+                    )) |rendered| break rendered;
                 } else return null;
-                const lhs = rendered.lhs;
-                const rhs = rendered.rhs;
-
+                // The bindings read the classes as the endpoints did.
                 const bindings = try self.allocator().alloc(
                     ?BindingValue,
                     rule.num_binders,
@@ -1687,6 +1644,11 @@ pub const ExplainCtx = struct {
                         .bound => |leaf| .{ .bound = leaf },
                     };
                 }
+                // The terms chosen may be younger than the edge.
+                self.bound = crossing.needed;
+                if (!try self.explainTerms(entered, rendered.lhs, pos)) return null;
+                const lhs = rendered.lhs;
+                const rhs = rendered.rhs;
                 const bag_info = rendered.bag_info;
                 // A conditional rule's premises are explained under the
                 // step's own bindings, so the premise lines state the
@@ -1694,7 +1656,7 @@ pub const ExplainCtx = struct {
                 const premises = (try self.explainPremises(
                     rule,
                     rule_just.premises,
-                    rule_just.fired_at,
+                    try self.premiseBound(rule_just.fired_at, bindings),
                     rule_just.subst,
                     masks,
                     bindings,
@@ -1718,10 +1680,12 @@ pub const ExplainCtx = struct {
                 // re-sort as unions land, so re-pair the seed-time children
                 // with their nodes' current member order first (children
                 // are kept verbatim — only the pairing moves).
-                const before = (try self.refreshSeedTerm(
+                const before = (try refreshTerm(
+                    self.eg,
                     if (edge.forward) eq.lhs else eq.rhs,
                 )) orelse return null;
-                const after = (try self.refreshSeedTerm(
+                const after = (try refreshTerm(
+                    self.eg,
                     if (edge.forward) eq.rhs else eq.lhs,
                 )) orelse return null;
                 if (!try self.explainTerms(current, before, pos)) {
@@ -1746,10 +1710,10 @@ pub const ExplainCtx = struct {
                 // are related, from what was known when the join was
                 // made: never from the join itself, nor from the
                 // congruence it gave the images afterwards.
-                const from = try self.birthTerm(
+                const from = try self.ownTerm(
                     if (edge.forward) img.left else img.right,
                 );
-                const to = try self.birthTerm(
+                const to = try self.ownTerm(
                     if (edge.forward) img.right else img.left,
                 );
                 const before = from.children[0] orelse return null;
@@ -1757,15 +1721,16 @@ pub const ExplainCtx = struct {
                 if (!try self.explainTerms(current, before, pos)) {
                     return null;
                 }
-                var child = try self.boundedCtx(img.fired_at);
-                if (!try child.explainTerms(from, to, &.{})) return null;
+                const steps = (try self.explainPremise(img.fired_at, from, to)) orelse {
+                    return null;
+                };
                 const premises = try self.allocator().alloc(Step.PremiseProof, 1);
                 premises[0] = .{
                     .kind = .equation,
                     .pool_index = 0,
                     .from = from,
                     .to = to,
-                    .steps = child.steps.items,
+                    .steps = steps,
                 };
                 if (!try self.appendStep(.{
                     .source = .image,
@@ -1781,29 +1746,10 @@ pub const ExplainCtx = struct {
         }
     }
 
-    /// A context for a proof of something that held when the union log
-    /// was `age_bound` long, standing where this one stands.
-    fn boundedCtx(self: *ExplainCtx, age_bound: u32) error{OutOfMemory}!ExplainCtx {
-        return .{
-            .eg = self.eg,
-            .rules = self.rules,
-            .opts = self.opts,
-            .age_bound = age_bound,
-            .destination_mode = self.destination_mode,
-            .in_flight = try self.in_flight.clone(self.allocator()),
-            .scope = try self.scope.clone(self.allocator()),
-        };
-    }
-
     /// Sub-explanations for a fired conditional rule's premises, one per
-    /// hypothesis. Each runs in a fresh context bounded by the firing's
-    /// union age (`fired_at`): the premise held BEFORE the rule fired, so
-    /// its proof may not route through the union the firing produced —
-    /// the final forest would otherwise happily prove a premise from its
-    /// own conclusion. Representatives still extract over the final
-    /// graph; an alignment that needs a younger edge fails the route and
-    /// the caller's route-level retries take over. Null when any premise
-    /// has no bounded explanation.
+    /// hypothesis. Each uses only what is older than the firing
+    /// (`fired_at`): the premise held BEFORE the rule fired. Null when any
+    /// premise has no such explanation.
     fn explainPremises(
         self: *ExplainCtx,
         rule: Rule,
@@ -1866,7 +1812,7 @@ pub const ExplainCtx = struct {
                     // The seeded term verbatim (re-paired for bag
                     // re-sorts): the lowering cites the entry's written
                     // formula, exactly as a pool-equation step does.
-                    from = (try self.refreshSeedTerm(fact.term)) orelse {
+                    from = (try refreshTerm(self.eg, fact.term)) orelse {
                         return null;
                     };
                     to = (try self.renderPremiseTerm(
@@ -1879,14 +1825,15 @@ pub const ExplainCtx = struct {
                 },
             }
             // The premise is proved where the step stands.
-            var child = try self.boundedCtx(fired_at);
-            if (!try child.explainTerms(from, to, &.{})) return null;
+            const steps = (try self.explainPremise(fired_at, from, to)) orelse {
+                return null;
+            };
             out[idx] = .{
                 .kind = premise.kind,
                 .pool_index = pool_index,
                 .from = from,
                 .to = to,
-                .steps = child.steps.items,
+                .steps = steps,
             };
         }
         return out;
@@ -1965,18 +1912,8 @@ pub const ExplainCtx = struct {
     ) error{OutOfMemory}!?*const Term {
         const anchor_node = if (forward) sp.from else sp.to;
         const result_node = if (forward) sp.to else sp.from;
-        var aligned = current;
-        if (!nodeShapeEql(self.eg, aligned.node, anchor_node)) {
-            const anchor = (try self.termForNode(anchor_node, 0)) orelse {
-                return null;
-            };
-            if (!try self.explainTerms(aligned, anchor, pos)) return null;
-            aligned = anchor;
-        }
-        const anchor_bag = switch (self.eg.nodes.items[aligned.node].node) {
-            .bag => |bag| bag,
-            else => return null,
-        };
+        if (!try self.standsFor(current, anchor_node)) return null;
+        const anchor_bag = try self.bagOf(current.node);
         if (forward) {
             // Nested -> flat. Pair the anchored children with the snapshot
             // members by class, rewrite each expanded child to its
@@ -1992,13 +1929,13 @@ pub const ExplainCtx = struct {
             var leaves: std.ArrayListUnmanaged(*const Term) = .empty;
             var leaf_roots: std.ArrayListUnmanaged(EClassId) = .empty;
             for (anchor_bag.members, 0..) |member, idx| {
-                const child = aligned.children[idx].?;
+                const child = current.children[idx].?;
                 const exp = sp.expansion[map[idx]] orelse {
                     children[idx] = child;
                     try leaves.append(self.allocator(), child);
                     try leaf_roots.append(
                         self.allocator(),
-                        self.eg.find(member),
+                        member,
                     );
                     continue;
                 };
@@ -2020,7 +1957,7 @@ pub const ExplainCtx = struct {
                 )) return null;
             }
             const nested = try self.allocator().create(Term);
-            nested.* = .{ .node = aligned.node, .children = children };
+            nested.* = .{ .node = current.node, .children = children };
             const flat = (try self.pairFlatChildren(
                 result_node,
                 leaves.items,
@@ -2039,9 +1976,9 @@ pub const ExplainCtx = struct {
         // Flat -> nested: rebuild the expansion trees, claiming the flat
         // children as leaves (terms are reused verbatim; only the
         // grouping changes).
-        const claimed = try self.allocator().alloc(bool, aligned.children.len);
+        const claimed = try self.allocator().alloc(bool, current.children.len);
         @memset(claimed, false);
-        const from_members = self.eg.nodes.items[sp.from].node.bag.members;
+        const from_members = (try self.bagOf(sp.from)).members;
         const map = (try self.pairSnapshot(
             from_members,
             sp.members,
@@ -2052,13 +1989,13 @@ pub const ExplainCtx = struct {
         );
         for (from_members, 0..) |member, idx| {
             children[idx] = if (sp.expansion[map[idx]]) |exp|
-                (try self.regroupExpansion(exp, aligned, claimed)) orelse {
+                (try self.regroupExpansion(exp, current, claimed)) orelse {
                     return null;
                 }
             else
                 (self.claimFlatLeaf(
-                    self.eg.find(member),
-                    aligned,
+                    member,
+                    current,
                     claimed,
                 )) orelse return null;
         }
@@ -2069,7 +2006,7 @@ pub const ExplainCtx = struct {
             .source = .ac_flatten,
             .needs_symm = false,
             .position = pos,
-            .before = aligned,
+            .before = current,
             .after = nested,
             .bindings = &.{},
         })) return null;
@@ -2091,10 +2028,9 @@ pub const ExplainCtx = struct {
         const used = try self.allocator().alloc(bool, snapshot.len);
         @memset(used, false);
         for (members, 0..) |member, idx| {
-            const root = self.eg.find(member);
             out[idx] = for (snapshot, 0..) |snap, j| {
                 if (used[j]) continue;
-                if (self.eg.find(snap) == root) break j;
+                if (self.knownOne(member, snap)) break j;
             } else return null;
             used[out[idx]] = true;
         }
@@ -2109,7 +2045,7 @@ pub const ExplainCtx = struct {
         self: *ExplainCtx,
         exp: *const SpliceExpansion,
     ) error{OutOfMemory}!?*const Term {
-        const members = self.eg.nodes.items[exp.node].node.bag.members;
+        const members = (try self.bagOf(exp.node)).members;
         const map = (try self.pairSnapshot(members, exp.members)) orelse {
             return null;
         };
@@ -2121,7 +2057,7 @@ pub const ExplainCtx = struct {
             children[idx] = if (exp.entries[map[idx]]) |deeper|
                 (try self.expansionTerm(deeper)) orelse return null
             else
-                (try self.memberTerm(member, 0)) orelse return null;
+                (try self.classTerm(member, 0)) orelse return null;
         }
         const term = try self.allocator().create(Term);
         term.* = .{ .node = exp.node, .children = children };
@@ -2137,7 +2073,7 @@ pub const ExplainCtx = struct {
         leaves: *std.ArrayListUnmanaged(*const Term),
         leaf_roots: *std.ArrayListUnmanaged(EClassId),
     ) error{OutOfMemory}!bool {
-        const members = self.eg.nodes.items[exp.node].node.bag.members;
+        const members = (try self.bagOf(exp.node)).members;
         const map = (try self.pairSnapshot(
             members,
             exp.members,
@@ -2154,7 +2090,7 @@ pub const ExplainCtx = struct {
                 try leaves.append(self.allocator(), term.children[idx].?);
                 try leaf_roots.append(
                     self.allocator(),
-                    self.eg.find(member),
+                    member,
                 );
             }
         }
@@ -2169,7 +2105,7 @@ pub const ExplainCtx = struct {
         leaves: []const *const Term,
         leaf_roots: []const EClassId,
     ) error{OutOfMemory}!?*const Term {
-        const flat_members = self.eg.nodes.items[flat_node].node.bag.members;
+        const flat_members = (try self.bagOf(flat_node)).members;
         if (flat_members.len != leaves.len) return null;
         const children = try self.allocator().alloc(
             ?*const Term,
@@ -2179,7 +2115,7 @@ pub const ExplainCtx = struct {
         for (leaves, leaf_roots) |leaf, root| {
             const slot = for (flat_members, 0..) |member, idx| {
                 if (children[idx] != null) continue;
-                if (self.eg.find(member) == root) break idx;
+                if (self.knownOne(member, root)) break idx;
             } else return null;
             children[slot] = leaf;
         }
@@ -2199,7 +2135,7 @@ pub const ExplainCtx = struct {
         // Children parallel the node's CURRENT member order, as every
         // other term over it does (member lists re-sort as unions land;
         // the snapshot only classifies which members expanded).
-        const members = self.eg.nodes.items[exp.node].node.bag.members;
+        const members = (try self.bagOf(exp.node)).members;
         const map = (try self.pairSnapshot(members, exp.members)) orelse {
             return null;
         };
@@ -2214,7 +2150,7 @@ pub const ExplainCtx = struct {
                 }
             else
                 (self.claimFlatLeaf(
-                    self.eg.find(member),
+                    member,
                     flat,
                     claimed,
                 )) orelse return null;
@@ -2230,10 +2166,10 @@ pub const ExplainCtx = struct {
         flat: *const Term,
         claimed: []bool,
     ) ?*const Term {
-        const members = self.eg.nodes.items[flat.node].node.bag.members;
+        const members = (self.bagOf(flat.node) catch return null).members;
         for (members, 0..) |member, idx| {
             if (claimed[idx]) continue;
-            if (self.eg.find(member) != root) continue;
+            if (!self.knownOne(member, root)) continue;
             claimed[idx] = true;
             return flat.children[idx].?;
         }
@@ -2260,8 +2196,8 @@ pub const ExplainCtx = struct {
     /// default rendering of such a side: the anchored rendering keeps
     /// the chain in node-identity lockstep, while every off-anchor
     /// endpoint costs an alignment route — rendering bare-binder sides
-    /// this way unconditionally exhausts the route budget on the Cardano
-    /// substitution regression (`ring_tests`).
+    /// this way unconditionally lengthens the Cardano substitution
+    /// (`ring_tests`).
     fn bareBinderSide(
         self: *ExplainCtx,
         node_id: ENodeId,
@@ -2284,6 +2220,17 @@ pub const ExplainCtx = struct {
             else => &.{},
         };
         return .{ .term = term, .matched = matched };
+    }
+
+    /// The extension a rendered rule endpoint states: what a bag side
+    /// leaves unmatched; nothing for any other side.
+    fn extensionOf(
+        self: *ExplainCtx,
+        term: *const Term,
+        matched: []const u32,
+    ) ![]EClassId {
+        if (self.eg.nodes.items[term.node].node != .bag) return &.{};
+        return try self.leftoverRoots(term, matched);
     }
 
     /// Multiset of member class roots a rendered bag side leaves
@@ -2310,8 +2257,8 @@ pub const ExplainCtx = struct {
 
     /// Render both endpoints of a rule edge, each anchored at the edge's
     /// exact recorded node (bag endpoints because the extension members
-    /// live there; tree endpoints so edge processing stays in node-identity
-    /// lockstep with the forest path — see `renderEndpointAt`). Rendering
+    /// live there; tree endpoints so the chain stays on the nodes of its
+    /// route — see `renderEndpointAt`). Rendering
     /// runs to a fixpoint over the binder overrides: a residual claim on
     /// one endpoint fixes the binder's term, and every other rendering of
     /// that binder must then be redone against it.
@@ -2333,25 +2280,28 @@ pub const ExplainCtx = struct {
         );
         @memset(overrides, null);
         // Seed binder overrides from the chain's in-hand term: rendering
-        // a binding via its class representative can pick a member from
-        // ELSEWHERE in the chain when the binding's class merged into the
-        // chain's own class (vacuous rewrites like `x + 0 = x` or
-        // `sb x e a = e` union a node with its own child class), and the
-        // resulting child obligation re-poses the alignment in flight —
-        // a cycle the active-guard then kills. The in-hand subterm is
-        // already rendered, mask-checked here, and denotes the same
-        // class, so pinning it keeps the whole edge in lockstep with the
-        // chain, exactly as node anchoring does for the endpoints.
+        // a binding by its class's smallest term would have the chain
+        // rewrite its own subterm to that first. The in-hand subterm
+        // denotes the same class, so the rule may be applied to it as it
+        // stands.
         //
         // Where the binder sits inside the matched side, its seed is the
         // chain's own subterm and costs nothing: the step's left side is
         // then the term in hand. A written side that is the bare binder
         // is different: the step's result is the seed itself, and the
         // chain goes on from the node the firing wrote. The seed must be
-        // that node without a union under explanation, or the step
-        // cannot connect (see `in_flight`).
+        // known to be that node, or the step cannot connect.
+        if (self.crossing.?.landing) |term| {
+            try self.seedOverridesFromTerm(
+                pattern_out,
+                term,
+                subst,
+                binder_masks,
+                overrides,
+            );
+        }
         if (seed) |term| {
-            self.seedOverridesFromTerm(
+            try self.seedOverridesFromTerm(
                 pattern_in,
                 term,
                 subst,
@@ -2428,49 +2378,52 @@ pub const ExplainCtx = struct {
                 // Both endpoints must state the same extension: the
                 // lowering rejoins the before side's leftovers onto the
                 // rule instance and expects the after side to be exactly
-                // that. A bare-binder side of an extension-free firing
-                // that disagrees renders as the binding itself instead
-                // (see `bareBinderSide`), and the invariant is checked
-                // again on the result; any remaining disagreement is an
-                // unexplainable edge.
-                if (before_is_bag and after_is_bag) {
-                    var agree = std.mem.eql(
-                        EClassId,
-                        try self.leftoverRoots(lhs, matched_before),
-                        try self.leftoverRoots(rhs, matched_after),
-                    );
-                    if (!agree and !has_extension) {
-                        if (pattern_out == .binder) {
-                            const side = (try self.bareBinderSide(
-                                after_node,
-                                pattern_out.binder,
-                                subst,
-                                binder_masks,
-                            )) orelse return null;
-                            rhs = side.term;
-                            matched_after = side.matched;
-                        } else if (pattern_in == .binder) {
-                            const side = (try self.bareBinderSide(
-                                before_node,
-                                pattern_in.binder,
-                                subst,
-                                binder_masks,
-                            )) orelse return null;
-                            lhs = side.term;
-                            matched_before = side.matched;
-                        }
-                        agree = std.mem.eql(
-                            EClassId,
-                            try self.leftoverRoots(lhs, matched_before),
-                            try self.leftoverRoots(rhs, matched_after),
-                        );
+                // that. An endpoint that is not a bag states none, so
+                // the other must cover its bag whole. A bare-binder side
+                // of an extension-free firing that disagrees renders as
+                // the binding itself instead (see `bareBinderSide`), and
+                // the invariant is checked again on the result; any
+                // remaining disagreement is an unexplainable edge.
+                var agree = std.mem.eql(
+                    EClassId,
+                    try self.extensionOf(lhs, matched_before),
+                    try self.extensionOf(rhs, matched_after),
+                );
+                if (!agree and !has_extension) {
+                    if (pattern_out == .binder) {
+                        const side = (try self.bareBinderSide(
+                            after_node,
+                            pattern_out.binder,
+                            subst,
+                            binder_masks,
+                        )) orelse return null;
+                        rhs = side.term;
+                        matched_after = side.matched;
+                    } else if (pattern_in == .binder) {
+                        const side = (try self.bareBinderSide(
+                            before_node,
+                            pattern_in.binder,
+                            subst,
+                            binder_masks,
+                        )) orelse return null;
+                        lhs = side.term;
+                        matched_before = side.matched;
                     }
-                    if (!agree) return null;
+                    agree = std.mem.eql(
+                        EClassId,
+                        try self.extensionOf(lhs, matched_before),
+                        try self.extensionOf(rhs, matched_after),
+                    );
                 }
-                bag_info = .{
-                    .matched_before = matched_before,
-                    .matched_after = matched_after,
-                };
+                if (!agree) return null;
+                // A bare-binder side may have left no bag to step in.
+                const nodes = self.eg.nodes.items;
+                if (nodes[lhs.node].node == .bag or nodes[rhs.node].node == .bag) {
+                    bag_info = .{
+                        .matched_before = matched_before,
+                        .matched_after = matched_after,
+                    };
+                }
             } else {
                 lhs = (try self.renderEndpointAt(
                     before_node,
@@ -2521,7 +2474,7 @@ pub const ExplainCtx = struct {
             }
             if (atoms.items.len == 0) continue;
             std.mem.sort(LeafId, atoms.items, {}, std.sort.asc(LeafId));
-            masks[slot] = try self.internMask(atoms.items);
+            masks[slot] = try self.history.internMask(atoms.items);
         }
         return masks;
     }
@@ -2541,7 +2494,7 @@ pub const ExplainCtx = struct {
         subst: []const ?Child,
         binder_masks: []const u32,
     ) !?[]const u32 {
-        if (!self.prefer_liftable or self.eg.congr_restrictions.count() == 0) {
+        if (self.eg.congr_restrictions.count() == 0) {
             return null;
         }
         const extra = try self.allocator().alloc(
@@ -2554,12 +2507,12 @@ pub const ExplainCtx = struct {
         var masks: ?[]u32 = null;
         for (extra, 0..) |*atoms, slot| {
             if (atoms.items.len == 0) continue;
-            for (self.maskAtoms(binder_masks[slot])) |atom| {
+            for (self.history.maskAtoms(binder_masks[slot])) |atom| {
                 if (maskContains(atoms.items, atom)) continue;
                 try atoms.append(self.allocator(), atom);
             }
             std.mem.sort(LeafId, atoms.items, {}, std.sort.asc(LeafId));
-            const mask_id = try self.internMask(atoms.items);
+            const mask_id = try self.history.internMask(atoms.items);
             if (mask_id == binder_masks[slot]) continue;
             if (masks == null) {
                 masks = try self.allocator().dupe(u32, binder_masks);
@@ -2635,7 +2588,7 @@ pub const ExplainCtx = struct {
         allow_leftover: bool,
         whole: bool,
     ) error{OutOfMemory}!?RenderedBag {
-        const bag = self.eg.nodes.items[bag_node].node.bag;
+        const bag = try self.bagOf(bag_node);
         var flat: std.ArrayListUnmanaged(TemplateExpr) = .empty;
         try self.eg.flattenPattern(self.allocator(), bag.term_id, pattern, &flat);
         const children = try self.allocator().alloc(
@@ -2644,11 +2597,10 @@ pub const ExplainCtx = struct {
         );
         @memset(children, null);
         var matched: std.ArrayListUnmanaged(u32) = .empty;
-        const bag_root = self.eg.find(self.eg.nodes.items[bag_node].class);
         for (flat.items, 0..) |pm, pm_idx| {
             if (!try self.claimBagMembers(
                 bag,
-                bag_root,
+                bag_node,
                 children,
                 &matched,
                 pm,
@@ -2663,7 +2615,7 @@ pub const ExplainCtx = struct {
         for (children, bag.members) |*child, member| {
             if (child.* != null) continue;
             if (!allow_leftover) return null;
-            child.* = (try self.memberTerm(member, 0)) orelse return null;
+            child.* = (try self.classTerm(member, 0)) orelse return null;
         }
         const term = try self.allocator().create(Term);
         term.* = .{ .node = bag_node, .children = children };
@@ -2676,7 +2628,7 @@ pub const ExplainCtx = struct {
     fn claimBagMembers(
         self: *ExplainCtx,
         bag: ENode.Bag,
-        bag_root: EClassId,
+        bag_node: ENodeId,
         children: []?*const Term,
         matched: *std.ArrayListUnmanaged(u32),
         pm: TemplateExpr,
@@ -2685,83 +2637,68 @@ pub const ExplainCtx = struct {
         reserve: usize,
         whole: bool,
     ) error{OutOfMemory}!bool {
-        const inst = (try self.eg.instantiate(pm, subst)) orelse {
-            return false;
+        // A structured member is matched against the bag's own members:
+        // the first that shows the pattern.
+        const binder = switch (pm) {
+            .binder => |b| b,
+            .app => {
+                for (bag.members, children, 0..) |member, *child, idx| {
+                    if (child.* != null) continue;
+                    child.* = (try self.renderPattern(
+                        member,
+                        pm,
+                        subst,
+                        binder_masks,
+                    )) orelse continue;
+                    try matched.append(self.allocator(), @intCast(idx));
+                    return true;
+                }
+                return false;
+            },
         };
-        const root = self.eg.find(inst.class);
+        const class = switch (subst[binder] orelse return false) {
+            .class => |class| class,
+            .bound => |leaf| self.eg.leaf_classes.get(leaf) orelse return false,
+        };
         // A binder bound to the enclosing bag's own class is ambiguous
         // between the bag's self member (a self-containing node after a
         // cancellation: `-q = 3uv² + vp + 0 + (-q)`) and a sub-bag that
         // denotes the class. When the firing carried no extension the
         // pattern covers the whole bag, so the sub-bag decompositions
         // come first and the self member is the fallback.
-        const self_member_last = pm == .binder and whole and
-            root == bag_root;
+        const self_member_last = whole and
+            self.eg.sameClass(class, self.eg.nodes.items[bag_node].class);
         if (self_member_last) {
             if (try self.claimResidualBinder(
                 bag,
                 children,
                 matched,
-                pm.binder,
+                binder,
                 binder_masks,
                 reserve,
-                root,
+                class,
             )) return true;
         }
         for (bag.members, 0..) |member, idx| {
             if (children[idx] != null) continue;
-            if (self.eg.find(member) != root) continue;
-            children[idx] = switch (pm) {
-                .binder => |b| (try self.binderTerm(
-                    b,
-                    subst,
-                    binder_masks,
-                )) orelse return false,
-                .app => (try self.renderPattern(
-                    root,
-                    pm,
-                    subst,
-                    binder_masks,
-                )) orelse return false,
-            };
+            if (!self.knownOne(member, class)) continue;
+            children[idx] = (try self.binderTerm(
+                binder,
+                subst,
+                binder_masks,
+            )) orelse return false;
             try matched.append(self.allocator(), @intCast(idx));
             return true;
-        }
-        // Structured member whose re-instantiated class matches nothing:
-        // instantiation canonicalizes with TODAY's splice state, which can
-        // diverge from the fire-time state — a rule target that minted a
-        // nested same-head sum spliced it away when the inner class was
-        // bag-only, but by explain time that class has folded to a value
-        // (gained a non-bag node, exempting it from splicing), so the
-        // fresh interning lands in a class the union never touched. Fall
-        // back to structure-matching the pattern against the recorded
-        // members themselves.
-        if (pm == .app) {
-            for (bag.members, 0..) |member, idx| {
-                if (children[idx] != null) continue;
-                const member_root = self.eg.find(member);
-                if (try self.renderPattern(
-                    member_root,
-                    pm,
-                    subst,
-                    binder_masks,
-                )) |term| {
-                    children[idx] = term;
-                    try matched.append(self.allocator(), @intCast(idx));
-                    return true;
-                }
-            }
-            return false;
         }
         if (self_member_last) return false;
         return try self.claimResidualBinder(
             bag,
             children,
             matched,
-            pm.binder,
+            binder,
             binder_masks,
             reserve,
-            root,
+            class,
         );
     }
 
@@ -2780,7 +2717,7 @@ pub const ExplainCtx = struct {
         binder: usize,
         binder_masks: []const u32,
         reserve: usize,
-        root: EClassId,
+        class: EClassId,
     ) error{OutOfMemory}!bool {
         const mask_id = binder_masks[binder];
         if (self.rule_binder_terms) |overrides| {
@@ -2788,7 +2725,7 @@ pub const ExplainCtx = struct {
                 return try self.claimTermMembers(bag, children, matched, term);
             }
         }
-        const class_members = self.eg.class_index.get(root) orelse {
+        const class_members = self.eg.class_index.get(self.eg.find(class)) orelse {
             return false;
         };
         // Every later pattern member still needs a slot: a sub-bag that
@@ -2800,10 +2737,9 @@ pub const ExplainCtx = struct {
             if (child == null) unclaimed += 1;
         }
         candidate: for (class_members.items) |cand_id| {
-            const sub = switch (self.eg.nodes.items[cand_id].node) {
-                .bag => |sub| sub,
-                else => continue,
-            };
+            if (self.eg.nodes.items[cand_id].born != .bag) continue;
+            if (!self.knownIn(cand_id, class)) continue;
+            const sub = try self.bagOf(cand_id);
             if (sub.term_id != bag.term_id) continue;
             if (sub.members.len + reserve > unclaimed) continue;
             const mark = matched.items.len;
@@ -2812,12 +2748,11 @@ pub const ExplainCtx = struct {
                 sub.members.len,
             );
             for (sub.members, 0..) |sub_member, sub_idx| {
-                const sub_root = self.eg.find(sub_member);
                 var claimed = false;
                 for (bag.members, 0..) |member, idx| {
                     if (children[idx] != null) continue;
-                    if (self.eg.find(member) != sub_root) continue;
-                    const term = (try self.memberTerm(
+                    if (!self.knownOne(member, sub_member)) continue;
+                    const term = (try self.classTerm(
                         sub_member,
                         mask_id,
                     )) orelse return false;
@@ -2854,17 +2789,14 @@ pub const ExplainCtx = struct {
         matched: *std.ArrayListUnmanaged(u32),
         term: *const Term,
     ) error{OutOfMemory}!bool {
-        const sub = switch (self.eg.nodes.items[term.node].node) {
-            .bag => |sub| sub,
-            else => return false,
-        };
+        if (self.eg.nodes.items[term.node].born != .bag) return false;
+        const sub = try self.bagOf(term.node);
         if (sub.term_id != bag.term_id) return false;
         for (sub.members, term.children) |sub_member, sub_child| {
-            const sub_root = self.eg.find(sub_member);
             var claimed = false;
             for (bag.members, 0..) |member, idx| {
                 if (children[idx] != null) continue;
-                if (self.eg.find(member) != sub_root) continue;
+                if (!self.knownOne(member, sub_member)) continue;
                 children[idx] = sub_child.?;
                 try matched.append(self.allocator(), @intCast(idx));
                 claimed = true;
@@ -2891,14 +2823,14 @@ pub const ExplainCtx = struct {
                 return try self.binderTerm(binder_idx, subst, binder_masks);
             },
             .app => {
-                const root = self.eg.find(class);
-                const members = self.eg.class_index.get(root) orelse {
+                const members = self.eg.class_index.get(self.eg.find(class)) orelse {
                     return null;
                 };
                 for (members.items) |member_id| {
+                    if (!self.knownIn(member_id, class)) continue;
                     // `cod x` and `cod y` both instantiate `cod f` at
-                    // `f := y` once `x = y`, but while `x = y` is under
-                    // explanation only the one built over `y` does.
+                    // `f := y` once `x = y`, but before that only the one
+                    // built over `y` does.
                     if (!self.bornInstance(member_id, pattern, subst)) {
                         continue;
                     }
@@ -2928,7 +2860,7 @@ pub const ExplainCtx = struct {
             .app => |app| app,
             .binder => return null,
         };
-        const member = switch (self.eg.nodes.items[node_id].node) {
+        const member = switch (self.eg.nodes.items[node_id].born) {
             .app => |app| app,
             .leaf => return null,
             .bag => |member_bag| {
@@ -3010,13 +2942,8 @@ pub const ExplainCtx = struct {
     }
 
     /// Render a rule-edge endpoint anchored at the edge's exact recorded
-    /// node. Anchoring keeps the running term's node identity in lockstep
-    /// with the explanation-forest vertices, so every bridge call in edge
-    /// processing short-circuits through its shape-equal fast path and
-    /// descends only into strictly smaller children — the whole-term
-    /// re-anchors that diverge on self-containing classes stay dead. Falls
-    /// back to class-anchored rendering when the exact node cannot
-    /// instantiate the pattern (the pre-anchoring behavior).
+    /// node, which keeps the chain on the nodes of its route. Where that
+    /// node cannot instantiate the pattern, another of its class does.
     fn renderEndpointAt(
         self: *ExplainCtx,
         node_id: ENodeId,
@@ -3052,8 +2979,8 @@ pub const ExplainCtx = struct {
                 // rendered with it — the render fixpoint only detects
                 // fill-count growth, not overwrites — and the citation
                 // would pair endpoints from two different members of the
-                // binding's class. Anchor drift costs the caller a
-                // residual re-alignment, which processPath handles.
+                // binding's class. The caller then goes on from
+                // another node than the recorded one (see `walk`).
                 if (self.rule_binder_terms) |overrides| {
                     if (overrides[b] != null) return rep;
                 }
@@ -3062,7 +2989,7 @@ pub const ExplainCtx = struct {
                 // folds the compound away): anchor at the vertex and pin
                 // the binder override so the step's citation renders the
                 // same term everywhere in this edge.
-                const anchored = (try self.termForNode(
+                const anchored = (try self.history.termOfNode(
                     node_id,
                     binder_masks[b],
                 )) orelse return rep;
@@ -3078,7 +3005,7 @@ pub const ExplainCtx = struct {
     /// term-position binder's first structural occurrence as its
     /// edge-scoped override — provided the subterm satisfies the
     /// binder's avoid-mask (a mask-violating subterm falls back to the
-    /// class representative, which `ensureExtraction` mask-filters).
+    /// class's smallest term without the variables masked).
     /// Bound-position and already-pinned binders are skipped; a shape
     /// mismatch (spliced bag, drifted representative) skips silently.
     fn seedOverridesFromTerm(
@@ -3088,7 +3015,7 @@ pub const ExplainCtx = struct {
         subst: []const ?Child,
         binder_masks: []const u32,
         overrides: []?*const Term,
-    ) void {
+    ) error{OutOfMemory}!void {
         switch (pattern) {
             .binder => |b| {
                 if (overrides[b] != null) return;
@@ -3099,12 +3026,9 @@ pub const ExplainCtx = struct {
                 // sit in a different class than the recorded binding —
                 // harvesting it would make the citation a different
                 // (wrong) instance. Only class-consistent subterms pin.
-                const term_root = self.eg.find(
-                    self.eg.nodes.items[term.node].class,
-                );
-                if (self.eg.find(binding.class) != term_root) return;
-                const atoms = self.maskAtoms(binder_masks[b]);
-                if (!self.termAvoidsAtoms(term, atoms)) return;
+                if (!try self.holdsIn(term, binding.class)) return;
+                const atoms = self.history.maskAtoms(binder_masks[b]);
+                if (!termAvoids(self.eg, term, atoms)) return;
                 overrides[b] = term;
             },
             .app => |app| {
@@ -3115,7 +3039,7 @@ pub const ExplainCtx = struct {
                         if (app.args.len != term.children.len) return;
                         for (app.args, term.children) |arg, maybe_child| {
                             const child = maybe_child orelse continue;
-                            self.seedOverridesFromTerm(
+                            try self.seedOverridesFromTerm(
                                 arg,
                                 child,
                                 subst,
@@ -3128,42 +3052,6 @@ pub const ExplainCtx = struct {
                 }
             },
         }
-    }
-
-    /// Whether a rendered term's denotation avoids every listed atom,
-    /// counting declared leaf dependencies (`leafAvoids`).
-    fn termAvoidsAtoms(
-        self: *const ExplainCtx,
-        term: *const Term,
-        atoms: []const LeafId,
-    ) bool {
-        if (atoms.len == 0) return true;
-        switch (self.eg.nodes.items[term.node].node) {
-            .leaf => |leaf| {
-                for (atoms) |atom| {
-                    if (!self.eg.leafAvoids(leaf, atom)) return false;
-                }
-            },
-            .app => |app| {
-                for (app.children) |child| {
-                    if (child != .bound) continue;
-                    for (atoms) |atom| {
-                        if (child.bound == atom) return false;
-                    }
-                }
-                for (term.children) |maybe_child| {
-                    const child = maybe_child orelse continue;
-                    if (!self.termAvoidsAtoms(child, atoms)) return false;
-                }
-            },
-            .bag => {
-                for (term.children) |maybe_child| {
-                    const child = maybe_child orelse return false;
-                    if (!self.termAvoidsAtoms(child, atoms)) return false;
-                }
-            },
-        }
-        return true;
     }
 
     /// The rendering of rule binder `b` under the current edge: the
@@ -3182,57 +3070,6 @@ pub const ExplainCtx = struct {
         return try self.bindingTerm(binding, binder_masks[b]);
     }
 
-    /// Whether two nodes may be taken as one class: the forest path
-    /// between them is unique, and it must cross no union under
-    /// explanation (`in_flight`) nor, under an age bound, a younger edge.
-    /// With nothing in flight and no bound every same-class pair
-    /// qualifies and the forest is not consulted.
-    fn knownJoined(self: *const ExplainCtx, n1: ENodeId, n2: ENodeId) bool {
-        if (self.in_flight.items.len == 0 and self.age_bound == null) {
-            return true;
-        }
-        const parents = self.eg.expl_parent.items;
-        var a = n1;
-        while (true) {
-            var b = n2;
-            while (true) {
-                if (a == b) return true;
-                const edge = parents[b] orelse break;
-                if (!self.edgeKnown(edge.age)) break;
-                b = edge.to;
-            }
-            const edge = parents[a] orelse return false;
-            if (!self.edgeKnown(edge.age)) return false;
-            a = edge.to;
-        }
-    }
-
-    fn edgeKnown(self: *const ExplainCtx, age: u32) bool {
-        if (!self.edgeInAge(age)) return false;
-        return std.mem.indexOfScalar(u32, self.in_flight.items, age) == null;
-    }
-
-    /// The union that made two nodes one class: the youngest edge on the
-    /// forest path between them. Null for unconnected nodes.
-    fn joinAge(self: *const ExplainCtx, n1: ENodeId, n2: ENodeId) ?u32 {
-        const parents = self.eg.expl_parent.items;
-        var a = n1;
-        var a_age: u32 = 0;
-        while (true) {
-            var b = n2;
-            var b_age: u32 = 0;
-            while (true) {
-                if (a == b) return @max(a_age, b_age);
-                const edge = parents[b] orelse break;
-                b_age = @max(b_age, edge.age);
-                b = edge.to;
-            }
-            const edge = parents[a] orelse return null;
-            a_age = @max(a_age, edge.age);
-            a = edge.to;
-        }
-    }
-
     /// Whether two shape-equal application terms may be aligned child
     /// by child: every pair of children may be taken as one class. Bags
     /// pair members their own way and always may.
@@ -3248,8 +3085,7 @@ pub const ExplainCtx = struct {
             const b = maybe_b orelse continue;
             if (b == free_slot) {
                 // Free at `to`: what `from` shows must be a member of
-                // the class `to` was built over, without the union under
-                // explanation.
+                // the class `to` was built over.
                 const born = switch (self.eg.nodes.items[to.node].born) {
                     .app => |app| app,
                     .leaf, .bag => return false,
@@ -3311,84 +3147,6 @@ pub const ExplainCtx = struct {
         }
     }
 
-    /// Whether a route may cross an edge. A congruence says two nodes are
-    /// equal because their children are; when a pair of children is one
-    /// class only through a union under explanation, crossing it would
-    /// assume what is being proved (`(g ∘ f) ∘ x` and `(g ∘ f) ∘ y` on
-    /// the way from `x` to `y`).
-    fn edgeUsable(self: *const ExplainCtx, just: Justification) bool {
-        const congr = switch (just) {
-            .congruence => |congr| congr,
-            .rule, .pool_equation, .splice, .image => return true,
-        };
-        if (self.imagesJoinedArguments(congr.left, congr.right)) return false;
-        if (self.in_flight.items.len == 0 and self.age_bound == null) {
-            return true;
-        }
-        const left = switch (self.eg.nodes.items[congr.left].born) {
-            .app => |app| app,
-            .leaf, .bag => return true,
-        };
-        const right = switch (self.eg.nodes.items[congr.right].born) {
-            .app => |app| app,
-            .leaf, .bag => return true,
-        };
-        if (left.children.len != right.children.len) return true;
-        for (left.children, right.children) |a, b| {
-            if (a != .class or b != .class) continue;
-            if (!self.knownJoined(
-                self.eg.class_node.items[a.class],
-                self.eg.class_node.items[b.class],
-            )) return false;
-        }
-        return true;
-    }
-
-    /// Whether `node` may be taken as a member of `class` (a class id as
-    /// a rule match recorded it).
-    fn knownIn(self: *const ExplainCtx, node: ENodeId, class: EClassId) bool {
-        return self.knownJoined(node, self.eg.class_node.items[class]);
-    }
-
-    /// A node as it was first built: its head over the creating nodes of
-    /// the classes it was built over, all the way down. Every part of
-    /// this term existed, in these classes, when the node was inserted.
-    /// A bag keeps its members for life and renders as usual.
-    fn birthTerm(
-        self: *ExplainCtx,
-        node_id: ENodeId,
-    ) error{OutOfMemory}!*const Term {
-        if (self.birth_terms.get(node_id)) |term| return term;
-        const children: []?*const Term = switch (self.eg.nodes.items[node_id].born) {
-            .leaf => &.{},
-            .bag => {
-                if (try self.termForNode(node_id, 0)) |term| return term;
-                const bare = try self.allocator().create(Term);
-                bare.* = .{ .node = node_id, .children = &.{} };
-                return bare;
-            },
-            .app => |app| blk: {
-                const children = try self.allocator().alloc(
-                    ?*const Term,
-                    app.children.len,
-                );
-                for (app.children, children) |child, *out| {
-                    out.* = switch (child) {
-                        .bound => null,
-                        .class => |c| try self.birthTerm(
-                            self.eg.class_node.items[c],
-                        ),
-                    };
-                }
-                break :blk children;
-            },
-        };
-        const term = try self.allocator().create(Term);
-        term.* = .{ .node = node_id, .children = children };
-        try self.birth_terms.put(self.allocator(), node_id, term);
-        return term;
-    }
-
     /// Whether an application node's binder arguments, as the node was
     /// built, may be taken as members of their bindings' classes.
     fn bornInstance(
@@ -3431,25 +3189,7 @@ pub const ExplainCtx = struct {
         mask_id: u32,
     ) error{OutOfMemory}!?*const Term {
         switch (binding) {
-            .class => |c| {
-                if (self.route_targets.contains(self.eg.find(c))) {
-                    return try self.memberTerm(c, mask_id);
-                }
-                const rep = try self.classTerm(c, mask_id);
-                if (rep) |term| {
-                    if (self.knownIn(term.node, c)) return rep;
-                }
-                // The representative is in the binding's class only
-                // through a union under explanation (`in_flight`):
-                // aligning the chain onto the instance it states would
-                // need the very equation under proof. The class's
-                // creating node is in it without that union.
-                const born = try self.birthTerm(self.eg.class_node.items[c]);
-                if (self.termAvoidsAtoms(born, self.maskAtoms(mask_id))) {
-                    return born;
-                }
-                return rep;
-            },
+            .class => |class| return try self.classTerm(class, mask_id),
             .bound => |leaf| {
                 const node_id = (try self.eg.lookupNode(
                     .{ .leaf = leaf },

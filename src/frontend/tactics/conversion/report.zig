@@ -105,6 +105,13 @@ fn writeConversionDetail(
                     blocked.bound, blocked.rule,
                 },
             );
+        } else if (result.chain_unwritten) {
+            try w.writeAll(
+                "a conversion proving this goal was found and a proof " ++
+                    "chain extracted from it, but the chain could not be " ++
+                    "written out as proof lines. This is a limit of " ++
+                    "conversion?, not of the theory.",
+            );
         } else {
             try w.writeAll(
                 "a conversion proving this goal was found, but a proof " ++

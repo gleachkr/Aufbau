@@ -45,6 +45,7 @@ const TemplateExpr = @import("../../rules.zig").TemplateExpr;
 
 const alpha_mod = @import("egraph/alpha.zig");
 const explain_mod = @import("egraph/explain.zig");
+const History = @import("egraph/history.zig").History;
 const bag_index = @import("egraph/bag_index.zig");
 const scan_cache = @import("egraph/scan_cache.zig");
 const AlphaInstance = alpha_mod.AlphaInstance;
@@ -54,6 +55,7 @@ const AlphaInstance = alpha_mod.AlphaInstance;
 pub const Term = explain_mod.Term;
 pub const termEql = explain_mod.termEql;
 pub const BindingValue = explain_mod.BindingValue;
+const HistoryStamp = struct { clock: u32, nodes: usize, alt_edges: usize };
 pub const Step = explain_mod.Step;
 pub const ExplainOptions = explain_mod.ExplainOptions;
 
@@ -254,8 +256,8 @@ pub const Justification = union(enum) {
         /// Discharge records parallel to the rule's `premises` (empty for
         /// an unconditional rule).
         premises: []const PremiseJust = &.{},
-        /// The union-log length when this rule fired. A premise was
-        /// established BEFORE the firing, so its sub-explanation may use
+        /// The clock when this rule fired. A premise was established
+        /// BEFORE the firing, so its sub-explanation may use
         /// only edges of age below this — never the union it justifies,
         /// nor anything later.
         fired_at: u32 = 0,
@@ -295,8 +297,8 @@ pub const Justification = union(enum) {
         /// built over: the two joined terms.
         left_arg: ENodeId,
         right_arg: ENodeId,
-        /// The union-log length when the join was made. The images were
-        /// one class before it, so the proof that they are uses only
+        /// The clock when the join was made. The images were one class
+        /// before it, so the proof that they are uses only
         /// edges of age below this (as a rule premise does).
         fired_at: u32,
     },
@@ -391,13 +393,13 @@ pub const ExplEdge = struct {
     /// True when the justification's semantic direction (endpoint a -> b)
     /// runs child -> parent along this link.
     forward: bool,
-    /// Index of the union that recorded this edge (its position in
-    /// `unions`); premise sub-explanations are age-bounded by it.
+    /// The clock (`EGraph.clock`) when this edge was recorded: what it
+    /// rests on was known by then.
     age: u32,
 };
 
-/// A recorded no-op justification (see `EGraph.alt_edges`), stamped with
-/// the union-log length at recording time like a forest edge.
+/// A recorded no-op justification (see `EGraph.alt_edges`), dated like a
+/// forest edge.
 pub const AltEdge = struct {
     just: Justification,
     age: u32,
@@ -529,6 +531,8 @@ pub const StoredNode = struct {
     /// classes the node was built over, which is what an explanation
     /// needs to say how a rule instance stood when the rule fired.
     born: ENode,
+    /// The clock when the node was inserted.
+    built: u32,
 };
 
 const NodeCtx = struct {
@@ -805,6 +809,13 @@ pub const EGraph = struct {
     /// fixpoint it describes exactly the final (complete, deterministic)
     /// pass: zero means the filter was exact at fixpoint.
     alpha_filter_skips: usize = 0,
+    /// How many unions and splices there have been: the date given to
+    /// edges, nodes and rule firings. Everything with a date rests only
+    /// on what was recorded before it.
+    clock: u32 = 0,
+    /// The last `History` worked out, and the state of the graph it was
+    /// worked out for (`historyNow`).
+    history: ?struct { stamp: HistoryStamp, history: *History } = null,
     /// Proof-forest edges, one per effective union, in union order.
     unions: std.ArrayListUnmanaged(UnionEdge) = .empty,
     /// Creating node of each class (parallel to `parents`). Every class is
@@ -817,12 +828,9 @@ pub const EGraph = struct {
     /// never path-compressed, only re-rooted.
     expl_parent: std.ArrayListUnmanaged(?ExplEdge) = .empty,
     /// Justifications whose union was a no-op (classes already merged),
-    /// plus same-class congruent duplicates found during rebuild. The
-    /// forest keeps only class-merging edges, so its unique tree path
-    /// between two nodes can be inherently circular on a self-containing
-    /// class (an edge on the path re-poses the path's own endpoints as a
-    /// child obligation). These edges give extraction acyclic detours;
-    /// they are never primary. Deduplicated per endpoint node-pair.
+    /// plus same-class congruent duplicates found during rebuild. An
+    /// explanation may take any edge, of the forest or of these, that is
+    /// old enough (`History`). Deduplicated per endpoint node-pair.
     alt_edges: std.ArrayListUnmanaged(AltEdge) = .empty,
     alt_seen: std.AutoHashMapUnmanaged(u64, void) = .{},
     /// Seeded pool facts by node (see `addFact`): the reference-pool
@@ -1104,6 +1112,7 @@ pub const EGraph = struct {
             .node = owned,
             .class = class,
             .born = owned,
+            .built = self.clock,
         });
         try self.expl_parent.append(self.allocator, null);
         try bag_index.ringInsert(self, node_id, class);
@@ -1135,22 +1144,16 @@ pub const EGraph = struct {
             scratch,
         );
         just.splice.to = flat_id;
-        const age: u32 = @intCast(self.unions.items.len);
-        if (nested_id > flat_id) {
-            self.expl_parent.items[nested_id] = .{
-                .to = flat_id,
-                .just = just,
-                .forward = true,
-                .age = age,
-            };
-        } else {
-            self.expl_parent.items[flat_id] = .{
-                .to = nested_id,
-                .just = just,
-                .forward = false,
-                .age = age,
-            };
-        }
+        const fresh, const other = if (nested_id > flat_id)
+            .{ nested_id, flat_id }
+        else
+            .{ flat_id, nested_id };
+        self.expl_parent.items[fresh] = .{
+            .to = other,
+            .just = just,
+            .forward = fresh == nested_id,
+            .age = self.tick(),
+        };
         try self.splice_twin.put(self.allocator, nested_id, flat_id);
         try self.twin_of.put(
             self.allocator,
@@ -1267,7 +1270,7 @@ pub const EGraph = struct {
                 gop.value_ptr.* = kv.value;
             }
         }
-        const age: u32 = @intCast(self.unions.items.len);
+        const age = self.tick();
         try self.unions.append(self.allocator, .{
             .a = a,
             .b = b,
@@ -1293,8 +1296,14 @@ pub const EGraph = struct {
         if (gop.found_existing) return;
         try self.alt_edges.append(self.allocator, .{
             .just = just,
-            .age = @intCast(self.unions.items.len),
+            .age = self.clock,
         });
+    }
+
+    /// The date of what is being recorded now; the next gets a later one.
+    fn tick(self: *EGraph) u32 {
+        defer self.clock += 1;
+        return self.clock;
     }
 
     /// Reverse the explanation-forest parent chain above `node` so it
@@ -1842,7 +1851,7 @@ pub const EGraph = struct {
             .right = idx,
             .left_arg = self.class_node.items[other_arg],
             .right_arg = self.class_node.items[arg],
-            .fired_at = @intCast(self.unions.items.len),
+            .fired_at = self.clock,
         } });
     }
 
@@ -2026,6 +2035,7 @@ pub const EGraph = struct {
             .node = flat,
             .class = self.find(self.nodes.items[mint.from].class),
             .born = flat,
+            .built = self.clock,
         });
         try self.expl_parent.append(self.allocator, .{
             .to = mint.from,
@@ -2033,10 +2043,7 @@ pub const EGraph = struct {
             // Semantic direction (from -> to) runs parent -> child along
             // this link, so the child -> parent traversal is reversed.
             .forward = false,
-            // Not a union: dated by the union log as it stands, so a
-            // premise explanation bounded at an earlier firing cannot
-            // route through a twin minted afterwards.
-            .age = @intCast(self.unions.items.len),
+            .age = self.tick(),
         });
         try bag_index.ringInsert(self, node_id, self.nodes.items[node_id].class);
         try self.splice_twin.put(self.allocator, mint.from, node_id);
@@ -2206,6 +2213,7 @@ pub const EGraph = struct {
                     rules,
                     opts,
                     dedup,
+                    &collect_arena,
                     &scratch_state,
                     &stats,
                 );
@@ -2505,7 +2513,7 @@ pub const EGraph = struct {
                 .subst = m.subst,
                 .extension = m.extension,
                 .premises = premises,
-                .fired_at = @intCast(self.unions.items.len),
+                .fired_at = self.clock,
             },
         };
         const merged = try self.merge(from, to_class, just);
@@ -2637,7 +2645,7 @@ pub const EGraph = struct {
             } },
             // Semantic direction nested -> flat runs along this link.
             .forward = true,
-            .age = @intCast(self.unions.items.len),
+            .age = self.tick(),
         };
         try self.splice_twin.put(self.allocator, nested, flat_id);
         try self.twin_of.put(self.allocator, nested, flat_id);
@@ -2895,10 +2903,13 @@ pub const EGraph = struct {
         rules: []const Rule,
         opts: SaturateOptions,
         dedup: *MatchDedup,
+        collect_arena: *ArenaAllocator,
         scratch_state: *ArenaAllocator,
         stats: *SaturateStats,
     ) !FoldOutcome {
         var out = FoldOutcome{};
+        var round_arena = ArenaAllocator.init(std.heap.page_allocator);
+        defer round_arena.deinit();
         var fold_steps: usize = opts.ac_iter_step_budget;
         var dirty = false;
         var rounds: usize = 0;
@@ -2913,8 +2924,8 @@ pub const EGraph = struct {
         const inc = &self.scans;
         round: while (rounds < opts.fold_round_budget) : (rounds += 1) {
             dedup.iter.clearRetainingCapacity();
-            _ = scratch_state.reset(.retain_capacity);
-            const scratch = scratch_state.allocator();
+            _ = round_arena.reset(.retain_capacity);
+            const round_scratch = round_arena.allocator();
             // The matchers resolve structured pattern members through
             // `class_index`; every round's merges move nodes between
             // classes, so it must be fresh per round.
@@ -2923,7 +2934,7 @@ pub const EGraph = struct {
             // fires leave it slightly stale, which only ever OVERSTATES a
             // recorded measure — the decreasing gate stays well-founded
             // either way.
-            try self.foldSizesCatchUp(scratch);
+            try self.foldSizesCatchUp(round_scratch);
             const sizes = &self.fold_sizes;
             var fired_classes: std.AutoHashMapUnmanaged(EClassId, void) = .{};
             var avoid_cache: AvoidCache = .{};
@@ -2967,7 +2978,8 @@ pub const EGraph = struct {
                 // with nothing it read touched since, would collect
                 // nothing again at the same cost: replay that cost instead
                 // (a call the budget would now cut short runs for real).
-                var scan = try scan_cache.beginScan(self, &inc.quiet, node_id, consumed == null, scratch);
+                _ = collect_arena.reset(.retain_capacity);
+                var scan = try scan_cache.beginScan(self, &inc.quiet, node_id, consumed == null, collect_arena.allocator());
                 for (rules, 0..) |rule, rule_slot| {
                     if (!rule.compute) continue;
                     const pattern = rule.match_side.app;
@@ -2998,7 +3010,8 @@ pub const EGraph = struct {
                         continue;
                     }
                     matches.clearRetainingCapacity();
-                    if (try scan.run(self, rule, rule_slot, &matches, dedup, scratch, allotted, &fold_steps)) {
+                    _ = scratch_state.reset(.retain_capacity);
+                    if (try scan.run(self, rule, rule_slot, &matches, dedup, scratch_state.allocator(), allotted, &fold_steps)) {
                         out.capped = true;
                     }
                     // Binder-subset matching materializes sub-bags via
@@ -3039,7 +3052,7 @@ pub const EGraph = struct {
                                     ledger_key,
                                     measure,
                                 );
-                                try fired_classes.put(scratch, root, {});
+                                try fired_classes.put(round_scratch, root, {});
                                 fired = true;
                                 dirty = true;
                                 out.changed = true;
@@ -4885,6 +4898,23 @@ pub const EGraph = struct {
     /// null when the two terms are not in one class or the explanation
     /// exceeds the caps (a clean miss for the caller, never a wrong path).
     /// `rules` must be the slice passed to `saturate`.
+    /// The graph's `History`, worked out again only when the graph has
+    /// changed since: the driver asks for many proofs of one graph.
+    fn historyNow(self: *EGraph) error{OutOfMemory}!*History {
+        const stamp = HistoryStamp{
+            .clock = self.clock,
+            .nodes = self.nodes.items.len,
+            .alt_edges = self.alt_edges.items.len,
+        };
+        if (self.history) |kept| {
+            if (std.meta.eql(kept.stamp, stamp)) return kept.history;
+        }
+        const history = try self.allocator.create(History);
+        history.* = try History.init(self);
+        self.history = .{ .stamp = stamp, .history = history };
+        return history;
+    }
+
     pub fn explain(
         self: *EGraph,
         rules: []const Rule,
@@ -4898,33 +4928,14 @@ pub const EGraph = struct {
         const to_class = self.nodes.items[to.node].class;
         if (!self.sameClass(from_class, to_class)) return null;
         try self.buildClassIndex();
-        // A self-containing class (a cancellation leaves `-(p/3)³ =
-        // (q/2)² + -(q/2)² + -(p/3)³` in one class) renders its members
-        // as the class representative, which is the chain's own source;
-        // inside a route endpoint that re-poses the alignment in flight.
-        // Second pass: the destination stands in for such members. Only
-        // after the default pass failed, so every chain the default
-        // representatives extract stays identical. Both passes run again
-        // without the liftable-binding preference (see
-        // `ExplainCtx.prefer_liftable`) when a `@congr` rule restricts
-        // lifting at all.
-        const preferences: []const bool = if (self.congr_restrictions.count() == 0)
-            &.{true}
-        else
-            &.{ true, false };
-        for (preferences) |prefer_liftable| {
-            for ([_]bool{ false, true }) |destination_mode| {
-                var ctx = explain_mod.ExplainCtx{
-                    .eg = self,
-                    .rules = rules,
-                    .opts = opts,
-                    .destination_mode = destination_mode,
-                    .prefer_liftable = prefer_liftable,
-                };
-                if (try ctx.explainTerms(from, to, &.{})) return ctx.steps.items;
-            }
-        }
-        return null;
+        var ctx = explain_mod.ExplainCtx{
+            .eg = self,
+            .rules = rules,
+            .opts = opts,
+            .history = try self.historyNow(),
+        };
+        if (!try ctx.explainTerms(from, to, &.{})) return null;
+        return ctx.steps.items;
     }
 
     /// Re-pair a seed-time term's bag children with its nodes' current
@@ -4939,12 +4950,7 @@ pub const EGraph = struct {
         self: *EGraph,
         term: *const Term,
     ) error{OutOfMemory}!?*const Term {
-        var ctx = explain_mod.ExplainCtx{
-            .eg = self,
-            .rules = &.{},
-            .opts = .{},
-        };
-        return try ctx.refreshSeedTerm(term);
+        return try explain_mod.refreshTerm(self, term);
     }
 };
 

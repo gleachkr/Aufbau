@@ -2134,7 +2134,7 @@ test "premise explanation is age-bounded: never through a younger route" {
 
     // Fire the conditional rule by hand, exactly as the apply path
     // records it: P(z) discharged through the class, dated now.
-    const fired_at: u32 = @intCast(eg.unions.items.len);
+    const fired_at = eg.clock;
     const subst = [_]?Child{.{ .class = termClassOf(&eg, z) }};
     try testing.expect(try eg.merge(
         termClassOf(&eg, fz),
@@ -2776,4 +2776,81 @@ test "egraph does not prove two images equal from the join their being equal mad
     try testing.expectEqual(@as(u32, 2), steps[0].source.pool_equation);
     try testing.expectEqual(@as(u32, 3), steps[1].source.pool_equation);
     try expectValidChain(&eg, p, cc, steps);
+}
+
+const History = @import("history.zig").History;
+
+test "history reads joins as of a bound" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    var eg = EGraph.init(arena_state.allocator());
+
+    // A chain of joins, each into the class the last one made, so the
+    // forest of joins is as deep as it gets.
+    const count = 40;
+    var leaves: [count]EClassId = undefined;
+    for (&leaves, 0..) |*leaf, idx| leaf.* = try eg.add(.{ .leaf = @intCast(100 + idx) });
+    var ages: [count]u32 = undefined;
+    for (1..count) |idx| {
+        ages[idx] = eg.clock;
+        _ = try eg.merge(leaves[idx - 1], leaves[idx], .{ .congruence = .{
+            .left = eg.class_node.items[leaves[idx - 1]],
+            .right = eg.class_node.items[leaves[idx]],
+        } });
+    }
+    const history = try History.init(&eg);
+    const node = struct {
+        fn of(g: *const EGraph, class: EClassId) u32 {
+            return g.class_node.items[class];
+        }
+    }.of;
+    for (0..count) |i| for (i + 1..count) |j| {
+        // Two leaves became one with the join of the later one.
+        const age = ages[j];
+        const a = node(&eg, leaves[i]);
+        const b = node(&eg, leaves[j]);
+        try testing.expectEqual(@as(?u32, age), history.joinAge(a, b));
+        try testing.expect(!history.joined(a, b, age));
+        try testing.expect(history.joined(a, b, age + 1));
+    };
+    // A leaf on its own was in no class with the others.
+    const lone = try eg.add(.{ .leaf = 999 });
+    const history2 = try History.init(&eg);
+    try testing.expectEqual(@as(?u32, null), history2.joinAge(node(&eg, lone), node(&eg, leaves[0])));
+}
+
+test "history dates a congruence by when its arguments joined" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    var eg = EGraph.init(arena_state.allocator());
+    try eg.congr_heads.put(eg.allocator, F, {});
+
+    const a = try eg.add(.{ .leaf = 1 });
+    const b = try eg.add(.{ .leaf = 2 });
+    const fa = try testAdd2(&eg, F, .{ .class = a }, .{ .class = a });
+    const fb = try testAdd2(&eg, F, .{ .class = b }, .{ .class = b });
+    _ = try eg.merge(a, b, .{ .congruence = .{
+        .left = eg.class_node.items[a],
+        .right = eg.class_node.items[b],
+    } });
+    // Unrelated joins before the graph notices that f a = f b.
+    var filler = try eg.add(.{ .leaf = 50 });
+    for (0..5) |idx| {
+        const next = try eg.add(.{ .leaf = @intCast(51 + idx) });
+        _ = try eg.merge(filler, next, .{ .congruence = .{
+            .left = eg.class_node.items[filler],
+            .right = eg.class_node.items[next],
+        } });
+        filler = next;
+    }
+    _ = try eg.rebuild();
+    try testing.expect(eg.sameClass(fa, fb));
+
+    const history = try History.init(&eg);
+    const nodes = eg.nodes.items;
+    const fa_node = eg.class_node.items[fa];
+    const fb_node = eg.class_node.items[fb];
+    const args = history.joinAge(eg.class_node.items[a], eg.class_node.items[b]).?;
+    const expected = @max(args + 1, nodes[fa_node].built, nodes[fb_node].built);
+    try testing.expectEqual(@as(?u32, expected), history.joinAge(fa_node, fb_node));
 }

@@ -180,6 +180,9 @@ pub const Result = struct {
     /// be extracted or lowered from it. Keeps the failure report honest: a
     /// saturated outcome with this flag set is NOT a forced negative.
     convertible_unlowered: bool = false,
+    /// A proof chain was extracted but could not be written out as proof
+    /// lines, for no reason the report can name.
+    chain_unwritten: bool = false,
     stats: egraph.SaturateStats = .{ .outcome = .saturated },
     pool_size: usize = 0,
     rule_count: usize = 0,
@@ -676,6 +679,7 @@ pub fn run(
                 return result;
             }
             result.convertible_unlowered = true;
+            result.chain_unwritten = true;
             if (lowered.any_cap) result.lower_capped = true;
             if (lowered.missing_congr) |term_id| {
                 result.missing_congr_name =
@@ -711,6 +715,7 @@ pub fn run(
                         return result;
                     }
                     result.convertible_unlowered = true;
+                    result.chain_unwritten = true;
                     if (lowered.any_cap) result.lower_capped = true;
                     if (lowered.missing_congr) |term_id| {
                         result.missing_congr_name =
