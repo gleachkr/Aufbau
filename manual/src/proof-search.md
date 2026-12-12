@@ -7,9 +7,9 @@ find a justification:
 l2: $ a ∧ b ⊢ b $ by exact?
 ```
 
-The three placeholders serve different purposes: `exact?` closes a step from
-available facts, `auto?` performs backward search, and `conversion?` looks for
-a chain of equalities or equivalences.
+The four placeholders serve different purposes: `exact?` closes a step from
+available facts, `auto?` performs backward search, `ref?` cites a fact already
+in reach, and `conversion?` looks for a chain of equalities or equivalences.
 
 ## Example: search over natural deduction
 
@@ -92,8 +92,9 @@ suggestions in the same order.
 
 ## Placeholders in argument slots
 
-`exact?` and `auto?` can also appear in reference slots.
-`conversion?` requires a whole proof line with a fully specified goal. For
+`exact?` and `auto?` can also appear in reference slots, and `ref?` appears
+only there: it fills the slot with a hypothesis or earlier line and applies no
+rule. `conversion?` requires a whole proof line with a fully specified goal. For
 example:
 
 ```aufbau-proof prelude=nd-base,nd-rules

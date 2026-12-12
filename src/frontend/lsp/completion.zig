@@ -310,6 +310,7 @@ fn proofCompletionsAt(
                     app.binding_list_span == null,
                 .snippet = options.snippet_support,
             },
+            app.in_slot,
         ),
         .binding_slot => |app| try appendRuleBinderCompletions(
             self,
@@ -339,6 +340,7 @@ fn proofCompletionsAt(
                 .write = !argumentsFollow(text, replacement.end),
                 .snippet = options.snippet_support,
             },
+            false,
         ),
     }
 }
@@ -609,15 +611,18 @@ const tactic_sort_texts = blk: {
 /// The tactics (`tactic/api.zig`). They are legal wherever a
 /// rule name is, so they ride along with the rule completions instead of
 /// forming a context of their own, and they lead the list: a few fixed
-/// entries a reader can learn, ahead of the theory's rules.
+/// entries a reader can learn, ahead of the theory's rules. A line's own
+/// proof (`in_slot` false) leaves out those that fill only a slot.
 fn appendSearchTacticCompletions(
     list: *std.ArrayListUnmanaged(CompletionItem),
     allocator: std.mem.Allocator,
     replacement: SourceRange,
+    in_slot: bool,
 ) !void {
     var registry = try tactic_mod.Registry.initBuiltin(allocator);
     defer registry.deinit();
     for (registry.tactics.items, 0..) |tactic, idx| {
+        if (tactic.slot_only and !in_slot) continue;
         try appendTacticCompletion(list, allocator, replacement, .{
             .label = tactic.marker,
             .detail = tactic.summary,
@@ -730,8 +735,9 @@ fn appendProofRuleCompletions(
     replacement: SourceRange,
     placeholder_token: bool,
     slots: PremiseSlots,
+    in_slot: bool,
 ) !void {
-    try appendSearchTacticCompletions(list, allocator, replacement);
+    try appendSearchTacticCompletions(list, allocator, replacement, in_slot);
     if (placeholder_token) return;
     try appendTacticCompletion(list, allocator, replacement, sorry_completion);
     var seen = std.StringHashMapUnmanaged(void){};
@@ -785,8 +791,9 @@ fn appendProofReferenceCompletions(
     placeholder_token: bool,
 ) !void {
     // A reference slot also accepts a placeholder — `mp [auto?, #1]` fills just
-    // the first premise — so the same three tactics belong here.
-    try appendSearchTacticCompletions(list, allocator, replacement);
+    // the first premise — so the tactics belong here too, with those that fill
+    // only a slot.
+    try appendSearchTacticCompletions(list, allocator, replacement, true);
     if (placeholder_token) return;
     const block = self.proof_blocks[block_index];
     if (block.hyp_count_known) {

@@ -856,10 +856,12 @@ test "a token holding a question mark completes only to search tactics" {
     defer snapshot.deinit();
 
     // A bare `?` in the rule position, and a placeholder in a reference slot:
-    // both are committed, so both offer the three tactics and nothing else.
+    // both are committed, so both offer the tactics and nothing else, the
+    // slot also `ref?`, which fills only a slot.
     // (A *bare* `?` in a reference slot does not parse at all, so that line
     // is incomplete and offers no reference context — a separate gap.)
     for ([_][]const u8{ "by ?", "use [auto?" }) |prefix| {
+        const in_slot = std.mem.indexOfScalar(u8, prefix, '[') != null;
         const offset = std.mem.indexOf(u8, proof_text, prefix) orelse {
             return error.MissingPlaceholderContext;
         };
@@ -876,7 +878,8 @@ test "a token holding a question mark completes only to search tactics" {
             offset + prefix.len,
             .{},
         );
-        try std.testing.expectEqual(@as(usize, 3), items.len);
+        try std.testing.expectEqual(@as(usize, if (in_slot) 4 else 3), items.len);
+        try std.testing.expectEqual(in_slot, completionNamed(items, "ref?") != null);
         for ([_][]const u8{
             "auto?",
             "exact?",
@@ -940,8 +943,10 @@ test "completion offers search tactics in rule and reference positions" {
             return error.MissingSearchTacticCompletion;
         }
     }
+    // `ref?` fills only a premise slot, never a line's whole proof.
+    try std.testing.expect(completionNamed(stem_items, "ref?") == null);
 
-    // Tactics lead the rule list: three fixed entries a reader can learn, ahead
+    // Tactics lead the rule list: a few fixed entries a reader can learn, ahead
     // of the theory's own rules.
     const use_rule = completionNamed(stem_items, "use") orelse {
         return error.MissingRuleCompletion;

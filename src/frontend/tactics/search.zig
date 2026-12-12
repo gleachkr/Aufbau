@@ -1,6 +1,6 @@
-//! The search provider: `exact?` and `auto?`, on the search core
-//! (`search/core/`), and the `@auto` directive that says how they may use a
-//! rule.
+//! The search provider: `ref?`, `exact?` and `auto?` (the last two on the
+//! search core, `search/core/`), and the `@auto` directive that says how
+//! they may use a rule.
 
 const std = @import("std");
 const tactic = @import("../tactic/api.zig");
@@ -27,6 +27,7 @@ const option_types = @import("./search/options.zig");
 pub const GenerateOptions = option_types.GenerateOptions;
 pub const CoreConfig = option_types.CoreConfig;
 pub const TunedOptions = option_types.TunedOptions;
+pub const Mode = option_types.Mode;
 pub const buildStatusDetail = report.buildStatusDetail;
 
 const auto_marker = "auto?";
@@ -65,6 +66,20 @@ fn register(registry: *tactic.Registry, ctx: ?*anyopaque) tactic.RegisterError!v
         .ctx = ctx,
         .run = runExact,
     });
+    try registry.add(.{
+        .marker = "ref?",
+        .summary = "search: a line or hypothesis in reach",
+        .doc =
+        \\Fill a premise slot with a hypothesis (`#1`, `#2`, …) or an earlier
+        \\line in scope that states what the slot needs. Applies no rule.
+        \\
+        \\As fast as looking up what is in reach. A line's own proof needs a
+        \\rule, so it fills only a slot of a rule application.
+        ,
+        .slot_only = true,
+        .ctx = ctx,
+        .run = runRef,
+    });
 }
 
 const default_config: CoreConfig = .{};
@@ -75,11 +90,15 @@ fn coreConfig(ctx: ?*anyopaque) *const CoreConfig {
 }
 
 fn runAuto(ctx: ?*anyopaque, site: *tactic.Site) anyerror!tactic.Outcome {
-    return runCoreSearch(site, .auto, coreConfig(ctx));
+    return runSearch(site, .auto, coreConfig(ctx));
 }
 
 fn runExact(ctx: ?*anyopaque, site: *tactic.Site) anyerror!tactic.Outcome {
-    return runCoreSearch(site, .exact, coreConfig(ctx));
+    return runSearch(site, .exact, coreConfig(ctx));
+}
+
+fn runRef(ctx: ?*anyopaque, site: *tactic.Site) anyerror!tactic.Outcome {
+    return runSearch(site, .ref, coreConfig(ctx));
 }
 
 /// `suggestionsAtSourceOffset` with the search provider's own options set:
@@ -124,8 +143,6 @@ pub fn suggestionsTuned(
     return suggestions;
 }
 
-pub const CoreMode = enum { exact, auto };
-
 /// What one core search runs with: the provider's settings with the
 /// marker's parameters applied.
 const CoreCall = struct {
@@ -133,11 +150,12 @@ const CoreCall = struct {
     counters: *types.SearchCounters,
 };
 
-/// `exact?` and `auto?`: the search core on the marker's goal. `auto?`
-/// finds the one-step proofs `exact?` would too.
-pub fn runCoreSearch(
+/// `ref?`, `exact?` and `auto?` on the marker's goal. `exact?` finds the
+/// references `ref?` would too, and `auto?` the one-step proofs `exact?`
+/// would.
+pub fn runSearch(
     site: *Site,
-    mode: CoreMode,
+    mode: Mode,
     config: *const CoreConfig,
 ) !tactic.Outcome {
     const work = site.work;
@@ -177,7 +195,10 @@ pub fn runCoreSearch(
     var fitting = land.Fitting.init(site);
     var fits: Fits = .{ .fitting = if (fitting) |*made| made else null };
     if (site.path.len != 0) {
-        try inlineFragments(site, &session, &budget, is_auto, call, &fits, &fragments);
+        try inlineFragments(site, &session, &budget, mode, call, &fits, &fragments);
+    } else if (mode == .ref) {
+        // A line's proof applies a rule, which a reference does not.
+        counters.core_declined = .line;
     } else {
         const found = if (is_auto and call.generate.enabled)
             try entry.generateTopLevel(
@@ -230,7 +251,7 @@ pub fn runCoreSearch(
         outcome.detail = try buildStatusDetail(
             work,
             site.marker.rule_name,
-            is_auto,
+            mode,
             outcome.miss,
             counters,
             call.generate,
@@ -281,11 +302,12 @@ fn inlineFragments(
     site: *Site,
     session: *session_mod.SearchSession,
     budget: *SearchBudget,
-    is_auto: bool,
+    mode: Mode,
     call: CoreCall,
     fits: *Fits,
     fragments: *std.ArrayListUnmanaged(tactic.Fragment),
 ) !void {
+    const is_auto = mode == .auto;
     // A slot goal the rest of its line leaves open (an undetermined rule
     // argument) shares what is unknown in it with the line's other slots,
     // so a proof of the slot alone would guess what they need, and beside
@@ -304,7 +326,7 @@ fn inlineFragments(
     };
     const max_results = site.maxResults();
     try appendDirectRefs(site, session, budget, call.counters, expected, max_results, fragments);
-    if (fragments.items.len >= max_results) return;
+    if (mode == .ref or fragments.items.len >= max_results) return;
 
     // `auto?` in a slot whose goal is concrete generates as on a line,
     // which finds the one-step proofs too. An open slot whose line the

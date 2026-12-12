@@ -77,9 +77,9 @@ pub const MissReport = struct {
         return self.stop != .none or self.forward;
     }
 
-    /// How the search ended, for a program to read. An `exact?` tries
-    /// proofs of one step, so it covered its space when no limit stopped
-    /// it; an `auto?` did only when the core ran out of alternatives at
+    /// How the search ended, for a program to read. A `ref?` tries the
+    /// references in reach and an `exact?` proofs of one step, so each
+    /// covered its space when no limit stopped it; an `auto?` did only when the core ran out of alternatives at
     /// every depth, not when it searched one step alone (`core_declined`,
     /// `open_slot_alone`).
     pub fn end(self: MissReport, is_auto: bool) types.SearchEnd {

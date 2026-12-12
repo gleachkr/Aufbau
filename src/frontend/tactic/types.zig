@@ -262,6 +262,8 @@ pub const CoreDeclined = enum {
     unread,
     /// A slot whose line fixes no goal for it.
     no_goal,
+    /// A `ref?` that is a line's whole proof, which must apply a rule.
+    line,
 };
 
 /// Search statistics: a value-only observation sink. Every field is a plain

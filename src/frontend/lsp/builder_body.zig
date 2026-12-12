@@ -125,7 +125,7 @@ const BodyBuilder = struct {
         // An incomplete line has no application to speak of — its placeholder
         // would index as an unknown rule and hover as one.
         if (!line.incomplete) {
-            try self.indexRuleApplication(line.application, line.span.start);
+            try self.indexRuleApplication(line.application, line.span.start, false);
         }
         try self.indexMath(line.assertion);
         // Last, so that the line cannot refer to itself.
@@ -147,6 +147,7 @@ const BodyBuilder = struct {
         self: *BodyBuilder,
         app: proof_script.RuleApplication,
         line_start: usize,
+        in_slot: bool,
     ) !void {
         try self.applications.append(self.allocator, .{
             .block_index = self.block_index,
@@ -160,6 +161,7 @@ const BodyBuilder = struct {
             .span = proofSpanRange(app.span),
             .use_start = app.rule_span.start,
             .line_start = line_start,
+            .in_slot = in_slot,
         });
         if (proof_script.isSorryRuleName(app.rule_name)) {
             try self.addSymbol(.{
@@ -205,7 +207,7 @@ const BodyBuilder = struct {
                 .hyp => |hyp| try self.addHypRef(hyp),
                 .line => |line| try self.addLineRef(line),
                 .application => |child| {
-                    try self.indexRuleApplication(child, line_start);
+                    try self.indexRuleApplication(child, line_start, true);
                 },
             }
         }

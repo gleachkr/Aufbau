@@ -7,6 +7,13 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Added
 
+- `ref?` fills a premise slot with a hypothesis or earlier line in reach
+  that states what the slot needs, and applies no rule. Where the premise
+  is always a line already written, such as a side condition, it fails as
+  fast as it looks up the lines in reach, where `exact?` would also try
+  every rule whose premises they discharge. The language server offers it
+  only in a premise slot: a tactic can now say it fills only a slot.
+
 - The language server's diagnostic for a searched placeholder carries
   `data` saying how the search ended, so a program can tell "no proof"
   from "gave up" without reading the message: `outcome` (`found`,

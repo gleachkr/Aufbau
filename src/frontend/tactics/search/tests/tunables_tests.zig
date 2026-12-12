@@ -348,7 +348,7 @@ test "auto? names the core's depth with no limit when it spends the budget" {
     const detail = (try search_tactic.buildStatusDetail(
         std.testing.allocator,
         "auto?",
-        true,
+        .auto,
         .budget_exhausted,
         &counters,
         .{},
@@ -366,7 +366,7 @@ fn budgetDetail(counters: types.SearchCounters) ![]const u8 {
     return (try search_tactic.buildStatusDetail(
         std.testing.allocator,
         "auto?",
-        true,
+        .auto,
         .budget_exhausted,
         &counters,
         gen,

@@ -1,5 +1,5 @@
-//! What a missed `exact?` or `auto?` reports: its status, the hover detail
-//! and the retry advice.
+//! What a missed `ref?`, `exact?` or `auto?` reports: its status, the hover
+//! detail and the retry advice.
 
 const std = @import("std");
 const types = @import("../../tactic/types.zig");
@@ -30,7 +30,7 @@ pub fn searchStatus(
 pub fn buildStatusDetail(
     allocator: std.mem.Allocator,
     keyword: []const u8,
-    is_auto: bool,
+    mode: options.Mode,
     status: types.SearchStatus,
     counters: *const types.SearchCounters,
     gen: options.GenerateOptions,
@@ -39,18 +39,19 @@ pub fn buildStatusDetail(
     return try text_util.allocRender(
         allocator,
         writeStatusDetail,
-        .{ keyword, is_auto, status, counters, gen },
+        .{ keyword, mode, status, counters, gen },
     );
 }
 
 fn writeStatusDetail(
     w: *std.Io.Writer,
     keyword: []const u8,
-    is_auto: bool,
+    mode: options.Mode,
     status: types.SearchStatus,
     counters: *const types.SearchCounters,
     gen: options.GenerateOptions,
 ) !void {
+    const is_auto = mode == .auto;
     const validated = counters.full_try_candidate_calls;
     const accepted = counters.accepted_candidates;
     const report = miss.MissReport.of(counters);
@@ -93,7 +94,15 @@ fn writeStatusDetail(
                         "what the search reads.",
                     .no_goal => "nothing was searched: this slot's line " ++
                         "fixes no goal for it.",
+                    .line => "nothing was searched: a reference fills a " ++
+                        "premise of a rule, and a line's own proof applies " ++
+                        "a rule.",
                 });
+            } else if (mode == .ref) {
+                try w.print(
+                    "none of the {d} references in reach states this goal.",
+                    .{counters.ref_pool_size},
+                );
             } else {
                 // A search of one step: an `exact?`, or an `auto?` that
                 // could do no more.

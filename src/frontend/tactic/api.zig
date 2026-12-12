@@ -53,6 +53,9 @@ pub const Tactic = struct {
     /// Markdown shown with the completion.
     doc: []const u8,
     params: []const ParamSpec = &.{},
+    /// It fills only a premise slot of a rule application (`mp [ref?, #1]`),
+    /// never a line's whole proof, so an editor offers it only there.
+    slot_only: bool = false,
     /// Handed back to `run`; a provider's own state.
     ctx: ?*anyopaque = null,
     /// Search at `site`. The result is allocated on `site.work`.

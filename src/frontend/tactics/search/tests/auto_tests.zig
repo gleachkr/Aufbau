@@ -1222,6 +1222,79 @@ test "source exact inside inline application can resolve to direct ref" {
     try expectTimingCounter(counters.ref_lookup_ns);
 }
 
+const ref_theory =
+    \\delimiter $ ( ) $;
+    \\provable sort wff;
+    \\term P: wff;
+    \\term Q: wff;
+    \\axiom p: $ P $;
+    \\axiom use: $ P $ > $ Q $;
+    \\theorem with_hyp: $ P $ > $ Q $;
+    \\theorem without: $ Q $;
+    \\theorem line: $ P $ > $ P $;
+;
+
+test "ref? fills a slot with a reference in reach" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var suggestions = try suggestionsAtNeedle(&arena, ref_theory,
+        \\with_hyp
+        \\------
+        \\l1: $ Q $ by use [ref?]
+    , "ref?", .{});
+    defer suggestions.deinit();
+
+    try std.testing.expectEqual(@as(usize, 1), suggestions.items.len);
+    try std.testing.expectEqualStrings("#1", suggestions.items[0].replacement);
+}
+
+test "ref? applies no rule, where exact? would" {
+    const proof_src =
+        \\without
+        \\------
+        \\l1: $ Q $ by use [ref?]
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var suggestions = try suggestionsAtNeedle(&arena, ref_theory, proof_src, "ref?", .{
+        .status_detail = true,
+    });
+    defer suggestions.deinit();
+
+    try std.testing.expectEqual(@as(usize, 0), suggestions.items.len);
+    try std.testing.expectEqual(types.SearchStatus.miss, suggestions.status);
+    try std.testing.expect(suggestions.end.exhaustive);
+    try std.testing.expect(std.mem.indexOf(
+        u8,
+        suggestions.status_detail.?,
+        "none of the 0 references in reach states this goal",
+    ) != null);
+
+    // The same slot, by one rule.
+    const exact_src = try std.mem.replaceOwned(u8, arena.allocator(), proof_src, "ref?", "exact?");
+    var exact = try suggestionsAtNeedle(&arena, ref_theory, exact_src, "exact?", .{});
+    defer exact.deinit();
+    try std.testing.expectEqualStrings("p []", exact.items[0].replacement);
+}
+
+test "ref? as a line's whole proof searches nothing" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var suggestions = try suggestionsAtNeedle(&arena, ref_theory,
+        \\line
+        \\------
+        \\l1: $ P $ by ref?
+    , "ref?", .{ .status_detail = true });
+    defer suggestions.deinit();
+
+    try std.testing.expectEqual(@as(usize, 0), suggestions.items.len);
+    try std.testing.expect(std.mem.indexOf(
+        u8,
+        suggestions.status_detail.?,
+        "nothing was searched: a reference fills a premise of a rule",
+    ) != null);
+}
+
 test "an inline open goal offers a rule whose premise a hypothesis closes" {
     const mm0_src =
         \\delimiter $ ( ) $;

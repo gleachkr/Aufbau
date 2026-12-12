@@ -1,5 +1,5 @@
-//! The search provider's own settings: what `exact?` and `auto?` run with,
-//! and the tuned call the bench and the search tests make.
+//! The search provider's own settings: what `ref?`, `exact?` and `auto?` run
+//! with, and the tuned call the bench and the search tests make.
 
 const std = @import("std");
 const types = @import("../../tactic/types.zig");
@@ -7,6 +7,10 @@ const ProofScript = @import("../../proof_script.zig");
 const ForwardOptions = types.ForwardOptions;
 const SearchCounters = types.SearchCounters;
 const default_work_budget = types.default_work_budget;
+
+/// Which of the provider's placeholders a search is for: `ref?` cites what
+/// is in reach, `exact?` applies one rule to it, `auto?` searches deeper.
+pub const Mode = enum { ref, exact, auto };
 
 /// Controls bounded recursive generation (`auto?`). Generation only
 /// runs when the `auto?` keyword is under the cursor AND `enabled` is set by the

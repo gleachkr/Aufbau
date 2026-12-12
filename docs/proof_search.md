@@ -1,4 +1,4 @@
-# Proof search: `auto?`, `exact?`, `conversion?`, and the `@auto` annotations
+# Proof search: `auto?`, `exact?`, `ref?`, `conversion?`, and the `@auto` annotations
 
 Aufbau can fill in proof steps for you. Where you would normally write a
 concrete rule application like
@@ -14,7 +14,7 @@ propose the finished line:
 l3: $ a -> a $ by auto?
 ```
 
-This document explains what the three placeholders do, how you use them
+This document explains what the four placeholders do, how you use them
 while editing, and how the `@auto` annotations let a theory teach the
 search which of its rules to reach for.
 
@@ -40,7 +40,7 @@ Two consequences follow:
 
 - **A placeholder is scaffolding, not a finished step.** The compiler
   will not emit MMB for a theorem whose proof still contains an `auto?`,
-  `exact?`, or `conversion?`. You replace the placeholder with
+  `exact?`, `ref?` or `conversion?`. You replace the placeholder with
   the concrete line the search proposes, in the editor or with
   `abc search --fill` (see *Searching from the command line*), and
   *that* line is what gets compiled and verified.
@@ -48,9 +48,9 @@ Two consequences follow:
   placeholders are a convenience for finding the right rule and its
   arguments, not a separate proof language.
 
-## The three placeholders
+## The four placeholders
 
-All three are written with a trailing `?`, most often in the rule
+All four are written with a trailing `?`, most often in the rule
 position of a proof line (they can also go in an argument slot — see
 *Placeholders in argument positions* below). They differ in how hard they
 look.
@@ -77,6 +77,24 @@ To apply one rule and leave the premises nothing in reach proves for
 later, write an open goal `?` instead of a placeholder. Its editor action
 lists the rules whose conclusion matches the goal and writes each open
 premise as a new `?` (manual chapter *Proof blocks and lines*).
+
+### `ref?` — cite what is already in reach
+
+`ref?` fills a premise slot of a rule application with a hypothesis or an
+earlier line that states what the slot needs, compared as the checker
+compares a cited reference. It applies no rule, so it costs no more than
+looking through the reference pool, and its miss says only that nothing
+in reach fits:
+
+```text
+l5: $ … $ by box_o [l1, ref?]
+```
+
+It is for a premise whose proof is always a line already written, such as
+a side condition that some line in reach shows. There `exact?` would also
+try every rule whose premises the pool discharges, and when the goal of
+the slot is open and nothing fits, that can be a great many. A line's own
+proof applies a rule, so `ref?` searches nothing there.
 
 ### `auto?` — search for a multi-step proof
 
@@ -464,7 +482,8 @@ proof needs more distinct variables than the pool has, declare more.
 
 `exact?` misses are simpler — it is single-shot. An `exact?` miss reports
 how many pool references were in reach and reminds you that `auto?` can
-additionally synthesize sub-proofs.
+additionally synthesize sub-proofs. A `ref?` miss reports how many
+references were in reach.
 
 An `auto?` in a slot of a rule application can also miss without a full
 search, and its report says so:

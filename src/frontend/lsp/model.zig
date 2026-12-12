@@ -59,6 +59,9 @@ pub const ProofApplicationInfo = struct {
     span: SourceRange,
     use_start: usize,
     line_start: usize,
+    /// It fills a premise slot of another application, rather than being
+    /// its line's whole proof.
+    in_slot: bool = false,
 };
 
 pub const RuleResolution = struct {

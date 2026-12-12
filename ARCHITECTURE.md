@@ -1346,7 +1346,7 @@ tactic API (`tactic/api.zig`), the call at a source offset and the landing
 of what a tactic returns, an open goal's rule probe, and matching and
 indexing support. `src/frontend/tactics/` holds the tactic providers, one
 file and one directory each: `tactics/search.zig` (`exact?`, `auto?`,
-`@auto`) and `tactics/conversion.zig` (`conversion?`, `@conversion`,
+`ref?`, `@auto`) and `tactics/conversion.zig` (`conversion?`, `@conversion`,
 `@compute`). The framework imports no provider; `src/frontend/tactics.zig`
 lists the providers of the build. `zig build -Dproviders=search` compiles
 only the named ones (default: all; an empty list: none): a provider left

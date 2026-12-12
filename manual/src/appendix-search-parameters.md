@@ -9,11 +9,12 @@ search](proof-search.md) explains how to use them;
 | Command | What it does |
 |---|---|
 | `exact?` | Close the goal with **one** rule application whose hypotheses are all discharged by existing references (theorem hypotheses, earlier lines). |
+| `ref?` | Fill a reference slot with a hypothesis or earlier line that states its goal. Applies no rule. |
 | `auto?` | `exact?` plus recursive generation of missing sub-proofs, under iterative deepening and a work budget. Builds proofs from rule applications. |
 | `conversion?` | Equality saturation: is the goal convertible, by `@conversion`/`@compute` rewrites and local equations, to a hypothesis, earlier line, or instance of a reflexivity law? |
 
 A search command can be used on a proof line after `by`, or inside a reference
-slot (`by mp [auto?, #1]`). `conversion?` can only be accepted on top-level
+slot (`by mp [auto?, #1]`). `ref?` belongs only in a reference slot. `conversion?` can only be accepted on top-level
 proof lines, and only on a statement with no hole left open: a hole that the
 rest of the proof fixes is fine, and one that nothing fixes must be written
 out.
@@ -67,9 +68,9 @@ under the same default budget and offers what it found when it runs out.
 | `iters` | 16 | 1–10 000 | Saturation rounds (match → instantiate → rebuild). Saturation stops early the moment the goal joins a reference's class, so a hit does not pay the full count. |
 | `nodes` | 10 000 | 1–1 000 000 | Cap on distinct term shapes the e-graph may hold. |
 
-## `exact?`
+## `exact?` and `ref?`
 
-`exact?` takes no search parameters.
+`exact?` and `ref?` take no search parameters.
 
 ## What search reads from the theory
 
