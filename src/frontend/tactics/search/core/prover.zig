@@ -3576,10 +3576,8 @@ pub const Prover = struct {
     /// part of the bag (`Terms` `pairBags`), such as the rest of a share a
     /// rule's conclusion took members of (`Terms` `growShare`), and is
     /// settled like a share. Under a set law shares may overlap, so it is
-    /// no part the others leave. Kept out of line, as are `remainder` and
-    /// `left`, so their member bags are not part of the frames that stay
-    /// live while the proof goes on (`nextWay`, `settle`).
-    noinline fn openParts(self: *Prover, split: *const Split, out: *std.ArrayListUnmanaged(u32)) Error!void {
+    /// no part the others leave.
+    fn openParts(self: *Prover, split: *const Split, out: *std.ArrayListUnmanaged(u32)) Error!void {
         for (split.shares) |idx| {
             if (self.wvars.vars.items[idx].value == null) try out.append(self.allocator, idx);
         }
@@ -3648,7 +3646,7 @@ pub const Prover = struct {
     /// own members took nor a bound share holds, as one expression; null
     /// when there are none and the bag has no unit, or a bound share holds
     /// more than the bag has.
-    noinline fn remainder(self: *Prover, split: *const Split) Error!?ExprId {
+    fn remainder(self: *Prover, split: *const Split) Error!?ExprId {
         var members: AcuiBag.ExprBag = .{};
         if (!try self.left(split, &members)) return null;
         return split.bag.combiner.build(self.terms.theorem, members.slice());
@@ -3659,7 +3657,7 @@ pub const Prover = struct {
     /// member a share holds takes one copy, or under a set law every copy. False
     /// when a share holds a bag member of which no copy is left without a
     /// set law. A share's member that is no bag member is left to `settle`.
-    noinline fn left(self: *Prover, split: *const Split, out: *AcuiBag.ExprBag) Error!bool {
+    fn left(self: *Prover, split: *const Split, out: *AcuiBag.ExprBag) Error!bool {
         const bag = split.bag;
         var all: AcuiBag.ExprBag = .{};
         var used: u64 = bag.taken;
@@ -3696,7 +3694,7 @@ pub const Prover = struct {
 
     /// Whether the shares hold every member of `split`'s bag the template's
     /// own members did not take (`left` leaves none).
-    noinline fn holdsRest(self: *Prover, split: *const Split) Error!bool {
+    fn holdsRest(self: *Prover, split: *const Split) Error!bool {
         var unheld: AcuiBag.ExprBag = .{};
         return try self.left(split, &unheld) and unheld.len == 0;
     }

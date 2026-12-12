@@ -1739,7 +1739,7 @@ fn Matcher(comptime Sink: type) type {
         /// `minted` for its rest binders. A node of no members (the unit)
         /// leaves the share the unit. Kept out of line, as `prepareBag` is,
         /// so the bag of members is not on the stack for the rest of the
-        /// proof.
+        /// match.
         fn shareValue(self: *Self, state: BagState, minted: u64) Error!?ExprId {
             var value: AcuiBag.ExprBag = .{};
             for (state.goal, 0..) |member, at| {
