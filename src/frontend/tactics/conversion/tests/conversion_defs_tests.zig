@@ -180,7 +180,6 @@ test "conversion? proves difference of squares across distributivity and AC" {
     defer found.deinit();
     try std.testing.expectEqual(types.SearchStatus.found, found.status);
     const replacement = found.items[0].replacement;
-    try std.testing.expect(std.mem.indexOf(u8, replacement, "mpbi") != null);
     try std.testing.expect(std.mem.indexOf(u8, replacement, "#1") != null);
 
     try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);

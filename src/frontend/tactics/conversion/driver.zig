@@ -633,6 +633,60 @@ pub fn run(
             extract_pool = refreshed;
         }
 
+        // An equation goal whose two sides share a class is provable from
+        // its own sides: ground the chain in `refl` (or one `symm` for the
+        // reversed orientation) and keep the shorter emission. This is tried
+        // before the pool references: a pool equation is already a ground
+        // union in the egraph, so this chain cites it as one step, where a
+        // pool reference would add a lift onto the goal and a transport.
+        if (extract_sides) |sides| {
+            if (eg.sameClass(
+                termClass(&eg, sides.lhs),
+                termClass(&eg, sides.rhs),
+            )) {
+                if (try eg.explain(
+                    rules.items,
+                    sides.lhs,
+                    sides.rhs,
+                    .{},
+                )) |steps| {
+                    const lowered = try lowerBothOrientations(
+                        lowerer_proto,
+                        block_lines,
+                        .{ .equation = sides },
+                        steps,
+                    );
+                    if (lowered.best) |fragment| {
+                        result.fragment = fragment;
+                        return result;
+                    }
+                    result.convertible_unlowered = true;
+                    result.chain_unwritten = true;
+                    if (lowered.any_cap) result.lower_capped = true;
+                    if (lowered.missing_congr) |term_id| {
+                        result.missing_congr_name =
+                            context.env.terms.items[term_id].name;
+                    }
+                    noteBlockedCongr(&result, context.env, lowered.blocked_congr);
+                } else {
+                    result.convertible_unlowered = true;
+                    noteExplainBlocked(&result, context, &congr, &eg);
+                    try noteOutOfScope(&result, work, context, pool, &eg);
+                }
+            } else if (eqSidesConverged(&eg, eq_sides)) {
+                // The extraction rebuild re-spliced the sides into
+                // different classes, but the seed-time sides converged —
+                // the goal is provably convertible; keep the failure
+                // report honest.
+                result.convertible_unlowered = true;
+            }
+        } else if (eqSidesConverged(&eg, eq_sides)) {
+            // The extraction rebuild lost the sides (an AC splice); the
+            // goal is still provably convertible — keep the failure
+            // report honest.
+            result.convertible_unlowered = true;
+        }
+
         const goal_class = termClass(&eg, extract_goal);
         for (pool, extract_pool, 0..) |entry, maybe_term, idx| {
             const ref_term = maybe_term orelse {
@@ -686,59 +740,6 @@ pub fn run(
                     context.env.terms.items[term_id].name;
             }
             noteBlockedCongr(&result, context.env, lowered.blocked_congr);
-        }
-
-        // Equation fallback: no pool reference lowered, but the goal's own
-        // sides share a class — the line is provable outright. Ground the
-        // chain in `refl` (or one `symm` for the reversed orientation) and
-        // keep the shorter emission, mirroring the pool path's dual
-        // lowering.
-        if (extract_sides) |sides| {
-            if (eg.sameClass(
-                termClass(&eg, sides.lhs),
-                termClass(&eg, sides.rhs),
-            )) {
-                if (try eg.explain(
-                    rules.items,
-                    sides.lhs,
-                    sides.rhs,
-                    .{},
-                )) |steps| {
-                    const lowered = try lowerBothOrientations(
-                        lowerer_proto,
-                        block_lines,
-                        .{ .equation = sides },
-                        steps,
-                    );
-                    if (lowered.best) |fragment| {
-                        result.fragment = fragment;
-                        return result;
-                    }
-                    result.convertible_unlowered = true;
-                    result.chain_unwritten = true;
-                    if (lowered.any_cap) result.lower_capped = true;
-                    if (lowered.missing_congr) |term_id| {
-                        result.missing_congr_name =
-                            context.env.terms.items[term_id].name;
-                    }
-                    noteBlockedCongr(&result, context.env, lowered.blocked_congr);
-                } else {
-                    result.convertible_unlowered = true;
-                    noteExplainBlocked(&result, context, &congr, &eg);
-                    try noteOutOfScope(&result, work, context, pool, &eg);
-                }
-            } else if (eqSidesConverged(&eg, eq_sides)) {
-                // The extraction rebuild re-spliced the sides into
-                // different classes, but the seed-time sides converged —
-                // the goal is provably convertible; keep the failure
-                // report honest.
-                result.convertible_unlowered = true;
-            }
-        } else if (eqSidesConverged(&eg, eq_sides)) {
-            // The extraction rebuild lost the sides (an AC splice); the
-            // goal is still provably convertible — keep the failure
-            // report honest.
-            result.convertible_unlowered = true;
         }
 
         // Nothing lowered. Lift the equation-goal stop and go around once

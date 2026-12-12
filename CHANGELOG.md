@@ -185,6 +185,11 @@ This file records notable user-facing changes to Aufbau. The project follows
   congruence of `+` alone; it used to change one argument at a time, with
   a reflexivity line for the other and a transitivity line to join the
   two.
+- `conversion?` proves an equation by joining its two sides before it
+  tries to carry a hypothesis over to it. A hypothesis that is itself an
+  equation becomes one step of that proof. Proofs of equations that
+  follow from equations are shorter: one in the ring tests went from 55
+  lines to 4.
 - The `mac lane` web demo is rewritten. It now presents categories with
   arrows only, as Mac Lane does, and proves Lambek's lemma: the structure
   map of an initial algebra is an isomorphism, and so monic. The earlier

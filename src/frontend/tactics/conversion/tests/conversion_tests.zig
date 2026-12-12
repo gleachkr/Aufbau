@@ -213,11 +213,12 @@ test "conversion? closes a structurally reflexive equation goal" {
     try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
 }
 
-test "conversion? equation goal still prefers a converged pool reference" {
+test "conversion? equation goal joins its own sides before a pool reference" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    // A hypothesis carrying the goal formula outranks the self-contained
-    // equation chain: existing pool-anchored outputs must not change.
+    // An equation goal is proved from its own sides first. A hypothesis
+    // stating the same equation is then one step of that chain, cited
+    // directly, rather than a fact transported onto the goal.
     const mm0_src = conversion_prelude ++
         \\theorem conv_eq_pool (p q: wff) (h: $ iff (or p q) (or q p) $): $ iff (or p q) (or q p) $;
     ;
@@ -231,14 +232,13 @@ test "conversion? equation goal still prefers a converged pool reference" {
     var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
     defer found.deinit();
     try std.testing.expectEqual(types.SearchStatus.found, found.status);
-    try std.testing.expect(std.mem.startsWith(
-        u8,
+    try std.testing.expectEqualStrings(
+        "conversion joining the goal's sides",
         found.items[0].title,
-        "conversion from ",
-    ));
-    try std.testing.expect(
-        std.mem.indexOf(u8, found.items[0].replacement, "#1") != null,
     );
+    const replacement = found.items[0].replacement;
+    try std.testing.expect(std.mem.indexOf(u8, replacement, "#1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, replacement, "mpbi") == null);
 
     try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
 }
@@ -1318,23 +1318,24 @@ test "conversion? rewrites implications into CNF shape" {
 // Boolean-algebra and commutative-ring axiom sets adapted from
 // gleachkr/eggbau (tests/fixtures/domain_boolean_algebra.mm0 and
 // domain_ring.mm0). Unlike the wff-only prelude above, every rewrite step
-// here happens at a non-provable object sort (`bool`/`R`) under `eq`, so a
-// chain must lift through the relation term's own congruence (`eq_congr`)
-// into provable `iff` land before the mpbi transport fires. The object
-// sort's `@relation` bundle is transport-free (`_`).
+// here happens at a non-provable object sort (`bool`/`R`) under `eq`, so an
+// `eq` goal is proved by a chain at that sort, and a goal relating two `eq`
+// formulas lifts the chain through the relation term's own congruence
+// (`eq_congr`) into provable `iff` land. The object sort's `@relation`
+// bundle is transport-free (`_`).
 
 test "conversion? lifts a two-sorted chained De Morgan through eq_congr" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const mm0_src = bool_conversion_prelude ++
-        \\theorem conv_chained_demorgan (x y z w: bool)
-        \\  (h: $ eq (not (or x (and y z))) w $):
-        \\  $ eq (and (not x) (or (not y) (not z))) w $;
+        \\theorem conv_chained_demorgan (x y z w: bool):
+        \\  $ iff (eq (not (or x (and y z))) w)
+        \\        (eq (and (not x) (or (not y) (not z))) w) $;
     ;
     const proof_src =
         \\conv_chained_demorgan
         \\----
-        \\goal: $ eq (and (not x) (or (not y) (not z))) w $ by conversion?
+        \\goal: $ iff (eq (not (or x (and y z))) w) (eq (and (not x) (or (not y) (not z))) w) $ by conversion?
         \\
     ;
 
@@ -1345,14 +1346,12 @@ test "conversion? lifts a two-sorted chained De Morgan through eq_congr" {
     // Both De Morgan steps happen at sort bool; the inner one additionally
     // lifts through and_congr. The steps compose with eq_trans at the
     // bool level and the composed chain crosses into iff land once, via
-    // the relation term's own congruence before the transport.
+    // the relation term's own congruence.
     try std.testing.expect(std.mem.indexOf(u8, replacement, "demorgan_or") != null);
     try std.testing.expect(std.mem.indexOf(u8, replacement, "demorgan_and") != null);
     try std.testing.expect(std.mem.indexOf(u8, replacement, "and_congr") != null);
     try std.testing.expect(std.mem.indexOf(u8, replacement, "eq_trans") != null);
     try std.testing.expect(std.mem.indexOf(u8, replacement, "eq_congr") != null);
-    try std.testing.expect(std.mem.indexOf(u8, replacement, "mpbi") != null);
-    try std.testing.expect(std.mem.indexOf(u8, replacement, "#1") != null);
 
     try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
 }
@@ -1381,7 +1380,6 @@ test "conversion? proves boolean consensus through factor, complement, and unit"
     try std.testing.expect(std.mem.indexOf(u8, replacement, "or_factor") != null);
     try std.testing.expect(std.mem.indexOf(u8, replacement, "or_compl") != null);
     try std.testing.expect(std.mem.indexOf(u8, replacement, "and_top") != null);
-    try std.testing.expect(std.mem.indexOf(u8, replacement, "mpbi") != null);
 
     try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
 }
@@ -1389,17 +1387,16 @@ test "conversion? proves boolean consensus through factor, complement, and unit"
 test "conversion? reverses an ltr rule at the object sort through eq_symm" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    // The goal's lhs IS the or_absorb redex, so the ref-to-goal chain
+    // The goal's rhs IS the or_absorb redex, so the chain from lhs to rhs
     // traverses that union edge backwards: the symm fires at sort bool
     // (eq_symm), not at the wff level.
     const mm0_src = bool_conversion_prelude ++
-        \\theorem conv_absorb_expand (x y w: bool) (h: $ eq x w $):
-        \\  $ eq (or x (and x y)) w $;
+        \\theorem conv_absorb_expand (x y: bool): $ eq x (or x (and x y)) $;
     ;
     const proof_src =
         \\conv_absorb_expand
         \\----
-        \\goal: $ eq (or x (and x y)) w $ by conversion?
+        \\goal: $ eq x (or x (and x y)) $ by conversion?
         \\
     ;
 
