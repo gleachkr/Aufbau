@@ -95,6 +95,7 @@ pub fn land(site: *Site, outcome: tactic.Outcome) !SourceSuggestions {
         return result;
     }
     result.status = outcome.miss;
+    result.end = outcome.end;
     result.status_detail = outcome.detail;
     if (outcome.retry.len != 0) {
         result.retry = try report_mod.retrySuggestion(work, site.proof_src, site.marker, outcome.retry);

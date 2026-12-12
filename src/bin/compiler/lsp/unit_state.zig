@@ -52,7 +52,7 @@ pub const UnitState = struct {
         if (self.snapshot) |*snapshot| snapshot.deinit();
         if (self.holes) |*holes| holes.deinit();
         if (self.search) |*search| search.deinit(allocator);
-        for (self.outcomes.items) |outcome| allocator.free(outcome.detail);
+        for (self.outcomes.items) |outcome| outcome.deinit(allocator);
         self.outcomes.deinit(allocator);
         self.unit.release(self.texts);
         var arena = self.arena;
@@ -108,26 +108,22 @@ pub const UnitState = struct {
         return owned;
     }
 
-    /// Record how the search for the marker at `target_span` ended, in
-    /// place of what an earlier search for it recorded.
-    pub fn recordOutcome(
-        self: *UnitState,
-        target_span: Search.Span,
-        status: Search.SearchStatus,
-        detail: []const u8,
-    ) !void {
+    /// Record how the search for the marker at `recorded.target_span`
+    /// ended, in place of what an earlier search for it recorded. The
+    /// strings are copied.
+    pub fn recordOutcome(self: *UnitState, recorded: PlaceholderOutcome) !void {
         const allocator = self.allocator;
-        const outcome: PlaceholderOutcome = .{
-            .target_span = target_span,
-            .status = status,
-            .detail = try allocator.dupe(u8, detail),
-        };
+        var outcome = recorded;
+        outcome.detail = try allocator.dupe(u8, recorded.detail);
         errdefer allocator.free(outcome.detail);
+        outcome.blocked_by = try allocator.dupe(u8, recorded.blocked_by);
+        errdefer allocator.free(outcome.blocked_by);
+        const target_span = outcome.target_span;
         for (self.outcomes.items) |*existing| {
             if (existing.target_span.start == target_span.start and
                 existing.target_span.end == target_span.end)
             {
-                allocator.free(existing.detail);
+                existing.deinit(allocator);
                 existing.* = outcome;
                 return;
             }
@@ -228,9 +224,19 @@ pub const PlaceholderOutcome = struct {
     // its outcome by span containment.
     target_span: Search.Span,
     status: Search.SearchStatus,
+    end: Search.SearchEnd = .{},
     // Owned by the unit's allocator. The first suggestion's replacement text
-    // on success, empty otherwise.
-    detail: []const u8,
+    // on success, the miss's elaboration otherwise.
+    detail: []const u8 = "",
+    // Owned by the unit's allocator. Not searched: the label of the earlier
+    // line of the block that does not check, and `status` means nothing.
+    // Empty when searched.
+    blocked_by: []const u8 = "",
+
+    fn deinit(self: PlaceholderOutcome, allocator: std.mem.Allocator) void {
+        allocator.free(self.detail);
+        allocator.free(self.blocked_by);
+    }
 };
 
 // A placeholder is matched to a recorded outcome by containment in the

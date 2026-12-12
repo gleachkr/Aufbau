@@ -112,6 +112,13 @@ pub fn suggestionsAtSourceOffset(
     ) orelse return .{ .allocator = allocator, .items = &.{} };
     const is_open_goal = !options.apply_at_offset and
         ProofScript.isOpenGoalRuleName(target_application.rule_name);
+    // The catchment span for this target: any cursor offset within it resolves
+    // to the same placeholder (mirrors `findSearchLine`'s match — the whole line
+    // for a top-level placeholder, the nested application for an inline one).
+    const match_span = if (target.path.len == 0)
+        target_line.span
+    else
+        target_application.span;
 
     // Replay the lines before the target through the checker's own walk, so
     // the search plans against the context the checker builds. An
@@ -137,6 +144,7 @@ pub fn suggestionsAtSourceOffset(
             else => return .{
                 .allocator = allocator,
                 .items = &.{},
+                .target_span = match_span,
                 .blocked_by = line.label_span,
             },
         };
@@ -161,13 +169,6 @@ pub fn suggestionsAtSourceOffset(
         target_line.assertion.text,
     ));
 
-    // The catchment span for this target: any cursor offset within it resolves
-    // to the same placeholder (mirrors `findSearchLine`'s match — the whole line
-    // for a top-level placeholder, the nested application for an inline one).
-    const match_span = if (target.path.len == 0)
-        target_line.span
-    else
-        target_application.span;
     const target_kind: SourceSuggestions.TargetKind =
         if (is_open_goal) .open_goal else .search;
 
@@ -515,6 +516,8 @@ pub fn copyOutSuggestions(
         .items = items,
         .target_span = src.target_span,
         .status = src.status,
+        .end = src.end,
+        .blocked_by = src.blocked_by,
         .status_detail = status_detail,
         .retry = retry,
         .target_kind = src.target_kind,

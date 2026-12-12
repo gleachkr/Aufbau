@@ -619,13 +619,22 @@ fn searchStatusDiagnostics(
         // which simply does not apply it.
         var severity = protocol.diagnosticSeverityToLsp(notice.severity());
         var message = notice.message;
+        var data: ?std.json.Value = null;
         const recorded = if (notice.kind == .placeholder)
             outcomeForPlaceholder(outcomes, notice.span)
         else
             null;
         if (recorded) |outcome| {
             const keyword = notice.placeholder.marker;
-            switch (outcome.status) {
+            data = try statusData(arena, outcome.*);
+            if (outcome.blocked_by.len != 0) {
+                severity = .Error;
+                message = try mm0.allocDiagnosticMessage(
+                    arena,
+                    "search_blocked",
+                    .{ keyword, outcome.blocked_by },
+                );
+            } else switch (outcome.status) {
                 .found => {
                     severity = .Information;
                     message = try mm0.allocDiagnosticMessage(
@@ -670,9 +679,42 @@ fn searchStatusDiagnostics(
             notice.span,
             severity,
             message,
+            data,
         );
     }
     return try diagnostics.toOwnedSlice(arena);
+}
+
+/// The `data` of a placeholder's status diagnostic once its search ran, or
+/// an earlier line kept it from running: how it ended, for a client to read
+/// without parsing the message. `outcome` is `abc search --json`'s `status`
+/// (`found`, `missed`, `cut_short`, `not_searched`); after a miss,
+/// `exhaustive` says whether larger limits could help and `stop` names the
+/// limit reached (`Search.SearchEnd`); `blocked_by` labels the line that
+/// kept the search from running.
+fn statusData(
+    arena: std.mem.Allocator,
+    outcome: unit_state.PlaceholderOutcome,
+) !std.json.Value {
+    var object: std.json.ObjectMap = .empty;
+    if (outcome.blocked_by.len != 0) {
+        try object.put(arena, "outcome", .{ .string = "not_searched" });
+        try object.put(arena, "blocked_by", .{ .string = outcome.blocked_by });
+        return .{ .object = object };
+    }
+    try object.put(arena, "outcome", .{ .string = switch (outcome.status) {
+        .found => "found",
+        .miss => "missed",
+        .budget_exhausted => "cut_short",
+    } });
+    if (outcome.status != .found) {
+        try object.put(arena, "exhaustive", .{ .bool = outcome.end.exhaustive });
+        try object.put(arena, "stop", if (outcome.end.stop) |stop|
+            .{ .string = @tagName(stop) }
+        else
+            .null);
+    }
+    return .{ .object = object };
 }
 
 /// A search-status diagnostic for `span` of the joined proof text, on
@@ -685,6 +727,7 @@ pub fn appendLocated(
     span: Search.Span,
     severity: types.DiagnosticSeverity,
     message: []const u8,
+    data: ?std.json.Value,
 ) !void {
     const hit = proof_side.locate(span) orelse return;
     try diagnostics.append(arena, .{
@@ -699,6 +742,7 @@ pub fn appendLocated(
             .source = LSP_SERVER_NAME,
             .code = .{ .string = SEARCH_STATUS_CODE },
             .message = .{ .string = message },
+            .data = data,
         },
     });
 }

@@ -18,6 +18,7 @@
 const std = @import("std");
 const ArenaAllocator = @import("./arena_allocator.zig").ArenaAllocator;
 const Search = @import("./tactic.zig");
+const SearchEnd = Search.SearchEnd;
 const ProofScript = @import("./proof_script.zig");
 const CompilerModule = @import("./compiler.zig");
 const Analyze = @import("./compiler/pipeline/analyze.zig");
@@ -93,6 +94,9 @@ pub const Marker = struct {
     /// The holes on a found marker's line, with the values its proof gives
     /// them.
     holes: []const HoleValue = &.{},
+    /// When missed or cut short: whether more room could have found a
+    /// proof, and the limit the search reached.
+    end: SearchEnd = .{},
     /// When not searched: the label of the earlier line that does not
     /// check.
     blocked_by: ?[]const u8 = null,
@@ -575,7 +579,9 @@ fn searchMarker(
     };
     defer search.deinit();
 
-    if (search.target_span == null or search.target_kind == .open_goal) {
+    if (search.target_span == null or search.target_kind == .open_goal or
+        search.blocked_by != null)
+    {
         marker.outcome = .not_searched;
         if (search.blocked_by) |span| {
             marker.blocked_by = try out.dupe(u8, text[span.start..span.end]);
@@ -587,6 +593,7 @@ fn searchMarker(
         .miss => .missed,
         .budget_exhausted => .cut_short,
     };
+    marker.end = search.end;
     marker.cost = costOf(search.cost);
     if (search.status_detail) |detail| {
         if (detail.len != 0) marker.detail = try out.dupe(u8, detail);

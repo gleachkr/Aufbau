@@ -7,6 +7,15 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Added
 
+- The language server's diagnostic for a searched placeholder carries
+  `data` saying how the search ended, so a program can tell "no proof"
+  from "gave up" without reading the message: `outcome` (`found`,
+  `missed`, `cut_short` or `not_searched`) and, after a miss, `exhaustive`,
+  true when larger limits would not help, and `stop`, the limit the
+  search reached. A placeholder that an earlier failing line keeps from
+  being searched now says so, and its `data` names that line in
+  `blocked_by`. `abc search --json` reports `exhaustive` and `stop` too.
+
 - `@auto cases` marks a rule that proves a goal by cases, such as `or_elim`
   or `ex_elim`. `auto?` applies it ahead of the ordinary rules, at no cost
   in depth, where it already has the disjunction or existential and at

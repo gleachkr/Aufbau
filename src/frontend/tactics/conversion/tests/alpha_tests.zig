@@ -160,6 +160,9 @@ test "conversion? alpha approximate filter degrades a saturated miss to budget_e
         types.SearchStatus.budget_exhausted,
         miss.status,
     );
+    // No limit was reached, but the fixpoint certifies nothing.
+    try std.testing.expect(!miss.end.exhaustive);
+    try std.testing.expectEqual(null, miss.end.stop);
 }
 
 test "conversion? alpha pairs a partner minted mid-saturation" {

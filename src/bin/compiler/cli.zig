@@ -765,6 +765,15 @@ fn writeSearchJson(
             .label = marker.label,
             .kind = marker.tactic,
             .status = marker.outcome,
+        });
+        // After a miss: whether larger limits could help, and the limit
+        // reached. Null otherwise.
+        const missed = marker.outcome == .missed or marker.outcome == .cut_short;
+        try writeFields(&jw, .{
+            .exhaustive = if (missed) marker.end.exhaustive else null,
+            .stop = if (missed) marker.end.stop else null,
+        });
+        try writeFields(&jw, .{
             .suggestions = marker.suggestions,
             .holes = marker.holes,
             .retry = marker.retry,

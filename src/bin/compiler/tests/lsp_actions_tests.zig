@@ -528,6 +528,92 @@ test "LSP placeholder status diagnostics report a search miss as error" {
     try std.testing.expect(session.transport.containsMessage(
         "\"code\":\"search-status\"",
     ));
+    // `exact?` tried every proof of one step, and no limit stopped it.
+    try std.testing.expect(session.transport.containsMessage(
+        "\"data\":{\"outcome\":\"missed\",\"exhaustive\":true,\"stop\":null}",
+    ));
+}
+
+test "LSP placeholder status data says how a search ended" {
+    try mm0.CompilerSupport.Tactics.require("search");
+    const mm0_uri = "file:///tmp/lsp-status-data.mm0";
+    const proof_uri = "file:///tmp/lsp-status-data.auf";
+    const proof_text =
+        \\no_rule
+        \\----
+        \\l1: $ never $ by auto?
+        \\
+        \\too_shallow
+        \\----
+        \\l1: $ bot $ by auto? (depth: 1)
+        \\
+        \\unbounded
+        \\----
+        \\l1: $ Q z $ by auto?
+        \\
+        \\blocked
+        \\----
+        \\l1: $ never $ by top_i
+        \\l2: $ bot $ by auto?
+    ;
+
+    var session: Session = undefined;
+    session.init();
+    defer session.deinit();
+    try session.open(mm0_uri,
+        \\delimiter $ ( ) $;
+        \\provable sort wff;
+        \\sort nat;
+        \\term z: nat;
+        \\term s (n: nat): nat;
+        \\term top: wff;
+        \\term mid: wff;
+        \\term bot: wff;
+        \\term never: wff;
+        \\term Q (n: nat): wff;
+        \\axiom top_i: $ top $;
+        \\axiom top_mid: $ top $ > $ mid $;
+        \\axiom mid_bot: $ mid $ > $ bot $;
+        \\axiom Q_down (n: nat): $ Q (s n) $ > $ Q n $;
+        \\theorem no_rule: $ never $;
+        \\theorem too_shallow: $ bot $;
+        \\theorem unbounded: $ Q z $;
+        \\theorem blocked: $ bot $;
+    );
+    try session.open(proof_uri, proof_text);
+
+    // The message says the same in prose; the data is for a client to
+    // read.
+    const cases = [_]struct { needle: []const u8, data: []const u8 }{
+        // No rule concludes the goal: larger limits would not help.
+        .{
+            .needle = "never $ by auto?",
+            .data = "\"data\":{\"outcome\":\"missed\",\"exhaustive\":true,\"stop\":null}",
+        },
+        // The proof is two steps deep: the depth limit hid it.
+        .{
+            .needle = "auto? (depth: 1)",
+            .data = "\"data\":{\"outcome\":\"missed\",\"exhaustive\":false,\"stop\":\"depth\"}",
+        },
+        // Each step asks for a deeper one, until the nesting guard stops it.
+        .{
+            .needle = "Q z $ by auto?",
+            .data = "\"data\":{\"outcome\":\"cut_short\",\"exhaustive\":false,\"stop\":\"nesting\"}",
+        },
+        // An earlier line does not check, so nothing was searched.
+        .{
+            .needle = "l2: $ bot $ by auto?",
+            .data = "\"data\":{\"outcome\":\"not_searched\",\"blocked_by\":\"l1\"}",
+        },
+    };
+    for (cases) |case| {
+        session.transport.clearMessages();
+        _ = try session.codeActionsAt(proof_uri, proof_text, case.needle);
+        try std.testing.expect(session.transport.containsMessage(case.data));
+    }
+    try std.testing.expect(session.transport.containsMessage(
+        "auto? not searched: line l1 does not check",
+    ));
 }
 
 test "LSP code action offers a retry with raised limits after an auto? miss" {

@@ -135,6 +135,9 @@ test "search driver leaves a missed marker as written and continues" {
 
     try std.testing.expectEqual(@as(usize, 2), result.markers.len);
     try std.testing.expectEqual(.missed, result.markers[0].outcome);
+    // `exact?` tried every proof of one step, and no limit stopped it.
+    try std.testing.expect(result.markers[0].end.exhaustive);
+    try std.testing.expectEqual(null, result.markers[0].end.stop);
     try std.testing.expectEqual(@as(usize, 0), result.markers[0].suggestions.len);
     try std.testing.expectEqual(.found, result.markers[1].outcome);
     try std.testing.expectEqualStrings("t2", result.markers[1].theorem);
@@ -495,6 +498,9 @@ test "search driver retries a miss with the larger limits its report advises" {
     var once = try run(proof_src);
     defer once.deinit();
     try std.testing.expectEqual(.missed, once.markers[0].outcome);
+    // The depth limit hid the proof: a miss, but not the end of the search.
+    try std.testing.expect(!once.markers[0].end.exhaustive);
+    try std.testing.expectEqual(.depth, once.markers[0].end.stop.?);
     try std.testing.expectEqual(@as(usize, 0), once.markers[0].rounds.len);
     const retry = once.markers[0].retry.?;
 

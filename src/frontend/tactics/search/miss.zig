@@ -37,6 +37,9 @@ pub const MissReport = struct {
     /// The core ran out of alternatives at every depth
     /// (`types.CoreEnd.exhausted`): no limit hid a proof from it.
     exhausted: bool,
+    /// The core searched every depth up to its limit
+    /// (`types.CoreEnd.depth_limit`).
+    depth_limit: bool = false,
     /// The deepest depth the core searched in full.
     core_depth_done: usize,
     /// The core searched without the limits on a passed cut
@@ -57,6 +60,7 @@ pub const MissReport = struct {
             .forward = counters.forward_saturation_exhausted,
             .core_ran = counters.core_ran,
             .exhausted = core_end == .exhausted,
+            .depth_limit = core_end == .depth_limit,
             // The core deepens one depth at a time, so every depth before
             // the one it stopped at was searched in full, and at its limit
             // that one too.
@@ -71,6 +75,29 @@ pub const MissReport = struct {
     /// A limit cut the search short, so an empty result is inconclusive.
     pub fn truncated(self: MissReport) bool {
         return self.stop != .none or self.forward;
+    }
+
+    /// How the search ended, for a program to read. An `exact?` tries
+    /// proofs of one step, so it covered its space when no limit stopped
+    /// it; an `auto?` did only when the core ran out of alternatives at
+    /// every depth, not when it searched one step alone (`core_declined`,
+    /// `open_slot_alone`).
+    pub fn end(self: MissReport, is_auto: bool) types.SearchEnd {
+        const stop: ?types.SearchEnd.Stop = switch (self.stop) {
+            .budget => .budget,
+            .nesting => .nesting,
+            .memory => .memory,
+            .none => if (self.forward)
+                .forward
+            else if (self.depth_limit)
+                .depth
+            else
+                null,
+        };
+        return .{
+            .exhaustive = stop == null and (!is_auto or self.exhausted),
+            .stop = stop,
+        };
     }
 
     /// The search core searched every depth below `max_depth` in full, so

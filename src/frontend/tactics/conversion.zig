@@ -90,6 +90,16 @@ fn run(_: ?*anyopaque, site: *Site) anyerror!tactic.Outcome {
             .budget_fixpoint,
             => .budget_exhausted,
         },
+        .end = switch (conv_result.stats.outcome) {
+            // A forced negative, as above; otherwise saturation ended with
+            // no limit reached, but its fixpoint certifies nothing.
+            .saturated => .{ .exhaustive = conv_result.compute_rule_count == 0 and
+                conv_result.stats.alpha_filter_skips == 0 },
+            .iteration_capped => .{ .stop = .iters },
+            .node_capped => .{ .stop = .nodes },
+            // A round's match budget, which no parameter raises.
+            .budget_fixpoint => .{ .stop = .budget },
+        },
     };
     if (conv_result.fragment) |fragment| {
         const fragments = try work.alloc(tactic.Fragment, 1);
@@ -104,6 +114,7 @@ fn run(_: ?*anyopaque, site: *Site) anyerror!tactic.Outcome {
         // The chain was found, so its search has nothing to report should
         // it not check.
         outcome.miss = .miss;
+        outcome.end = .{};
     } else if (site.options.status_detail) {
         outcome.detail = try report.buildConversionDetail(
             work,

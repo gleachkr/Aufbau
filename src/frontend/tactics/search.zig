@@ -210,6 +210,7 @@ pub fn runCoreSearch(
     var outcome: tactic.Outcome = .{
         .fragments = fragments.items,
         .miss = report.searchStatus(0, counters),
+        .end = miss.MissReport.of(counters).end(is_auto),
         .cost = .{
             .ticks = if (counters.core_ran) types.weightedTicks(
                 counters.gen_work_ticks,

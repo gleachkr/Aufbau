@@ -20,6 +20,7 @@ pub const SourceSuggestionOptions = root.SourceSuggestionOptions;
 pub const Cost = root.Cost;
 pub const ParamDefault = root.ParamDefault;
 pub const SearchStatus = root.SearchStatus;
+pub const SearchEnd = root.SearchEnd;
 pub const SearchPlaceholder = root.SearchPlaceholder;
 pub const searchPlaceholders = root.searchPlaceholders;
 pub const blockPlaceholders = root.blockPlaceholders;

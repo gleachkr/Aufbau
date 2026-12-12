@@ -701,6 +701,37 @@ pub const SearchStatus = enum {
     budget_exhausted,
 };
 
+/// How a search that found nothing ended, for a program to read (the
+/// language server's diagnostic `data`, `abc search --json`): whether more
+/// room could have found a proof, and the limit it reached. Like
+/// `SearchStatus`, derived after the fact and never consulted by the search.
+pub const SearchEnd = struct {
+    /// It was exhaustive: no limit hid a proof from it, so larger
+    /// limits would not help. A proof, if there is one, needs a rule the
+    /// search cannot use.
+    exhaustive: bool = false,
+    /// The limit it reached, if any; on several, the one that ended it.
+    stop: ?Stop = null,
+
+    pub const Stop = enum {
+        /// The depth limit (`depth:`).
+        depth,
+        /// A work budget: `auto?`'s (`budget:`), or the one each
+        /// `conversion?` round matches within.
+        budget,
+        /// The nesting guard, which no parameter raises.
+        nesting,
+        /// The memory guard, which no parameter raises.
+        memory,
+        /// Forward saturation's bounds, before a fixpoint.
+        forward,
+        /// `conversion?`'s iteration cap (`iters:`).
+        iters,
+        /// `conversion?`'s node cap (`nodes:`).
+        nodes,
+    };
+};
+
 /// What a tactic's search cost. A tactic fills in what it measures.
 pub const Cost = struct {
     /// Weighted work ticks (`weightedTicks`), which a work budget charges.
@@ -742,11 +773,14 @@ pub const SourceSuggestions = struct {
     /// not affect the suggestions themselves.
     target_span: ?Span = null,
     /// How the search concluded (see `SearchStatus`). Meaningful only when
-    /// `target_span` is set and `target_kind` is `.search` (a placeholder
-    /// was actually searched); the other returns leave the default.
+    /// `target_span` is set, `target_kind` is `.search` and `blocked_by` is
+    /// null (a placeholder was actually searched); the other returns leave
+    /// the default.
     status: SearchStatus = .miss,
+    /// How a `.miss`/`.budget_exhausted` ended (see `SearchEnd`).
+    end: SearchEnd = .{},
     /// Set instead of searching when an earlier line of the placeholder's
-    /// block does not check: that line's label span. `target_span` is null.
+    /// block does not check: that line's label span.
     blocked_by: ?Span = null,
     /// Human-readable elaboration of a `.miss`/`.budget_exhausted` status —
     /// which bound truncated the search, how far it got, what to tune. Only

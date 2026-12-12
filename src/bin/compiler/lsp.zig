@@ -97,7 +97,9 @@ fn applicableRuleCompletions(
         else => return completions,
     };
     defer suggestions.deinit();
-    if (suggestions.target_span == null) return completions;
+    // Nothing was searched: no placeholder there, or an earlier line of
+    // its block does not check.
+    if (suggestions.target_span == null or suggestions.blocked_by != null) return completions;
 
     var filtered = std.ArrayListUnmanaged(LspIndex.CompletionItem).empty;
     for (completions) |item| {
@@ -823,18 +825,26 @@ pub const Handler = struct {
         // to show.
         if (suggestions.target_kind == .open_goal) return stored;
 
-        // A fresh search just concluded: record its outcome and re-publish the
-        // proof document's diagnostics so this placeholder's "not yet searched"
-        // warning upgrades to info (success) or error (failure) immediately.
-        // Kept results skip this — their outcome is already recorded.
-        try nav.state.recordOutcome(
-            target_span,
-            suggestions.status,
-            if (suggestions.items.len > 0)
+        // A fresh search just concluded, or an earlier line kept it from
+        // running: record its outcome and re-publish the proof document's
+        // diagnostics so this placeholder's "not yet searched" warning
+        // upgrades to info (success) or error (failure, or not searched)
+        // immediately. Kept results skip this — their outcome is already
+        // recorded.
+        const proof_text = proof_side.joined.text;
+        try nav.state.recordOutcome(.{
+            .target_span = target_span,
+            .status = suggestions.status,
+            .end = suggestions.end,
+            .detail = if (suggestions.items.len > 0)
                 suggestions.items[0].replacement
             else
                 suggestions.status_detail orelse "",
-        );
+            .blocked_by = if (suggestions.blocked_by) |span|
+                proof_text[span.start..span.end]
+            else
+                "",
+        });
         try self.analyzeSoon(arena, proof_uri);
         return stored;
     }

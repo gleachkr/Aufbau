@@ -20,6 +20,7 @@ pub const SourceSuggestionOptions = types.SourceSuggestionOptions;
 pub const Cost = types.Cost;
 pub const ParamDefault = types.ParamDefault;
 pub const SearchStatus = types.SearchStatus;
+pub const SearchEnd = types.SearchEnd;
 pub const SearchPlaceholder = @import("./source.zig").SearchPlaceholder;
 pub const searchPlaceholders = @import("./source.zig").searchPlaceholders;
 pub const blockPlaceholders = @import("./source.zig").blockPlaceholders;

@@ -816,11 +816,16 @@ pub fn build(b: *std.Build) void {
     abc_search_json.expectExitCode(4);
     abc_search_json.addCheck(.{ .expect_stdout_match = "{\"file\":\"search.auf\"," ++
         "\"line\":3,\"theorem\":\"found\",\"label\":\"l1\",\"kind\":\"auto?\"," ++
-        "\"status\":\"found\",\"suggestions\":[\"use [p []]\"],\"holes\":[]," ++
+        "\"status\":\"found\",\"exhaustive\":null,\"stop\":null," ++
+        "\"suggestions\":[\"use [p []]\"],\"holes\":[]," ++
         "\"retry\":null,\"blocked_by\":null,\"failure\":null,\"detail\":null," });
     abc_search_json.addCheck(.{ .expect_stdout_match = "\"depth\":1," ++
         "\"rounds\":[]}\n" ++
         "{\"file\":\"search.auf\",\"line\":7," });
+    // A miss says whether larger limits could help: `exact?` tried every
+    // proof of one step.
+    abc_search_json.addCheck(.{ .expect_stdout_match = "\"status\":\"missed\"," ++
+        "\"exhaustive\":true,\"stop\":null," });
     if (has_search) cli_smoke_step.dependOn(&abc_search_json.step);
 
     // `-vv`: each search's cost and why it missed. The search core finds
@@ -886,7 +891,7 @@ pub fn build(b: *std.Build) void {
     abc_search_retry_json.addArgs(&.{ "search", "--json", "--retry", "1", "--only", "far:l1", "retry.mm0", "retry.auf" });
     abc_search_retry_json.expectExitCode(0);
     abc_search_retry_json.addCheck(.{ .expect_stdout_match = "\"status\":\"found\"," ++
-        "\"suggestions\":[\"st [rs [near []]]\"]," });
+        "\"exhaustive\":null,\"stop\":null,\"suggestions\":[\"st [rs [near []]]\"]," });
     abc_search_retry_json.addCheck(.{ .expect_stdout_match = "\"rounds\":[{\"status\":\"missed\"," ++
         "\"retry\":\"auto? (depth: 3, budget: 6)\",\"ticks\":" });
     if (has_search) cli_smoke_step.dependOn(&abc_search_retry_json.step);

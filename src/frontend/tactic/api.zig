@@ -106,6 +106,8 @@ pub const Outcome = struct {
     /// it covered its whole space, `.budget_exhausted` when a limit cut it
     /// short.
     miss: types.SearchStatus = .miss,
+    /// How the miss ended, for a program to read.
+    end: types.SearchEnd = .{},
     /// More on a miss, for the user; built when
     /// `SourceSuggestionOptions.status_detail` asks.
     detail: ?[]const u8 = null,

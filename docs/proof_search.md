@@ -444,6 +444,16 @@ request code actions on the placeholder again to run that search.
 If that search fails too, its report suggests the next step.
 `abc search --retry N` takes up to N of these steps by itself.
 
+A program need not parse the report. Once a placeholder has been searched,
+its language-server diagnostic carries `data`. `outcome` is `found`,
+`missed`, `cut_short` or `not_searched`. After a miss, `exhaustive` is true
+when the search tried every alternative, so larger limits would not help,
+and `stop` names the limit it reached: `depth`, `budget`, `nesting`,
+`memory`, `forward`, or `conversion?`'s `iters` and `nodes`; it is null
+when none was. A placeholder not searched because an earlier line of its
+block does not check has `blocked_by`, that line's label. `abc search
+--json` reports `exhaustive` and `stop` as well.
+
 Either kind of miss can add **"Some branches ran out of `obj` variables:
 all N names of its `@vars` pool were in use there"**. A branch that needs
 a variable (a witness, or the fresh eigenvariable of a quantifier rule)
@@ -585,7 +595,8 @@ are printed, but the searches still run.
   retry it led to. `-vv` also prints why the search missed.
 - `--json` prints each record as one line of JSON with every field,
   whatever the verbosity: the proofs or candidates, hole values, retry,
-  failure detail, cost, and the earlier rounds of a retried search.
+  failure detail, cost, and the earlier rounds of a retried search. A
+  miss also has `exhaustive` and `stop` (see *Reading a failure report*).
 
 ## The `@auto` rule annotations
 

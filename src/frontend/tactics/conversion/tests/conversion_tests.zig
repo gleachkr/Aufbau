@@ -134,6 +134,9 @@ test "conversion? saturated miss is reported as a forced negative" {
     });
     defer miss.deinit();
     try std.testing.expectEqual(types.SearchStatus.miss, miss.status);
+    // A saturated egraph is a forced negative: larger limits would not help.
+    try std.testing.expect(miss.end.exhaustive);
+    try std.testing.expectEqual(null, miss.end.stop);
     const detail = miss.status_detail orelse return error.MissingStatusDetail;
     try std.testing.expect(
         std.mem.indexOf(u8, detail, "the egraph saturated") != null,
