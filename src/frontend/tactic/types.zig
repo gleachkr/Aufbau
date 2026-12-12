@@ -307,9 +307,12 @@ pub const SearchCounters = struct {
     core_ran: bool = false,
     gen_last_depth: usize = 0,
     /// The search core (`core/`): goals it
-    /// expanded, and finished proofs the checker rejected at close-out.
+    /// expanded, finished proofs the checker rejected at close-out, and
+    /// bridge rules it did not try at a goal because no fact there fits a
+    /// premise (`Prover.bridgeMayClose`).
     core_nodes: usize = 0,
     core_rejects: usize = 0,
+    core_bridges_skipped: usize = 0,
     /// How the search core's run ended without a proof; null when it did
     /// not run, abstained, or found one. Read by `miss.MissReport`.
     core_end: ?CoreEnd = null,

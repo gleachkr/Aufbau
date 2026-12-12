@@ -1002,7 +1002,10 @@ the rule stays a backward candidate, but its premises are filled only
 from the reference pool and the forward-derived facts, never by a
 generated sub-proof. So `weak [#1]` closes a sub-goal `Γ , q ⊢ p` from a
 hypothesis `Γ ⊢ p` at any depth, while the `2^n` forgetting searches are
-gone. A bridge rule must have at least one hypothesis.
+gone. A bridge rule must have at least one hypothesis. A bridge is not
+tried at a goal where no fact in hand could fill one of its premises, so
+a bridge whose conclusion fits every goal, such as ex falso
+(`g ⊢ ⊥ > g , h ⊢ c`), costs nothing where no fact states `⊥`.
 
 This is the right annotation for a rule whose generated applications
 would only ever reach proofs that pushing the rule down to the leaves

@@ -2083,6 +2083,48 @@ test "a bridge's premise is never proved by a rule" {
     try std.testing.expect(counters.core_nodes > 0);
 }
 
+// Ex falso as a bridge: its conclusion fits every goal, its premise only a
+// fact that states `⊥`.
+const efq_bridge =
+    \\--| @auto bridge
+    \\axiom efq (g h: ctx) (c: wff): $ g ⊢ ⊥ $ > $ g , h ⊢ c $;
+    \\
+;
+
+test "a bridge no fact can feed is not tried" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var counters = types.SearchCounters{};
+    var suggestions = try bridgeSearch(&arena, efq_bridge ++
+        \\theorem both (a b: wff): $ ∅ , a , b ⊢ a ∧ b $;
+    ,
+        \\both
+        \\----
+        \\l1: $ ∅ , a , b ⊢ a ∧ b $ by auto?
+    , &counters);
+    defer suggestions.deinit();
+
+    try expectOffered(suggestions.items, &.{"and_intro [ax [], ax []]"});
+    try std.testing.expect(counters.core_bridges_skipped > 0);
+}
+
+test "a bridge a fact can feed is tried" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var counters = types.SearchCounters{};
+    var suggestions = try bridgeSearch(&arena, efq_bridge ++
+        \\theorem from_bot (a b: wff): $ ∅ , a ⊢ ⊥ $ > $ ∅ , a , b ⊢ b ∧ a $;
+    ,
+        \\from_bot
+        \\--------
+        \\l1: $ ∅ , a , b ⊢ b ∧ a $ by auto?
+    , &counters);
+    defer suggestions.deinit();
+
+    try expectOffered(suggestions.items, &.{"efq [#1]"});
+    try std.testing.expectEqual(@as(usize, 0), counters.core_bridges_skipped);
+}
+
 test "two eigenvariables unify as one fresh variable" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

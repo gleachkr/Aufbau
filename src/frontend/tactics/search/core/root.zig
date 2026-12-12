@@ -254,6 +254,7 @@ pub fn run(request: Request) !Result {
     close_out.prover = &prover;
     defer if (request.counters) |c| {
         c.core_nodes += prover.stats.nodes;
+        c.core_bridges_skipped += prover.stats.bridges_skipped;
         // A collected proof goes on as a rejected one does, but is none.
         c.core_rejects += prover.stats.rejects - close_out.collected;
     };

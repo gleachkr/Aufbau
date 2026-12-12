@@ -526,7 +526,12 @@ bridge's goal (`Goal.bridged`): `Prover.nextWay` tries the facts, skipping
 one that states the bridge's goal (it closed that goal directly), and
 stops; a premise no fact closes is not memoized as failed, and
 `Prover.prepare` does not take a bridge step whose premise no fact might
-close. `weak`'s two rest binders are shares, so the fact a premise is closed
+close. Before that, `Prover.bridgeMayClose` asks whether any fact might
+close each premise with the bridge's binders all open, once per fact set
+and rule; where one premise has no candidate the bridge is not tried at
+that goal. This is what keeps a bridge whose conclusion fits every goal,
+such as ex falso (`g ⊢ ⊥ > g , h ⊢ c`), from costing a conclusion match
+and a step at every goal where no fact states `⊥`. `weak`'s two rest binders are shares, so the fact a premise is closed
 by binds `g` to the part of the context it states and the settle step hands
 `h` the rest.
 Opening the premise to rules would not terminate: the step costs no depth

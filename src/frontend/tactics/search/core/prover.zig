@@ -88,7 +88,11 @@
 //! open to rules could take the bridge again without end. A fact that
 //! states the bridge's goal itself is skipped, since it closes that goal
 //! directly, unless that goal is the root, which a fact closes in no proof
-//! line; and a step whose premise no fact might close is not taken.
+//! line; and a step whose premise no fact might close is not taken. A
+//! bridge is not tried at all at a goal whose facts could fit none of its
+//! premises, its binders left open (`bridgeMayClose`, once per fact set):
+//! `efq`'s conclusion fits every goal, but only a fact that states `⊥`
+//! feeds its premise.
 //! A premise that no fact closes has failed only as a bridge's, so it is
 //! not memoized; neither is a premise a passing step left to facts.
 //!
@@ -254,6 +258,10 @@ pub const FactSet = struct {
     scratch: []u64,
 };
 
+/// A bridge rule with the fact set it was weighed against
+/// (`Prover.bridgeMayClose`).
+const BridgeKey = struct { facts: *const FactSet, rule: *const catalog_mod.Rule };
+
 /// Gives a goal its facts: those of the goal above (`inherited`), or what
 /// the theory's `@auto trigger` rules and forward rules make of the goal's
 /// own parts (`root.zig` `Seeder`).
@@ -278,6 +286,8 @@ pub const Stats = struct {
     nodes: usize = 0,
     /// Finished proofs the checker rejected at close-out.
     rejects: usize = 0,
+    /// Bridges not tried at a goal: no fact there fits a premise.
+    bridges_skipped: usize = 0,
 };
 
 /// What a line says of the proof of a goal (see the module doc).
@@ -858,6 +868,9 @@ pub const Prover = struct {
     /// The copies made of each fact that leaves binders open, by the
     /// fact's statement.
     copies: std.AutoHashMapUnmanaged(ExprId, std.ArrayListUnmanaged(Copy)) = .empty,
+    /// Per bridge rule and fact set: whether some fact might close each of
+    /// the rule's premises, its binders all open (`bridgeMayClose`).
+    bridge_open: std.AutoHashMapUnmanaged(BridgeKey, bool) = .empty,
 
     /// Whether `expr` is an unbound wvar a closure may fix; it goes to
     /// `out`.
@@ -932,6 +945,7 @@ pub const Prover = struct {
         self.answers_open.deinit(self.allocator);
         self.answers_shared.deinit(self.allocator);
         self.pools.deinit(self.allocator);
+        self.bridge_open.deinit(self.allocator);
         self.records.deinit();
         self.* = undefined;
     }
@@ -1884,6 +1898,33 @@ pub const Prover = struct {
         }
     };
 
+    /// Whether the goal's facts might close every premise of the bridge
+    /// `entry`, whatever its binders are: no step by it can be taken
+    /// otherwise (`setUp`), so it is not tried. Once per fact set.
+    fn bridgeMayClose(self: *Prover, entry: *const catalog_mod.Rule) Error!bool {
+        if (entry.view != null) return true;
+        const got = try self.bridge_open.getOrPut(self.allocator, .{ .facts = self.facts, .rule = entry });
+        if (got.found_existing) return got.value_ptr.*;
+        got.value_ptr.* = true;
+        const args = entry.statement(self.context).args;
+        const mark = self.wvars.mark();
+        defer self.wvars.rollback(mark);
+        const values = try self.allocator.alloc(ExprId, args.len);
+        defer self.allocator.free(values);
+        for (values, args) |*value, arg| value.* = try self.wvars.mint(arg.sort_name, &.{}, false);
+        for (entry.premises) |premise| {
+            const expr = self.terms.instantiate(premise, values) catch |err| switch (err) {
+                error.Unsupported => return true,
+                else => |e| return e,
+            };
+            if (!try self.factMightEqual(expr)) {
+                got.value_ptr.* = false;
+                return false;
+            }
+        }
+        return true;
+    }
+
     /// Whether some fact might equal `expr` (`Terms.mightEqual`).
     fn factMightEqual(self: *Prover, expr: ExprId) Error!bool {
         var picks = self.facts.index.query(self.terms, expr, self.facts.scratch);
@@ -2028,6 +2069,10 @@ pub const Prover = struct {
                     .mark = self.wvars.mark(),
                 };
                 _ = try self.terms.matchConclusion(rule, target, Scorer, &scorer);
+                continue;
+            }
+            if (planned == null and entry.role == .bridge and !try self.bridgeMayClose(entry)) {
+                self.stats.bridges_skipped += 1;
                 continue;
             }
             expansion.applier = .{

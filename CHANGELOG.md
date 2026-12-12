@@ -107,6 +107,12 @@ This file records notable user-facing changes to Aufbau. The project follows
   down. A slot that took seconds to miss this way now takes milliseconds.
   A proof by a rule replaces the line's whole application; the references
   that fill the slot are still offered for the slot alone.
+- `auto?` does not try an `@auto bridge` rule at a goal where no fact in
+  hand could fill one of its premises. A bridge whose conclusion fits
+  every goal, such as ex falso, was matched and set up at each one before
+  its premise was found to have no fact; in a first-order natural
+  deduction theory this brings Pelletier's problem 36 within the default
+  budget.
 - `auto?` opens two existentials that bind the same variable in one proof.
   It took a new variable for each, and the second could not have the name
   the first had, even where nothing in the proof kept them apart.
