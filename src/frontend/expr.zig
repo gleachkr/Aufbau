@@ -537,8 +537,10 @@ pub const TheoremContext = struct {
 
     /// Negative memo for `compareTransparent`: set of `(lhs, rhs)` pairs known
     /// to be NOT def-equal under the fixed env/registry invariant above. The
-    /// doomed-match verdict is the expensive, pure part; positive plans are
-    /// recomputed (they are request-arena pointers). Cleared on `clone`.
+    /// doomed-match verdict is the expensive, pure part. Positive plans are
+    /// kept per def_ops context instead (`SharedContext.transparent_plans`,
+    /// on that context's allocator), so a pair that comes up again is the
+    /// same plan node, which emission writes once. Cleared on `clone`.
     compare_transparent_neg: std.AutoHashMapUnmanaged(DefCacheKey, void) = .empty,
 
     /// Memo for `unfoldDefToward`: the unfolding of a def toward a target,

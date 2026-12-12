@@ -542,8 +542,8 @@ pub fn run(
         return result;
     }
 
-    // Prototype for every lowering attempt (pool references and the
-    // equation fallback); nothing in it is attempt-specific, and every
+    // Prototype for every lowering attempt (the goal's own sides and the
+    // pool references); nothing in it is attempt-specific, and every
     // mutable field is still at its empty default when the copies are
     // taken.
     const lowerer_proto = Lowerer{
@@ -786,15 +786,6 @@ const DualLowering = struct {
     blocked_congr: ?lowering.BlockedCongr = null,
 };
 
-/// Lower one explanation in both orientations and keep the shorter emission.
-///
-/// A step walked against its rule costs a `symm` line, so the way round
-/// that cites more rules as they are stated is the shorter: a computation
-/// grounded by a reduced-side reference (the `refl` pool line) traverses
-/// the fold backwards, and reversed it runs forwards.
-///
-/// Each orientation gets its own `Lowerer` copied from `proto`, whose every
-/// mutable field is still at its empty default.
 /// The bound-binder slots of a declaration's `args`, and for each the term
 /// slots whose dependencies omit it: a match may not put that bound
 /// variable free there.
@@ -1174,6 +1165,15 @@ fn collectFacts(
     return out.items;
 }
 
+/// Lower one explanation in both orientations and keep the shorter emission.
+///
+/// A step walked against its rule costs a `symm` line, so the way round
+/// that cites more rules as they are stated is the shorter: a computation
+/// grounded by a reduced-side reference (the `refl` pool line) traverses
+/// the fold backwards, and reversed it runs forwards.
+///
+/// Each orientation gets its own `Lowerer` copied from `proto`, whose every
+/// mutable field is still at its empty default.
 fn lowerBothOrientations(
     proto: Lowerer,
     block_lines: []const ProofScript.ProofLine,

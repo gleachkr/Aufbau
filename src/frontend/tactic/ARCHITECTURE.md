@@ -174,14 +174,11 @@ validates against the line as written, holes and all.
 
 `entry.zig` sets up one call on a clone of the theorem:
 
-1. the `@vars` pool tokens, named as dummies of the clone in sorted order
-   (`poolVarsClone`), from which the close-out names leftover
-   eigenvariables and witnesses;
-2. when the theory has `@auto forward` rules, bounded forward saturation
+1. when the theory has `@auto forward` rules, bounded forward saturation
    over the ref pool (`saturateForward`); a theory that also has an
    `@auto trigger` rule leaves this to the core, which saturates goal by
    goal (`core.Request.seed`, below);
-3. `runCore`: `core.run`, recording how it ended (`SearchCounters.core_ran`,
+2. `runCore`: `core.run`, recording how it ended (`SearchCounters.core_ran`,
    `core_end`, `gen_last_depth`), and copying a found proof out of the
    core's transient state (`cloneApplication`).
 
@@ -780,7 +777,7 @@ Notes:
 | `root.zig` | public surface / re-exports |
 | `session.zig` | `SearchSession`: lazy index + pool caching |
 | `types.zig` | `Goal`, `Context`, `ApplyCandidate`, options, counters, `GlobalBudget` and tick weights, `DerivedRef`/`DerivedPool` |
-| `tactics/search/entry.zig` | `auto?` and `exact?` entries (`generateTopLevel`, `exactTopLevel`): the `@vars` pool clone, forward saturation, `runCore`/`endCore`, copying the proof out |
+| `tactics/search/entry.zig` | `auto?` and `exact?` entries (`generateTopLevel`, `exactTopLevel`): the theorem clone, forward saturation, `runCore`/`endCore`, copying the proof out |
 | `tactics/search/core/root.zig` | the search core, in a discarded clone of the work theorem: entry, abstention, facts, the one-step pass and deepening, close-out (name leftover eigenvariables, then witnesses, from `@vars`, render every binding explicitly, one `probe`) |
 | `tactics/search/core/catalog.zig` | the rules the core applies, by role (closer, bridge = `@auto bridge`, safe = `@auto eager`, unsafe), indexed by conclusion head; quantifier rules' witnesses (γ, δ) read off their `@view`/`@recover`; cuts, shares, abstractions |
 | `tactics/search/core/combined.zig` | rules like modus ponens applied ahead of time at their major premise: what a template states under the declared judgement, the combined statements and the record of the rules each is made of, which become goal rules and which forward rules |

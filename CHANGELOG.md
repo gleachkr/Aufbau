@@ -91,14 +91,17 @@ This file records notable user-facing changes to Aufbau. The project follows
   nothing, `abc search` gives the line's other markers written the same
   its result, at no cost, instead of searching the line again for each
   one. The search keeps to the rules and bindings written beside the
-  slots. A slot the rule leaves open
-  got only `exact?`'s direct matching before, one slot at a time. A slot
-  whose goal mentions a bound variable that a definition hides is searched
-  with its line too, as in `l: $ c ∈ {x | p} $ by cab_intro [auto?]` with
-  the set written as a definition. Such a slot was not searched before.
+  slots. A slot the rule leaves open got only `exact?`'s direct matching
+  before, one slot at a time. A slot whose goal mentions a bound variable
+  that a definition hides is searched with its line too, as in
+  `l: $ c ∈ {x | p} $ by cab_intro [auto?]` with the set written as a
+  definition. Such a slot was not searched before.
 - A relation's transport rule written on a line is applied by `auto?`:
   `mpbi [auto?, auto?]` is searched like any other rule's slots. The
   search still takes no transport step of its own.
+- `zig build -Dproviders=search,conversion` chooses the tactic providers
+  compiled in (default: all). A provider left out is not built: its
+  markers are unknown tactics and its annotations unknown annotations.
 
 ### Changed
 

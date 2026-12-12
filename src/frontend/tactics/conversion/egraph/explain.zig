@@ -474,12 +474,14 @@ pub const ExplainCtx = struct {
         bound: u32,
         limit: u32,
         partial: bool,
-        overrides: usize,
         avoid: u64,
         scope: u64,
     };
 
     fn attemptOf(self: *const ExplainCtx, from: *const Term, to: *const Term) Attempt {
+        // Binder overrides are set only while a rule's endpoints render,
+        // which explains no equation: no attempt depends on them.
+        std.debug.assert(self.rule_binder_terms == null);
         var scope = std.hash.Wyhash.init(0);
         for (self.scope.items) |entry| {
             std.hash.autoHash(&scope, entry.atom);
@@ -491,7 +493,6 @@ pub const ExplainCtx = struct {
             .bound = self.bound,
             .limit = if (self.crossing) |crossing| crossing.limit else self.bound,
             .partial = self.partials.contains(to),
-            .overrides = if (self.rule_binder_terms) |terms| @intFromPtr(terms.ptr) else 0,
             .avoid = std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(self.lift_avoid.items)),
             .scope = scope.final(),
         };

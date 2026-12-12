@@ -809,15 +809,19 @@ pub const Lowerer = struct {
             try self.reducedBeneath(formula),
             formula,
         };
+        // Each distinct form is written at most once: the reduced forms the
+        // checker converts to, then `formula`, then the other reduced forms.
+        var unconverted: [forms.len - 1]ExprId = undefined;
+        var count: usize = 0;
         const written = for (forms, 0..) |form, at| {
             if (std.mem.indexOfScalar(ExprId, forms[0..at], form) != null) continue;
             if (form != formula and !try self.checkerConverts(formula, form)) {
+                unconverted[count] = form;
+                count += 1;
                 continue;
             }
             if (try self.writeLine(form, rule_id, refs)) |line| break line;
-        } else for (forms[0..2], 0..) |form, at| {
-            if (form == formula) continue;
-            if (std.mem.indexOfScalar(ExprId, forms[0..at], form) != null) continue;
+        } else for (unconverted[0..count]) |form| {
             if (try self.writeLine(form, rule_id, refs)) |line| break line;
         } else return null;
         try self.line_memo.put(self.work, key, written);

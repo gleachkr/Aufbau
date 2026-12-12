@@ -4891,13 +4891,6 @@ pub const EGraph = struct {
         return try self.add(.{ .leaf = leaf });
     }
 
-    /// Produce the term-level conversion path from `from` to `to` (both
-    /// resolved terms over graph nodes, typically the two seed formulas):
-    /// a sequence of single-rule rewrite steps at positions whose
-    /// sequential application transforms `from` into exactly `to`. Returns
-    /// null when the two terms are not in one class or the explanation
-    /// exceeds the caps (a clean miss for the caller, never a wrong path).
-    /// `rules` must be the slice passed to `saturate`.
     /// The graph's `History`, worked out again only when the graph has
     /// changed since: the driver asks for many proofs of one graph.
     fn historyNow(self: *EGraph) error{OutOfMemory}!*History {
@@ -4915,6 +4908,13 @@ pub const EGraph = struct {
         return history;
     }
 
+    /// Produce the term-level conversion path from `from` to `to` (both
+    /// resolved terms over graph nodes, typically the two seed formulas):
+    /// a sequence of single-rule rewrite steps at positions whose
+    /// sequential application transforms `from` into exactly `to`. Returns
+    /// null when the two terms are not in one class or the explanation
+    /// exceeds the caps (a clean miss for the caller, never a wrong path).
+    /// `rules` must be the slice passed to `saturate`.
     pub fn explain(
         self: *EGraph,
         rules: []const Rule,

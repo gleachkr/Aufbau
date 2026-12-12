@@ -1,5 +1,5 @@
 //! The `auto?` and `exact?` entries: set up the search core's run on a
-//! clone of the theorem (the `@vars` pool, forward saturation), run it, and
+//! clone of the theorem (forward saturation), run it, and
 //! copy the proof it finds out of the transient state (see
 //! `search/ARCHITECTURE.md`).
 

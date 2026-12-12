@@ -127,14 +127,6 @@ pub const Rule = struct {
         return &context.env.rules.items[self.rule_id];
     }
 
-    /// Whether the rule has a γ cut, a value only a premise's closure picks.
-    pub fn hasGammaCut(self: *const Rule) bool {
-        for (self.cuts) |cut| {
-            if (cut.kind == .gamma) return true;
-        }
-        return false;
-    }
-
     pub fn deinit(self: Rule, allocator: std.mem.Allocator) void {
         allocator.free(self.witnesses);
         allocator.free(self.cuts);

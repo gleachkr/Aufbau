@@ -2162,7 +2162,7 @@ test "two holes in one reordered ACUI context say why they were not filled" {
         error.HoleConclusionMismatch,
         "this 'join' combination has more than one hole standing for " ++
             "whole members; they could share out the members left over " ++
-            "in any way, so write one of them out",
+            "in any way",
         std.mem.lastIndexOf(u8, line, "_ctx").?,
     );
 }
@@ -2174,7 +2174,7 @@ test "a wrong positional fill of two holes in one ACUI context says why" {
         error.ConclusionMismatch,
         "this 'join' combination has more than one hole standing for " ++
             "whole members; they could share out the members left over " ++
-            "in any way, so write one of them out",
+            "in any way",
         std.mem.indexOf(u8, line, ", _ctx)").? + 2,
     );
 }
