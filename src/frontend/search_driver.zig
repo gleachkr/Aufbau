@@ -344,6 +344,10 @@ const RunState = struct {
         // went in the working text, and the growth before it.
         var found_at = std.ArrayListUnmanaged(FoundAt).empty;
         defer found_at.deinit(allocator);
+        // The last marker whose search was of its line whole and left the
+        // line as it stands: a later marker written the same on that line
+        // would search the same, so it takes that result instead.
+        var line_miss: ?LineMiss = null;
 
         while (true) {
             var scan_arena = ArenaAllocator.init(allocator);
@@ -357,6 +361,10 @@ const RunState = struct {
             if (!self.selects(next)) continue;
 
             const unsearched_marker = try self.unsearched(next, growth);
+            if (line_miss) |earlier| if (earlier.covers(next, self.working)) {
+                try markers.append(self.keep, try earlier.sharedWith(self.out, unsearched_marker));
+                continue;
+            };
             // After a retry, the working text with the marker rewritten,
             // and how much longer that made it.
             var retried: ?[]u8 = null;
@@ -365,6 +373,7 @@ const RunState = struct {
             var rounds = std.ArrayListUnmanaged(Round).empty;
             var offset = next.span.start;
             var marker = unsearched_marker;
+            var line_searched = false;
             const proof_span = while (true) {
                 marker = unsearched_marker;
                 const text = retried orelse self.working;
@@ -383,6 +392,7 @@ const RunState = struct {
                     options,
                     &marker,
                 );
+                line_searched = spans.line_searched;
                 const retry_span = spans.retry orelse break spans.proof;
                 if (rounds.items.len == self.options.retries) break spans.proof;
                 try rounds.append(self.out, .{
@@ -452,6 +462,13 @@ const RunState = struct {
                 self.working = text;
                 growth += retry_growth + growthOf(span, proof);
                 cursor = span.start + proof.len;
+                line_miss = null;
+            } else if (line_searched) {
+                line_miss = .{
+                    .label = try self.keep.dupe(u8, next.label),
+                    .text = try self.keep.dupe(u8, self.working[next.span.start..next.span.end]),
+                    .marker = marker,
+                };
             }
             try markers.append(self.keep, marker);
         }
@@ -546,12 +563,45 @@ fn blockAt(
 }
 
 /// Where a search's results go in the text it searched.
+/// A marker searched with its line whole that left the line as it stands
+/// (`RunState.searchBlock`).
+const LineMiss = struct {
+    label: []const u8,
+    /// The marker as written, parameters and all.
+    text: []const u8,
+    marker: Marker,
+
+    /// Whether `placeholder`, in `text`, would search the same: a marker
+    /// written the same on the same line.
+    fn covers(self: LineMiss, placeholder: Search.SearchPlaceholder, text: []const u8) bool {
+        return std.mem.eql(u8, self.label, placeholder.label) and
+            std.mem.eql(u8, self.text, text[placeholder.span.start..placeholder.span.end]);
+    }
+
+    /// `marker` with this search's result and rounds, none of which cost
+    /// it anything.
+    fn sharedWith(self: LineMiss, out: std.mem.Allocator, marker: Marker) !Marker {
+        var shared = marker;
+        shared.outcome = self.marker.outcome;
+        shared.end = self.marker.end;
+        shared.detail = self.marker.detail;
+        shared.retry = self.marker.retry;
+        const rounds = try out.dupe(Round, self.marker.rounds);
+        for (rounds) |*round| round.cost = .{};
+        shared.rounds = rounds;
+        return shared;
+    }
+};
+
 const Spans = struct {
     /// The span the proof replaces, when one was found to put in place.
     proof: ?Span = null,
     /// The span a retry replaces, when the marker missed and larger
     /// limits might find a proof.
     retry: ?Span = null,
+    /// The search was of the marker's line whole
+    /// (`SourceSuggestions.line_searched`).
+    line_searched: bool = false,
 };
 
 /// Search the marker at `offset` in `text` and record the result in
@@ -598,7 +648,7 @@ fn searchMarker(
     if (search.status_detail) |detail| {
         if (detail.len != 0) marker.detail = try out.dupe(u8, detail);
     }
-    var spans: Spans = .{};
+    var spans: Spans = .{ .line_searched = search.line_searched };
     if (search.retry) |retry| {
         marker.retry = try out.dupe(u8, retry.replacement);
         spans.retry = retry.replace_span;

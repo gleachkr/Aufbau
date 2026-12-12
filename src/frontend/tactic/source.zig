@@ -522,5 +522,6 @@ pub fn copyOutSuggestions(
         .retry = retry,
         .target_kind = src.target_kind,
         .cost = src.cost,
+        .line_searched = src.line_searched,
     };
 }

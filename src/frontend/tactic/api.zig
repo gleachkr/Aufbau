@@ -118,6 +118,10 @@ pub const Outcome = struct {
     /// with their new values. The framework rewrites the marker.
     retry: []const ParamValue = &.{},
     cost: types.Cost = .{},
+    /// The search was of the marker's line whole, to the outline with a
+    /// hole at each marker written like it: while the line stands as it
+    /// is, those markers search the same.
+    line_searched: bool = false,
 };
 
 /// What a declaration is, for the directives that may annotate it.

@@ -250,6 +250,7 @@ pub fn runSearch(
             .searched = counters.core_ran or counters.one_step_ran,
             .depth = counters.gen_last_depth,
         },
+        .line_searched = counters.line_searched,
     };
     // What a miss reports. Built with fragments in hand too: none of them
     // may check.
@@ -428,6 +429,8 @@ fn lineFragments(
             budget.get(),
         );
     if (found.declined != null) return false;
+    // `exact?`'s hole is its own slot; `auto?`'s outline is the line's.
+    if (mode == .auto) call.counters.line_searched = true;
     for (found.applications) |application| {
         if (mode == .exact and entry.fillerAt(application, site.path) == null) continue;
         try fragments.append(site.work, .{ .by = .{ .application = application }, .whole_line = true });

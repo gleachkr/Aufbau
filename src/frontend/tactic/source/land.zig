@@ -81,6 +81,7 @@ pub fn land(site: *Site, outcome: tactic.Outcome) !SourceSuggestions {
         .items = items.items,
         .target_span = site.match_span,
         .cost = outcome.cost,
+        .line_searched = outcome.line_searched,
     };
     // A goal with holes was searched as its own line; a line that shares
     // one, by name or by citing this line, may need it otherwise. Asked

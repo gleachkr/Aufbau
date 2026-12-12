@@ -455,6 +455,45 @@ test "search driver searches a line whole from a slot beside open ones" {
     try std.testing.expectEqualStrings("r3 [s [], rq [], r []]", result.markers[0].suggestions[0]);
 }
 
+test "search driver searches a line whole once for all its markers when that misses" {
+    try mm0.CompilerSupport.Tactics.require("search");
+    // Without `s` there is no proof of the line. Each `auto?` would search
+    // the line whole, to the same outline: the first does, and the others
+    // take its result. A marker with other limits searches for itself.
+    const theory =
+        \\provable sort wff;
+        \\term im: wff > wff > wff;
+        \\infixr im: $->$ prec 25;
+        \\term S: wff;
+        \\term Q: wff;
+        \\term R: wff;
+        \\axiom rq: $ R -> Q $;
+        \\axiom r: $ R $;
+        \\axiom r3 (a: wff): $ S $ > $ a -> Q $ > $ a $ > $ Q $;
+        \\theorem t: $ Q $;
+    ;
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ Q $ by r3 [auto?, auto?, auto? (depth: 2)]
+    ;
+    var result = try SearchDriver.run(std.testing.allocator, theory, proof_src, .{});
+    defer result.deinit();
+
+    try std.testing.expectEqual(@as(usize, 3), result.markers.len);
+    const first = result.markers[0];
+    try std.testing.expect(first.outcome == .missed or first.outcome == .cut_short);
+    try std.testing.expect(first.cost.searched);
+    try std.testing.expect(first.cost.ticks != 0);
+    const second = result.markers[1];
+    try std.testing.expectEqual(first.outcome, second.outcome);
+    try std.testing.expectEqual(first.end, second.end);
+    try std.testing.expectEqual(@as(u64, 0), second.cost.ticks);
+    try std.testing.expect(!second.cost.searched);
+    // Its limits differ, so its search is its own.
+    try std.testing.expect(result.markers[2].cost.searched);
+}
+
 test "search driver folds a slot's proof into the proof of its line's application" {
     try mm0.CompilerSupport.Tactics.require("search");
     // `exact?` fills its slot; the `auto?` beside it is then searched with

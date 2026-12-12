@@ -330,6 +330,9 @@ pub const SearchCounters = struct {
     /// searched alone, for proofs of one step: the core could not search
     /// its line whole.
     open_slot_alone: bool = false,
+    /// `auto?` searched its line whole, to the outline with a hole at each
+    /// marker like it: the line's other such markers search the same.
+    line_searched: bool = false,
     rule_index_build_ns: u64 = 0,
     ref_index_build_ns: u64 = 0,
     shape_emission_ns: u64 = 0,
@@ -805,6 +808,10 @@ pub const SourceSuggestions = struct {
     target_kind: TargetKind = .search,
     /// What the call cost.
     cost: Cost = .{},
+    /// The search was of the placeholder's line whole, to the outline with
+    /// a hole at each marker written like it: while the line stands as it
+    /// is, those markers search the same (`SearchCounters.line_searched`).
+    line_searched: bool = false,
 
     pub const TargetKind = enum { search, open_goal };
 

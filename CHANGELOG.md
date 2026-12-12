@@ -87,8 +87,11 @@ This file records notable user-facing changes to Aufbau. The project follows
   they share an unknown. In `l: $ b $ by mp [auto?, auto?]` the two slots
   ask for `?a → b` and `?a`, and the proof of the first fixes `?a` for the
   second. The code action replaces the whole application after `by`, and
-  `abc search` reports the slots in one record. The search keeps to the
-  rules and bindings written beside the slots. A slot the rule leaves open
+  `abc search` reports the slots in one record. When that search finds
+  nothing, `abc search` gives the line's other markers written the same
+  its result, at no cost, instead of searching the line again for each
+  one. The search keeps to the rules and bindings written beside the
+  slots. A slot the rule leaves open
   got only `exact?`'s direct matching before, one slot at a time. A slot
   whose goal mentions a bound variable that a definition hides is searched
   with its line too, as in `l: $ c ∈ {x | p} $ by cab_intro [auto?]` with
