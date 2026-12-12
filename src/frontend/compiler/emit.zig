@@ -118,7 +118,7 @@ fn Stream(comptime Op: type) type {
             return switch (Op) {
                 ProofCmd => switch (op) {
                     .Ref => .read,
-                    .Dummy, .Hyp => .kept,
+                    .Dummy, .Hyp, .ConvSave => .kept,
                     .TermSave, .ThmSave, .Save => .save,
                     else => .none,
                 },
@@ -371,31 +371,86 @@ const ProofEmitter = struct {
             target_expr,
             source_expr,
         ) orelse return error.MissingConversionPlan;
-        try self.emitConversionPlan(plan);
+        var sharing: PlanSharing = .{};
+        defer sharing.deinit(self.allocator);
+        try sharing.count(self.allocator, plan);
+        try self.emitConversionPlan(plan, &sharing);
     }
 
+    /// The steps of one conversion plan that it reaches more than once (a
+    /// term that names a subterm twice, `pr a a`, is compared once and
+    /// reached from both places), and the heap slot each such step's proof
+    /// is saved in once it is written.
+    const PlanSharing = struct {
+        uses: std.AutoHashMapUnmanaged(*const DefOps.ConversionPlan, u32) = .empty,
+        slots: std.AutoHashMapUnmanaged(*const DefOps.ConversionPlan, u32) = .empty,
+
+        fn deinit(self: *PlanSharing, allocator: std.mem.Allocator) void {
+            self.uses.deinit(allocator);
+            self.slots.deinit(allocator);
+        }
+
+        /// Counts the uses of each step under `plan`, walking each once.
+        fn count(self: *PlanSharing, allocator: std.mem.Allocator, plan: *const DefOps.ConversionPlan) !void {
+            const got = try self.uses.getOrPut(allocator, plan);
+            if (got.found_existing) {
+                got.value_ptr.* += 1;
+                return;
+            }
+            got.value_ptr.* = 1;
+            switch (plan.*) {
+                .refl => {},
+                .unfold_lhs => |step| try self.count(allocator, step.next),
+                .unfold_rhs => |step| try self.count(allocator, step.next),
+                .cong => |step| for (step.children) |child| try self.count(allocator, child),
+            }
+        }
+
+        fn shared(self: *const PlanSharing, plan: *const DefOps.ConversionPlan) bool {
+            return plan.* != .refl and self.uses.get(plan).? > 1;
+        }
+    };
+
+    /// Writes the proof of `plan`. A step the plan reaches more than once
+    /// is proved once, as a cut saved on the heap (`ConvCut`, its proof,
+    /// `ConvSave`), and each later use refers to it: the two sides of its
+    /// obligation are the same saved expressions each time.
     fn emitConversionPlan(
         self: *ProofEmitter,
         plan: *const DefOps.ConversionPlan,
-    ) !void {
+        sharing: *PlanSharing,
+    ) anyerror!void {
+        if (!sharing.shared(plan)) return self.emitConversionStep(plan, sharing);
+        if (sharing.slots.get(plan)) |slot| return self.stream.append(self.allocator, .Ref, slot);
+        try self.stream.append(self.allocator, .ConvCut, 0);
+        try self.emitConversionStep(plan, sharing);
+        const slot = try self.stream.appendSlot(self.allocator, .ConvSave, 0);
+        try sharing.slots.put(self.allocator, plan, slot);
+    }
+
+    fn emitConversionStep(
+        self: *ProofEmitter,
+        plan: *const DefOps.ConversionPlan,
+        sharing: *PlanSharing,
+    ) anyerror!void {
         switch (plan.*) {
             .refl => try self.stream.append(self.allocator, .Refl, 0),
             .unfold_lhs => |step| {
                 try self.emitExpr(step.witness);
                 try self.stream.append(self.allocator, .Unfold, 0);
-                try self.emitConversionPlan(step.next);
+                try self.emitConversionPlan(step.next, sharing);
             },
             .unfold_rhs => |step| {
                 try self.stream.append(self.allocator, .Symm, 0);
                 try self.emitExpr(step.witness);
                 try self.stream.append(self.allocator, .Unfold, 0);
                 try self.stream.append(self.allocator, .Symm, 0);
-                try self.emitConversionPlan(step.next);
+                try self.emitConversionPlan(step.next, sharing);
             },
             .cong => |step| {
                 try self.stream.append(self.allocator, .Cong, 0);
                 for (step.children) |child| {
-                    try self.emitConversionPlan(child);
+                    try self.emitConversionPlan(child, sharing);
                 }
             },
         }

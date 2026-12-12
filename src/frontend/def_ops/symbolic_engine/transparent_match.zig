@@ -270,9 +270,9 @@ pub fn compareTransparent(
     // Negative memo: doomed `tryCandidate`s exhaust the bidirectional
     // def/ACUI search to prove two exprs are *not* def-equal, re-deriving the
     // same incomparable pair millions of times. The verdict is pure in
-    // `(lhs, rhs)` under the fixed env/registry invariant asserted here.
-    // Positive plans are NOT cached (they are request-arena pointers); they
-    // are cheap relative to the doomed search.
+    // `(lhs, rhs)` under the fixed env/registry invariant asserted here, so
+    // it is kept for the theorem. A plan is kept for this context only
+    // (`SharedContext.transparent_plans`), on whose allocator it lives.
     assertCacheIdentity(self);
     const key = DefCacheKey{
         .def_expr = lhs,
@@ -283,8 +283,10 @@ pub fn compareTransparent(
     if (self.shared.theorem.compare_transparent_neg.contains(key)) {
         return null;
     }
+    if (self.shared.transparent_plans.get(key)) |plan| return plan;
 
     if (try compareTransparentUncached(self, lhs, rhs)) |plan| {
+        try self.shared.transparent_plans.put(self.shared.allocator, key, plan);
         return plan;
     }
 

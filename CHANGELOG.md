@@ -99,6 +99,12 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Changed
 
+- A conversion between terms that name a subterm twice, such as
+  `dbl a := pr a a` nested 40 deep, is planned and written once per shared
+  part. Checking it took time, and its proof took MMB space, that doubled
+  with each level of nesting; a line converting `dbl^20 x` to `dbl2^20 x`
+  wrote 9.4 MB, and now writes 1.3 KB. Each shared part of the proof is
+  saved on the verifier's heap and referred to after.
 - `exact?` in a premise slot whose goal the rest of its line leaves open
   searches the line whole, as `auto?` does, with one step at the slot. A
   proof must then fit what the line leaves the slot, such as the part of

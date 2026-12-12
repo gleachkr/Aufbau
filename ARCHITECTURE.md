@@ -1105,7 +1105,7 @@ In practice, the def-ops subsystem provides three related services:
   unfolding and congruent sub-conversions
 
 The conversion planner is proof-oriented rather than equality-oriented.
-It does not just answer "are these equivalent?". It builds a tree of
+It does not just answer "are these equivalent?". It builds a plan of
 steps that the MMB emitter lowers to ordinary conversion commands such
 as:
 
@@ -1114,6 +1114,16 @@ as:
 - `Symm`
 - `Refl`
 - `Conv`
+
+Within one comparison the planner plans each pair of expressions once
+(`SharedContext.transparent_plans`), so the plan is a DAG: a def that names
+its argument twice (`dbl a := pr a a`) reaches the same sub-plan from both
+places. The emitter proves a step reached more than once as a cut saved on
+the heap (`ConvCut`, its proof, `ConvSave`) and discharges each later use
+with a `Ref`, which matches because the emitter saves every expression and
+so meets the same two sides as the same heap entries. Read as a tree, the
+plan for `dbl^n x` against `dbl2^n x` has `2^n` leaves; planned and emitted
+this way it is linear in `n`.
 
 That keeps transparent unfolding outside the trusted frontend while still
 reusing the verifier's native conversion machinery.

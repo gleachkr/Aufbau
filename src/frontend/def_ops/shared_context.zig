@@ -4,6 +4,7 @@ const GlobalEnv = @import("../env.zig").GlobalEnv;
 const ExprId = @import("../expr.zig").ExprId;
 const TheoremContext = @import("../expr.zig").TheoremContext;
 const PureReprKey = @import("../expr.zig").PureReprKey;
+const DefCacheKey = @import("../expr.zig").DefCacheKey;
 const RewriteRegistry = @import("../rewrite_registry.zig").RewriteRegistry;
 const Canonicalizer = @import("../normalizer.zig").Canonicalizer;
 const Types = @import("./types.zig");
@@ -157,6 +158,13 @@ pub const SharedContext = struct {
     /// discipline as the intern table. Empty at construction, so the by-value
     /// copy in `Context.init` is safe (no self-pointers until first use).
     template_subst_memo: TemplateSubstMemoMap = .empty,
+    /// The plan `transparent_match.compareTransparent` found for each pair
+    /// it proved convertible. A term may name a subterm twice (`pr a a`), so
+    /// one comparison can meet a pair many times; each is planned once, and
+    /// the plan that meets it again is the same node, which emission writes
+    /// once. Plans live on `allocator`, so they outlive the map. Empty at
+    /// construction, so the by-value copy in `Context.init` is safe.
+    transparent_plans: std.AutoHashMapUnmanaged(DefCacheKey, *const Types.ConversionPlan) = .empty,
     /// A meta in an actual expression matches any template part and fixes
     /// nothing (`transparent_match.holeyActual`): for a holey proof line, and
     /// for a goal read for the hints it gives inline minors. Off everywhere
@@ -440,6 +448,7 @@ pub const SharedContext = struct {
     pub fn deinit(self: *SharedContext) void {
         self.symbolic_intern.deinit(self.allocator);
         self.template_subst_memo.deinit(self.allocator);
+        self.transparent_plans.deinit(self.allocator);
         if (self.canonicalizer) |canonicalizer| {
             canonicalizer.deinit();
             self.allocator.destroy(canonicalizer);

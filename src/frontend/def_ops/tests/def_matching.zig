@@ -461,6 +461,78 @@ test "def conversion plan unfolds to an exact target" {
     }
 }
 
+test "def conversion plan proves each shared pair once" {
+    // `dbl` and `dbl2` both name their argument twice: read as a tree, the
+    // plan for 40 levels has 2^40 leaves; each pair is compared once.
+    const src =
+        \\delimiter $ ( ) $;
+        \\provable sort wff;
+        \\term pr (a b: wff): wff;
+        \\def dbl (a: wff): wff = $ pr a a $;
+        \\def dbl2 (a: wff): wff = $ pr a a $;
+        \\theorem demo (x: wff): $ x $;
+    ;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var parser = MM0Parser.init(src, arena.allocator());
+    var env = FrontendEnv.GlobalEnv.init(arena.allocator());
+    var theorem = FrontendExpr.TheoremContext.init(arena.allocator());
+    defer theorem.deinit();
+    var theorem_vars = std.StringHashMap(*const Expr).init(arena.allocator());
+    defer theorem_vars.deinit();
+    while (try parser.next()) |stmt| {
+        try env.addStmt(stmt);
+        switch (stmt) {
+            .assertion => |value| {
+                try theorem.seedAssertion(value);
+                for (value.arg_names, value.arg_exprs) |name, expr| {
+                    if (name) |actual_name| try theorem_vars.put(actual_name, expr);
+                }
+            },
+            else => {},
+        }
+    }
+
+    var lhs = try theorem.internParsedExpr(try parser.parseFormulaText(" x ", &theorem_vars));
+    var rhs = lhs;
+    const dbl = env.term_names.get("dbl").?;
+    const dbl2 = env.term_names.get("dbl2").?;
+    for (0..40) |_| {
+        lhs = try theorem.interner.internApp(dbl, &.{lhs});
+        rhs = try theorem.interner.internApp(dbl2, &.{rhs});
+    }
+
+    var def_ops = DefOps.Context.init(arena.allocator(), &theorem, &env);
+    defer def_ops.deinit();
+    var step = try def_ops.compareTransparent(lhs, rhs) orelse return error.ExpectedConversionPlan;
+    // Each level unfolds the later def `dbl2`, then `dbl`; the two `pr`
+    // arguments are then one plan. At the last both sides are `pr x x`.
+    var levels: usize = 0;
+    while (step.* != .refl) {
+        levels += 1;
+        const unfold_rhs = switch (step.*) {
+            .unfold_rhs => |unfold| unfold.next,
+            else => return error.UnexpectedConversionPlan,
+        };
+        const body = switch (unfold_rhs.*) {
+            .unfold_lhs => |unfold| unfold.next,
+            else => return error.UnexpectedConversionPlan,
+        };
+        step = switch (body.*) {
+            .refl => body,
+            .cong => |cong| blk: {
+                try std.testing.expectEqual(@as(usize, 2), cong.children.len);
+                try std.testing.expectEqual(cong.children[0], cong.children[1]);
+                break :blk cong.children[0];
+            },
+            else => return error.UnexpectedConversionPlan,
+        };
+    }
+    try std.testing.expectEqual(@as(usize, 40), levels);
+}
+
 test "semantic seeds finalize to their own expression, not a def it folds into" {
     const src =
         \\delimiter $ ( ) $;

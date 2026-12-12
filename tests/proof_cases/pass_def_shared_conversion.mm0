@@ -1,0 +1,13 @@
+-- A conversion between two terms that name a subterm twice: `dbl` and
+-- `dbl2` unfold to the same body, so `dbl^40 x` and `dbl2^40 x` are
+-- convertible. Read as a tree, the conversion has 2^40 leaves; the compiler
+-- proves each shared part once and refers to it after.
+delimiter $ ( ) $;
+provable sort wff;
+sort R;
+term pr (a b: R): R;
+term P (a: R): wff;
+def dbl (a: R): R = $ pr a a $;
+def dbl2 (a: R): R = $ pr a a $;
+axiom keep (a: R): $ P a $ > $ P a $;
+theorem shared (x: R): $ P (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl (dbl x)))))))))))))))))))))))))))))))))))))))) $ > $ P (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 (dbl2 x)))))))))))))))))))))))))))))))))))))))) $;
