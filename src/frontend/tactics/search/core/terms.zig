@@ -721,12 +721,42 @@ pub const Terms = struct {
         return closed;
     }
 
-    /// Two variables bound in the same place of two expressions.
-    const Counterparts = struct { one: ExprId, two: ExprId, outer: ?*const Counterparts };
+    /// Two variables bound in the same place of two expressions. `scope`
+    /// names the whole chain from here out (`SameNames`).
+    const Counterparts = struct { one: ExprId, two: ExprId, outer: ?*const Counterparts, scope: u32 };
+
+    /// What `sameUpToNames` has found of the pairs of expressions it
+    /// compared, each under the chain of bound pairs it was compared under:
+    /// a subterm shared many times over is compared once per chain, not
+    /// once per path to it.
+    pub const SameNames = struct {
+        seen: std.AutoHashMapUnmanaged(Key, bool) = .empty,
+        /// Chains made so far; 0 is the empty one.
+        scopes: u32 = 0,
+
+        const Key = struct { one: ExprId, two: ExprId, scope: u32 };
+
+        pub fn deinit(self: *SameNames, allocator: std.mem.Allocator) void {
+            self.seen.deinit(allocator);
+        }
+
+        /// Forget the last comparison.
+        pub fn reset(self: *SameNames) void {
+            self.seen.clearRetainingCapacity();
+            self.scopes = 0;
+        }
+    };
 
     /// Whether `a` and `b` are the same up to the names of the variables
     /// bound in them. `bound` pairs those bound around the two.
-    pub fn sameUpToNames(self: *const Terms, a: ExprId, b: ExprId, bound: ?*const Counterparts) bool {
+    pub fn sameUpToNames(
+        self: *const Terms,
+        allocator: std.mem.Allocator,
+        names: *SameNames,
+        a: ExprId,
+        b: ExprId,
+        bound: ?*const Counterparts,
+    ) std.mem.Allocator.Error!bool {
         const one = self.wvars.resolve(a);
         const two = self.wvars.resolve(b);
         if (one == two and bound == null) return true;
@@ -748,21 +778,27 @@ pub const Terms = struct {
             .variable, .placeholder => return false,
         };
         if (app.term_id != other.term_id or app.args.len > catalog.max_args) return false;
+        const key: SameNames.Key = .{ .one = one, .two = two, .scope = if (bound) |pair| pair.scope else 0 };
+        if (names.seen.get(key)) |known| return known;
         const decl = &self.context.env.terms.items[app.term_id];
         const capturing = capturingDeps(decl);
-        for (app.args, other.args, decl.args) |x, y, info| {
+        const alike = for (app.args, other.args, decl.args) |x, y, info| {
             const held = info.deps & capturing;
             if (info.bound and held != 0) continue;
             var pairs: [catalog.max_args]Counterparts = undefined;
             var inner = bound;
+            // A chain grown here is one no other comparison has.
+            const scope = names.scopes + 1;
             for (app.args, other.args, decl.args, pairs[0..app.args.len]) |m, n, binder, *pair| {
                 if (!binder.bound or binder.deps & held == 0) continue;
-                pair.* = .{ .one = self.wvars.resolve(m), .two = self.wvars.resolve(n), .outer = inner };
+                pair.* = .{ .one = self.wvars.resolve(m), .two = self.wvars.resolve(n), .outer = inner, .scope = scope };
                 inner = pair;
             }
-            if (!self.sameUpToNames(x, y, inner)) return false;
-        }
-        return true;
+            if (inner != bound) names.scopes = scope;
+            if (!try self.sameUpToNames(allocator, names, x, y, inner)) break false;
+        } else true;
+        try names.seen.put(allocator, key, alike);
+        return alike;
     }
 
     /// `closedBy`, for a term with an `@alpha` rule, which can rename its

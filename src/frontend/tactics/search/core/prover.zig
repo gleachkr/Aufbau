@@ -871,6 +871,8 @@ pub const Prover = struct {
     /// Per bridge rule and fact set: whether some fact might close each of
     /// the rule's premises, its binders all open (`bridgeMayClose`).
     bridge_open: std.AutoHashMapUnmanaged(BridgeKey, bool) = .empty,
+    /// `sameStatement`'s scratch.
+    same_names: Terms.SameNames = .{},
 
     /// Whether `expr` is an unbound wvar a closure may fix; it goes to
     /// `out`.
@@ -946,6 +948,7 @@ pub const Prover = struct {
         self.answers_shared.deinit(self.allocator);
         self.pools.deinit(self.allocator);
         self.bridge_open.deinit(self.allocator);
+        self.same_names.deinit(self.allocator);
         self.records.deinit();
         self.* = undefined;
     }
@@ -2696,7 +2699,7 @@ pub const Prover = struct {
         // depend on the path.
         var above: ?*const PathCell = expansion.path.next;
         while (above) |cell| : (above = cell.next) {
-            if (cell.taken) |taken| if (self.sameStatement(taken, exprs[step.major])) return .failed;
+            if (cell.taken) |taken| if (try self.sameStatement(taken, exprs[step.major])) return .failed;
         }
         // The case left to prove: one that is not closed at once, or the
         // last when the others are.
@@ -2747,7 +2750,7 @@ pub const Prover = struct {
 
     /// Whether `a` and `b` state the same up to the names of bound
     /// variables, whatever their contexts.
-    fn sameStatement(self: *const Prover, a: ExprId, b: ExprId) bool {
+    fn sameStatement(self: *Prover, a: ExprId, b: ExprId) Error!bool {
         const interner = &self.terms.theorem.interner;
         if (a == b) return true;
         const one = interner.node(a).*;
@@ -2755,7 +2758,9 @@ pub const Prover = struct {
         if (one != .app or two != .app or one.app.term_id != two.app.term_id) return false;
         const stated = self.catalog.auto_rules.statementArgs(one.app.term_id) orelse return false;
         for (one.app.args, two.app.args, 0..) |x, y, idx| {
-            if (idx < 64 and (stated >> @intCast(idx)) & 1 != 0 and !self.terms.sameUpToNames(x, y, null)) return false;
+            if (idx >= 64 or (stated >> @intCast(idx)) & 1 == 0) continue;
+            self.same_names.reset();
+            if (!try self.terms.sameUpToNames(self.allocator, &self.same_names, x, y, null)) return false;
         }
         return true;
     }
