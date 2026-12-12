@@ -797,10 +797,14 @@ const Seeder = struct {
 
         var out = std.ArrayListUnmanaged(Harvested).empty;
         const rule_limit = @min(context.available_rule_count, context.env.rules.items.len);
-        for (context.env.rules.items[0..rule_limit], 0..) |*rule, rule_idx| {
-            const rule_id: u32 = @intCast(rule_idx);
-            const patterns = triggers.get(rule_id) orelse continue;
-            for (patterns.items) |pattern| {
+        // The few rules with patterns, in any order: the seeds are sorted
+        // below.
+        var marked = triggers.iterator();
+        while (marked.next()) |entry| {
+            const rule_id = entry.key_ptr.*;
+            if (rule_id >= rule_limit) continue;
+            const rule = &context.env.rules.items[rule_id];
+            for (entry.value_ptr.items) |pattern| {
                 subterm: for (subterms.items) |subterm| {
                     const bindings = try allocator.alloc(?ExprId, rule.args.len);
                     @memset(bindings, null);
