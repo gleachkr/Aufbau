@@ -241,6 +241,13 @@ const ProofEmitter = struct {
     hyp_slots: []u32,
     /// Each emitted line's slot.
     line_slots: []?u32,
+    /// The slot of the first proof of each statement: a hypothesis or an
+    /// emitted line. Every line of a theorem has the theorem's hypotheses,
+    /// so a later line that states the same thing is written as a `Ref` to
+    /// it, and its own proof is left out. An admitted (`sorry`) line is
+    /// neither a proof of its statement here nor replaced by one, so the
+    /// stream still says which lines are admitted.
+    proved: ExprSlotMap = .empty,
 
     fn init(
         allocator: std.mem.Allocator,
@@ -272,6 +279,7 @@ const ProofEmitter = struct {
     fn deinit(self: *ProofEmitter) void {
         self.stream.deinit(self.allocator);
         self.expr_slots.deinit(self.allocator);
+        self.proved.deinit(self.allocator);
         self.allocator.free(self.hyp_slots);
         self.allocator.free(self.line_slots);
     }
@@ -305,6 +313,7 @@ const ProofEmitter = struct {
         for (self.theorem.theorem_hyps.items, self.hyp_slots) |hyp, *slot| {
             try self.emitExpr(hyp);
             slot.* = try self.stream.appendSlot(self.allocator, .Hyp, 0);
+            try self.noteProof(hyp, slot.*);
         }
     }
 
@@ -317,6 +326,10 @@ const ProofEmitter = struct {
         }
 
         const line = self.lines[line_idx];
+        if (line.data != .sorry) if (self.proved.get(line.expr)) |slot| {
+            self.line_slots[line_idx] = slot;
+            return self.stream.append(self.allocator, .Ref, slot);
+        };
         self.line_slots[line_idx] = switch (line.data) {
             .rule => |rule| blk: {
                 for (rule.refs) |ref| {
@@ -344,6 +357,13 @@ const ProofEmitter = struct {
                 break :blk try self.stream.appendSlot(self.allocator, .Save, 0);
             },
         };
+        if (line.data != .sorry) try self.noteProof(line.expr, self.line_slots[line_idx].?);
+    }
+
+    /// Records `slot` as a proof of `expr` unless one is already known.
+    fn noteProof(self: *ProofEmitter, expr: ExprId, slot: u32) !void {
+        const got = try self.proved.getOrPut(self.allocator, expr);
+        if (!got.found_existing) got.value_ptr.* = slot;
     }
 
     fn emitRef(

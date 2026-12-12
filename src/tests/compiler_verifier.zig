@@ -120,6 +120,46 @@ test "compiler handles normalize-plus-unfold hidden-dummy proof" {
     try mm0.verifyPair(allocator, mm0_src, mmb);
 }
 
+test "a line whose statement is already proved is written as a reference" {
+    // Every line of a theorem has the theorem's hypotheses, so `l2`, which
+    // proves `q` again by its own route, is written as `l1`'s proof: the
+    // proof equals the one that cites `l1` twice, byte for byte.
+    const allocator = std.testing.allocator;
+    const mm0_src =
+        \\provable sort wff;
+        \\term im (a b: wff): wff;
+        \\infixr im: $->$ prec 25;
+        \\term an (a b: wff): wff;
+        \\infixr an: $/\\$ prec 35;
+        \\axiom mp (a b: wff): $ a -> b $ > $ a $ > $ b $;
+        \\axiom and_i (a b: wff): $ a $ > $ b $ > $ a /\\ b $;
+        \\theorem twice (p q: wff): $ p $ > $ p -> p $ > $ p -> q $ > $ q /\\ q $;
+    ;
+    const reproved =
+        \\twice
+        \\-----
+        \\l1: $ q $ by mp [#3, #1]
+        \\l2: $ p $ by mp [#2, #1]
+        \\l3: $ q $ by mp [#3, l2]
+        \\l4: $ q /\\ q $ by and_i [l1, l3]
+    ;
+    const cited =
+        \\twice
+        \\-----
+        \\l1: $ q $ by mp [#3, #1]
+        \\l4: $ q /\\ q $ by and_i [l1, l1]
+    ;
+    var first = Compiler.initWithProof(allocator, mm0_src, reproved);
+    const reproved_mmb = try first.compileMmb(allocator);
+    defer allocator.free(reproved_mmb);
+    var second = Compiler.initWithProof(allocator, mm0_src, cited);
+    const cited_mmb = try second.compileMmb(allocator);
+    defer allocator.free(cited_mmb);
+
+    try mm0.verifyPair(allocator, mm0_src, reproved_mmb);
+    try std.testing.expectEqualSlices(u8, cited_mmb, reproved_mmb);
+}
+
 test "compiler rejects hidden-dummy dep violations before emission" {
     const allocator = std.testing.allocator;
     const mm0_src = try readProofCase(

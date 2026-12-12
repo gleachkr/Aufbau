@@ -1315,7 +1315,11 @@ Important pieces are:
 
 Theorem proof emission is recursive over checked-line dependencies.
 Transport lines become `Conv` proofs, and the conversion subproof is
-recovered from `def_ops.zig` as a concrete plan.
+recovered from `def_ops.zig` as a concrete plan. A statement is proved once:
+every line of a theorem has the theorem's hypotheses, so a line whose
+statement a hypothesis or an earlier emitted line already proves is written
+as a `Ref` to that proof (`ProofEmitter.proved`), and its own proof is left
+out. Admitted (`sorry!`) lines take no part, so the stream still marks them.
 
 Both emitters record their stream as a `Stream` of commands, saving every
 term and line as they go; the stream hands out each heap slot. Once the

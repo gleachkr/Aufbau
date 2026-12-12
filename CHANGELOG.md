@@ -99,6 +99,10 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Changed
 
+- The compiler writes each statement a theorem proves once. A line whose
+  statement a hypothesis or an earlier line already proves refers to that
+  proof in the MMB instead of carrying its own. Lean0's library compiles to
+  an MMB 36% smaller (71.9 MB to 46.0 MB) in the same time.
 - A conversion between terms that name a subterm twice, such as
   `dbl a := pr a a` nested 40 deep, is planned and written once per shared
   part. Checking it took time, and its proof took MMB space, that doubled
