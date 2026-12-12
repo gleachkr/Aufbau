@@ -168,9 +168,10 @@ const ReadOut = struct {
 /// The lines clash: find the first line by which they do and tell the
 /// walk. The pass solves the lines in no fixed order, and how far it gets
 /// before an equation must wait depends on that order, so each prefix of
-/// the lines is solved afresh as a whole; the whole block clashed, so one
-/// does. That line's own equations are then left out, its statement still
-/// standing for what cites it, and the block is solved again, until the
+/// the lines tried is solved afresh as a whole (`firstClash`); the whole
+/// block clashed, so one does. That line's own equations are then left
+/// out, its statement still standing for what cites it, and the block is
+/// solved again, until the
 /// lines left agree: what they force is bound, so each line that clashes
 /// is checked against it and fails its own check.
 fn reportClash(inputs: Inputs, out: *Unknowns.Unknowns) !void {
@@ -198,31 +199,54 @@ fn reportClash(inputs: Inputs, out: *Unknowns.Unknowns) !void {
     }
 }
 
-/// The first line by which the lines of `inputs` clash, leaving out the
-/// equations of the `skipped` lines; when `tell`, the walk is told of it.
+/// The line by which the lines of `inputs`, which clash as a whole, come to
+/// clash, leaving out the equations of the `skipped` lines: the lines
+/// before it agree and with it they do not. More lines only add equations,
+/// so a prefix that clashes stays so as it grows, and the line is found by
+/// halving: a few solves of the block, not one per line. When `tell`, the
+/// walk is told of it.
 fn firstClash(
     inputs: Inputs,
     skipped: *const std.StringHashMapUnmanaged(void),
     out: *Unknowns.Unknowns,
     tell: bool,
 ) !?[]const u8 {
-    for (1..inputs.lines.len + 1) |len| {
-        var prefix = inputs;
-        prefix.lines = inputs.lines[0..len];
-        if (len < inputs.lines.len) prefix.conclusion = null;
-        var solver = Solver{ .inputs = prefix, .skipped = skipped, .read = &out.statements };
-        defer solver.deinit();
-        solver.run() catch |err| switch (err) {
-            error.OutOfMemory => return err,
-            error.Clash => {
-                const label = prefix.lines[len - 1].label;
-                if (tell) try solver.recordClash(label, out);
-                return label;
-            },
-            else => {},
-        };
+    // The first `agree` lines agree; the first `clash` lines do not.
+    var agree: usize = 0;
+    var clash = inputs.lines.len;
+    while (clash - agree > 1) {
+        const len = agree + (clash - agree) / 2;
+        if (try prefixClashes(inputs, len, skipped, out, null)) clash = len else agree = len;
     }
-    return null;
+    if (clash == 0) return null;
+    const label = inputs.lines[clash - 1].label;
+    if (tell and !try prefixClashes(inputs, clash, skipped, out, label)) return null;
+    return label;
+}
+
+/// Whether the first `len` lines of `inputs` clash; when they do and
+/// `tell` names the line, the walk is told of it.
+fn prefixClashes(
+    inputs: Inputs,
+    len: usize,
+    skipped: *const std.StringHashMapUnmanaged(void),
+    out: *Unknowns.Unknowns,
+    tell: ?[]const u8,
+) !bool {
+    var prefix = inputs;
+    prefix.lines = inputs.lines[0..len];
+    if (len < inputs.lines.len) prefix.conclusion = null;
+    var solver = Solver{ .inputs = prefix, .skipped = skipped, .read = &out.statements };
+    defer solver.deinit();
+    solver.run() catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        error.Clash => {
+            if (tell) |label| try solver.recordClash(label, out);
+            return true;
+        },
+        else => {},
+    };
+    return false;
 }
 
 /// The app nodes a walk of a shared term has entered. The first
