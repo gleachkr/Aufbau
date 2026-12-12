@@ -222,7 +222,12 @@ successful check must agree with:
   A `↔E` pair with an open conclusion is decided by its minor premise; a
   `∧E` pair whose side is open still fixes the context both rules share.
   A chain holding a `@freshen` rule forces nothing;
-- equations that clash solve nothing.
+- when the equations clash, the first line by which they do (found by
+  solving ever longer runs of lines from the first) gives none of its own:
+  its statement still stands for the lines that cite it. The block is
+  solved again without them, and so on until the lines left agree; what
+  they force is bound, and each line that clashes is checked with it and
+  fails its own check.
 
 Then the lines are checked in order. A solved name, or a solved anonymous
 hole, is written as its value. A name the pre-pass solved only in part is written as its forced
@@ -261,12 +266,11 @@ not check the line again, so a line that is wrong for every value of its
 names gets the note too. Errors no value could change, such as a malformed
 reference or an unknown rule, get no note.
 
-When the pre-pass solved nothing because the lines' equations clash, the
-note says so instead, naming the first line by which they clash and, when
-two terms could not be equal, the two: "the proof does not solve ?f: the
-lines up to l3 give the named unknowns values that disagree (v cannot
-equal u)". The pre-pass finds that line by solving ever longer runs of
-lines from the first.
+When the lines' equations clash, the note says so instead, on a line that
+still holds names the proof does not determine and on the first line by
+which they clash, naming that line and, when two terms could not be equal,
+the two: "the proof does not solve ?f: the lines up to l3 give the named
+unknowns values that disagree (v cannot equal u)".
 
 In the wasm compile result every note carries its `kind` and its fields
 beside the rendered `message`, so a host need not read the English:

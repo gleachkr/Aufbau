@@ -1,0 +1,6 @@
+bad
+---
+
+l1: $ G , ?h ⊢ ?h $ by ax
+l2: $ G ⊢ p → p $ by imp_intro [l1]
+l3: $ G ⊢ p → q $ by imp_intro [l1]

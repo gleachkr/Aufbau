@@ -1124,7 +1124,10 @@ const proof_cases = [_]ProofCase{
     // A binding written with holes that the binder's value does not fit,
     // and one that fills a name differently from its line's statement.
     .{ .stem = "fail_unknown_binding_mismatch", .outcome = .{ .fail = error.HoleyBindingMismatch } },
-    .{ .stem = "fail_unknown_binding_conflict", .outcome = .{ .fail = error.NamedUnknownConflict } },
+    // The binding and the statement give `?x` values that clash on l1
+    // alone: l1's own equations are left out, the conclusion fixes `?x`,
+    // and l1 fails its own check with that value.
+    .{ .stem = "fail_unknown_binding_conflict", .outcome = .{ .fail = error.HypothesisMismatch } },
     // One name filled with two values on one line.
     .{ .stem = "fail_unknown_conflict", .outcome = .{ .fail = error.NamedUnknownConflict } },
     // The occurrences of a name in one ACUI context take one value
@@ -1150,10 +1153,14 @@ const proof_cases = [_]ProofCase{
     .{ .stem = "fail_unknown_rewrite_vacuous", .outcome = .{ .fail = error.UnifyMismatch } },
     .{ .stem = "pass_unknown_def_unfold", .outcome = .pass },
     .{ .stem = "fail_unknown_def_ignored_arg", .outcome = .{ .fail = error.MissingBinderAssignment } },
-    .{ .stem = "fail_unknown_partial_shape_conflict", .outcome = .{ .fail = error.MissingBinderAssignment } },
+    .{ .stem = "fail_unknown_partial_shape_conflict", .outcome = .{ .fail = error.RecoverConflict } },
     .{ .stem = "fail_unknown_pairing_limit", .outcome = .{ .fail = error.NamedUnknownPairingLimit } },
     // Equations that clash solve nothing; the walk reports the mismatch.
     .{ .stem = "fail_unknown_later_clash", .outcome = .{ .fail = error.ConclusionMismatch } },
+    // The lines before the one by which the lines clash agree, and are
+    // checked with what they force: `?h` is `p` by l2, so l1 and l2 check
+    // and l3, which needs `q`, is the line that fails.
+    .{ .stem = "fail_unknown_clash_line_blamed", .outcome = .{ .fail = error.UnifyMismatch } },
     // A wrong line that no hole reaches (it holds none and cites no line
     // that does) takes no part in the pre-pass: its error is its own, and
     // the names are still solved.

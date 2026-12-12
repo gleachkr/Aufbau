@@ -68,7 +68,8 @@ pub fn solve(inputs: Inputs, out: *Unknowns.Unknowns) !void {
     if (!mayHoldHoles(&inputs.theory.parser, inputs.lines)) return;
     var solver = Solver{ .inputs = inputs, .read = &out.statements };
     defer solver.deinit();
-    // A clash, or anything else the pass cannot read, solves nothing.
+    // Anything the pass cannot read solves nothing; a clash, what the
+    // lines that agree force.
     solver.run() catch |err| switch (err) {
         error.OutOfMemory => return err,
         // Only names are told of a clash: a line with a hole of its own
@@ -77,6 +78,12 @@ pub fn solve(inputs: Inputs, out: *Unknowns.Unknowns) !void {
             reportClash(inputs, out),
         else => return,
     };
+    try readValues(&solver, out);
+}
+
+/// Bind in `out` what `solver`'s run solved.
+fn readValues(solver: *Solver, out: *Unknowns.Unknowns) !void {
+    const inputs = solver.inputs;
     var read_out: ReadOut = .{};
     defer read_out.deinit(inputs.allocator);
     for (solver.names.values()) |variable| {
@@ -162,20 +169,60 @@ const ReadOut = struct {
 /// walk. The pass solves the lines in no fixed order, and how far it gets
 /// before an equation must wait depends on that order, so each prefix of
 /// the lines is solved afresh as a whole; the whole block clashed, so one
-/// does. No name is solved.
+/// does. That line's own equations are then left out, its statement still
+/// standing for what cites it, and the block is solved again, until the
+/// lines left agree: what they force is bound, so each line that clashes
+/// is checked against it and fails its own check.
 fn reportClash(inputs: Inputs, out: *Unknowns.Unknowns) !void {
+    var skipped: std.StringHashMapUnmanaged(void) = .empty;
+    defer skipped.deinit(inputs.allocator);
+    var block = inputs;
+    var told = false;
+    while (true) {
+        const line = (try firstClash(block, &skipped, out, !told)) orelse return;
+        told = true;
+        if (!skipped.contains(line)) {
+            try skipped.put(inputs.allocator, line, {});
+        } else if (block.conclusion != null) {
+            // The last line's statement and the conclusion are what clash.
+            block.conclusion = null;
+        } else return;
+        var solver = Solver{ .inputs = block, .skipped = &skipped, .read = &out.statements };
+        defer solver.deinit();
+        solver.run() catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            error.Clash => continue,
+            else => return,
+        };
+        return readValues(&solver, out);
+    }
+}
+
+/// The first line by which the lines of `inputs` clash, leaving out the
+/// equations of the `skipped` lines; when `tell`, the walk is told of it.
+fn firstClash(
+    inputs: Inputs,
+    skipped: *const std.StringHashMapUnmanaged(void),
+    out: *Unknowns.Unknowns,
+    tell: bool,
+) !?[]const u8 {
     for (1..inputs.lines.len + 1) |len| {
         var prefix = inputs;
         prefix.lines = inputs.lines[0..len];
         if (len < inputs.lines.len) prefix.conclusion = null;
-        var solver = Solver{ .inputs = prefix, .read = &out.statements };
+        var solver = Solver{ .inputs = prefix, .skipped = skipped, .read = &out.statements };
         defer solver.deinit();
         solver.run() catch |err| switch (err) {
             error.OutOfMemory => return err,
-            error.Clash => return solver.recordClash(prefix.lines[len - 1].label, out),
+            error.Clash => {
+                const label = prefix.lines[len - 1].label;
+                if (tell) try solver.recordClash(label, out);
+                return label;
+            },
             else => {},
         };
     }
+    return null;
 }
 
 /// The app nodes a walk of a shared term has entered. The first
@@ -202,6 +249,9 @@ const Seen = struct {
 
 const Solver = struct {
     inputs: Inputs,
+    /// Lines whose own equations are left out: they clash with the lines
+    /// before them. Their statements still stand for what cites them.
+    skipped: ?*const std.StringHashMapUnmanaged(void) = null,
     /// The statements read, by the address of their text, for the walk.
     read: *std.AutoHashMapUnmanaged(usize, Holes.ParsedAssertion),
     /// Each name's variable.
@@ -371,6 +421,7 @@ const Solver = struct {
         for (lines) |line| {
             if (!holey.contains(line.label) and !citesAny(line.application, &holey) and
                 !applicationMayHold(parser, line.application)) continue;
+            if (self.skipped) |skipped| if (skipped.contains(line.label)) continue;
             const statement = self.statements.get(line.label) orelse continue;
             try self.application(line.application, statement);
         }

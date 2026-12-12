@@ -2212,16 +2212,18 @@ test "a failing line names the line by which the lines clash and the terms" {
         \\t
         \\---
         \\
-        \\l1: $ ?x -> ?y -> ?x $ by ax1 []
+        \\l1: $ ?x -> q -> ?x $ by ax1 []
         \\l2: $ ?x -> q -> p $ by ax1 []
         \\l3: $ ?x -> q -> q $ by ax1 []
         \\l4: $ p -> q -> p $ by ax1 []
     ;
+    // l1 and l2 agree on `?x := p` and are checked with it; l3 is where
+    // the values disagree.
     var compiler = Compiler.initWithProof(std.testing.allocator, undetermined_names_mm0, proof_src);
     try std.testing.expect(std.meta.isError(compiler.check()));
     const diag = compiler.diagnostics.last_diagnostic orelse return error.ExpectedDiagnostic;
-    try std.testing.expectEqualStrings("l1", diag.line_label.?);
-    try expectHasNote(diag, "the proof does not solve ?x, ?y: the lines up to l3 give the named unknowns values that disagree (q cannot equal p)");
+    try std.testing.expectEqualStrings("l3", diag.line_label.?);
+    try expectHasNote(diag, "the proof does not solve ?x: the lines up to l3 give the named unknowns values that disagree (q cannot equal p)");
 }
 
 test "a clash between no two terms names only the line" {

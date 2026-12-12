@@ -99,6 +99,13 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Changed
 
+- When the lines of a proof give named unknowns values that disagree, the
+  line by which they first do is left out of solving them and the other
+  lines are solved: each line is checked with the values the lines that
+  agree force, so the error is reported on the line that clashes, with the
+  note naming the clash. Before, no name was solved, and a line holding an
+  unknown that only a later line fixes, such as a box's assumption `?k`,
+  failed as "could not be determined" in place of the wrong line.
 - The compiler writes each statement a theorem proves once. A line whose
   statement a hypothesis or an earlier line already proves refers to that
   proof in the MMB instead of carrying its own. Lean0's library compiles to
@@ -194,8 +201,9 @@ This file records notable user-facing changes to Aufbau. The project follows
   instead of picking the smallest context.
 - Any name with a `?` straight after it is read as a search marker. One
   that names no tactic, such as `atuo?`, gets the error "no tactic named
-  atuo? in this build" in place of a parse error. Parameters on `exact?`
-  are rejected with "exact? takes no parameters".
+  atuo? in this build" in place of a parse error. `exact?` takes
+  `budget:`, which `abc search --budget` also sets; its other parameters
+  are rejected.
 - A duplicate rule name points at the earlier declaration too. That one may
   be a lemma in an imported file's proofs, which no `.mm0` shows. The
   manual now says that lemmas are in scope for every later proof of a

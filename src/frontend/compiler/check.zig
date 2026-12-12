@@ -249,8 +249,8 @@ pub const LineWalk = struct {
     /// When `line` failed while it still holds names the proof does not
     /// determine yet, say so on its diagnostic: the line may only be waiting
     /// for their values, or, when the pre-pass found the lines clash, the
-    /// proof gives them values that disagree. The error stands; nothing is
-    /// checked again.
+    /// proof gives them values that disagree. The line by which they clash
+    /// says so too. The error stands; nothing is checked again.
     fn noteUndeterminedNames(self: *LineWalk, line: ProofLine) !void {
         if (!self.hold_goals) return;
         var diag = self.compiler.getDiagnostic() orelse return;
@@ -264,7 +264,15 @@ pub const LineWalk = struct {
             &self.theory.sort_vars,
             line.assertion.text,
         )) |parsed| switch (parsed) {
-            .holey => |surface| try self.collectUndetermined(surface, &names),
+            .holey => |surface| {
+                try self.collectUndetermined(surface, &names);
+                // The line by which the lines clash is checked with what the
+                // lines before it force, so its names have values; it is
+                // where they disagree, so it names them all.
+                if (names.items.len == 0) if (self.unknowns.clash) |clash| {
+                    if (std.mem.eql(u8, clash.line, line.label)) try appendHoleNames(self.allocator, surface, &names);
+                };
+            },
             .concrete => {},
         } else |err| switch (err) {
             error.OutOfMemory => return err,
