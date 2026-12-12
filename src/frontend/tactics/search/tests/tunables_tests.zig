@@ -25,7 +25,7 @@ fn testParam(name: []const u8, value: u64) ProofScript.SearchParam {
 test "search tunables apply valid params and skip invalid ones" {
     var gen = search_tactic.GenerateOptions{};
     const defaults = search_tactic.GenerateOptions{};
-    search_tactic.params.apply(&gen, &.{
+    search_tactic.params.apply(&gen, &search_tactic.params.specs, &.{
         testParam("depth", 8),
         testParam("depth", 0), // below range: skipped
         testParam("nodes", 400), // a conversion? parameter: skipped
@@ -40,24 +40,40 @@ test "search tunables apply valid params and skip invalid ones" {
     );
 
     // `budget: 0` disables the per-call cap entirely.
-    search_tactic.params.apply(&gen, &.{testParam("budget", 0)});
+    search_tactic.params.apply(&gen, &search_tactic.params.specs, &.{testParam("budget", 0)});
     try std.testing.expectEqual(@as(?u64, null), gen.global_budget);
 
     // `cuts: 1` lifts the limits on a passed cut, `cuts: 0` keeps them,
     // and it takes no other value.
     try std.testing.expect(!gen.relaxed);
-    search_tactic.params.apply(&gen, &.{ testParam("cuts", 1), testParam("cuts", 2) });
+    search_tactic.params.apply(&gen, &search_tactic.params.specs, &.{ testParam("cuts", 1), testParam("cuts", 2) });
     try std.testing.expect(gen.relaxed);
-    search_tactic.params.apply(&gen, &.{testParam("cuts", 0)});
+    search_tactic.params.apply(&gen, &search_tactic.params.specs, &.{testParam("cuts", 0)});
     try std.testing.expect(!gen.relaxed);
 
     // `new: N` is how many new statements in a row forward saturation
     // keeps; `new: 0` is legal and keeps none.
     try std.testing.expectEqual(@as(usize, 3), gen.forward.max_new_in_row);
-    search_tactic.params.apply(&gen, &.{ testParam("new", 1), testParam("new", 65) });
+    search_tactic.params.apply(&gen, &search_tactic.params.specs, &.{ testParam("new", 1), testParam("new", 65) });
     try std.testing.expectEqual(@as(usize, 1), gen.forward.max_new_in_row);
-    search_tactic.params.apply(&gen, &.{testParam("new", 0)});
+    search_tactic.params.apply(&gen, &search_tactic.params.specs, &.{testParam("new", 0)});
     try std.testing.expectEqual(@as(usize, 0), gen.forward.max_new_in_row);
+}
+
+test "exact? takes only the budget of the search parameters" {
+    var gen = search_tactic.GenerateOptions{};
+    const defaults = search_tactic.GenerateOptions{};
+    search_tactic.params.apply(&gen, &search_tactic.params.exact_specs, &.{
+        testParam("depth", 8),
+        testParam("cuts", 1),
+        testParam("budget", 5),
+    });
+    try std.testing.expectEqual(defaults.max_depth, gen.max_depth);
+    try std.testing.expectEqual(defaults.relaxed, gen.relaxed);
+    try std.testing.expectEqual(
+        @as(?u64, 5 * search_tactic.params.ticks_per_budget_unit),
+        gen.global_budget,
+    );
 }
 
 test "search tunables validate names, values, and placeholder kind" {
@@ -94,20 +110,21 @@ test "search tunables validate names, values, and placeholder kind" {
         std.mem.indexOf(u8, issues[1].message, "'depth' must be between") != null,
     );
 
-    // Any parameter on an exact? placeholder is rejected.
-    const not_auto = try tunables.validateSearchParams(allocator, tactics.find("exact?").?, &.{
+    // exact? takes a budget and none of auto?'s other parameters.
+    const exact = try tunables.validateSearchParams(allocator, tactics.find("exact?").?, &.{
+        testParam("budget", 5), // valid: no issue
         testParam("depth", 8),
     });
     defer {
-        for (not_auto) |issue| allocator.free(issue.message);
-        allocator.free(not_auto);
+        for (exact) |issue| allocator.free(issue.message);
+        allocator.free(exact);
     }
-    try std.testing.expectEqual(@as(usize, 1), not_auto.len);
+    try std.testing.expectEqual(@as(usize, 1), exact.len);
     try std.testing.expect(
         std.mem.indexOf(
             u8,
-            not_auto[0].message,
-            "exact? takes no parameters",
+            exact[0].message,
+            "unknown exact? parameter 'depth'",
         ) != null,
     );
 
@@ -255,7 +272,7 @@ test "exact? miss detail reports pool coverage and suggests auto?" {
     try std.testing.expect(
         std.mem.indexOf(u8, detail, "auto? can additionally synthesize") != null,
     );
-    // exact? takes no parameters, so there is nothing to retry with.
+    // A larger budget cannot help a one-step search that tried every rule.
     try std.testing.expectEqual(@as(?types.SourceSuggestion, null), miss.retry);
 }
 
@@ -472,7 +489,7 @@ test "miss retries alternate between lifting the limits on a passed cut and rais
 
     // That search missed too: back under the limits, with the larger
     // budget.
-    search_tactic.params.apply(&gen, &.{testParam("cuts", 1)});
+    search_tactic.params.apply(&gen, &search_tactic.params.specs, &.{testParam("cuts", 1)});
     try std.testing.expectEqual(
         @as(?miss_mod.Retry, .{ .budget = 6, .cuts = 0 }),
         miss_mod.retryFor(miss_mod.MissReport.of(&lifted), gen),
@@ -487,7 +504,7 @@ test "miss retries alternate between lifting the limits on a passed cut and rais
     );
 
     // And when that misses, without them at that budget.
-    search_tactic.params.apply(&gen, &.{ testParam("cuts", 0), testParam("budget", 6) });
+    search_tactic.params.apply(&gen, &search_tactic.params.specs, &.{ testParam("cuts", 0), testParam("budget", 6) });
     try std.testing.expectEqual(
         @as(?miss_mod.Retry, .{ .cuts = 1 }),
         miss_mod.retryFor(miss_mod.MissReport.of(&budget_stop), gen),
@@ -640,6 +657,28 @@ test "the search core's nesting guard is reported, with a retry that lifts the l
     // The guard stopped the search before it lifted those limits.
     const retry = stopped.retry orelse return error.MissingRetry;
     try std.testing.expectEqualStrings("auto? (cuts: 1)", retry.replacement);
+}
+
+test "an exact? the nesting guard stops reports the stop, not an exhaustive miss" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    // `qr` needs `Q`, which no reference states: the guard trips at that
+    // premise before the one step is decided.
+    var counters = types.SearchCounters{};
+    var stopped = try tunableChainSuggestions(&arena,
+        \\t
+        \\----
+        \\l1: $ R $ by exact?
+    , .{
+        .generate = .{ .guards = .{ .nesting = 0 } },
+        .counters = &counters,
+    });
+    defer stopped.deinit();
+    try std.testing.expectEqual(types.SearchStatus.budget_exhausted, stopped.status);
+    try std.testing.expect(!stopped.end.exhaustive);
+    try std.testing.expectEqual(@as(?types.SearchEnd.Stop, .nesting), stopped.end.stop);
+    try std.testing.expect(stopped.cost.searched);
 }
 
 /// A chain of rules from `c7` down to `c0`, each a safe step.

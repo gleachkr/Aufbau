@@ -549,14 +549,18 @@ fn forwardFacts(
                 if (stated.contains(canonical)) continue;
                 const new_run = if (try occurs.statement(canonical)) 0 else new_runs.items[at] + 1;
                 if (new_run > request.forward.max_new_in_row) continue;
-                try stated.put(request.scratch, canonical, {});
                 // The rules the forward rule is made of, the innermost
                 // first, each proving the major premise of the next.
                 var below: ?*const Node = null;
                 var from: ?*?*const Node = null;
                 for (made.layers, 0..) |layer, n| {
                     const layer_bindings = try arena.alloc(ExprId, layer.args.len);
-                    for (layer_bindings, layer.args) |*out, arg| out.* = try terms.instantiate(arg, values);
+                    // An argument past what the search reads leaves the fact
+                    // out, as a conclusion past it does.
+                    for (layer_bindings, layer.args) |*out, arg| out.* = terms.instantiate(arg, values) catch |err| switch (err) {
+                        error.Unsupported => continue :each,
+                        else => |e| return e,
+                    };
                     const children = try arena.alloc(?*const Node, layer.premises);
                     @memset(children, null);
                     if (layer.major) |major| children[major] = below;
@@ -565,6 +569,7 @@ fn forwardFacts(
                     node.* = .{ .step = .{ .rule = .{ .rule_id = layer.rule_id, .bindings = layer_bindings } }, .children = children };
                     below = node;
                 }
+                try stated.put(request.scratch, canonical, {});
                 from.?.* = switch (fact.proof) {
                     .derived => |node| node,
                     .ref => |ref| leaf: {
@@ -618,7 +623,9 @@ const Seeder = struct {
     /// The first is the pool's, with no seeds.
     states: std.ArrayListUnmanaged(*State) = .empty,
     /// By the seeds' keys, in order, each after its length.
-    by_seeds: std.StringHashMapUnmanaged(*State) = .empty,
+    /// The state of each seed set met, or null for a set whose facts are
+    /// past what the core reads, whose goals keep the facts they inherit.
+    by_seeds: std.StringHashMapUnmanaged(?*State) = .empty,
     by_set: std.AutoHashMapUnmanaged(*const prover_mod.FactSet, *State) = .empty,
     /// The unit of a sort, for a binder no pattern names; null for a sort
     /// with none.
@@ -698,6 +705,8 @@ const Seeder = struct {
         return self.make(goal, inherited) catch |err| switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             error.SearchBudgetExhausted => error.SearchBudgetExhausted,
+            error.SearchNestingExhausted => error.SearchNestingExhausted,
+            error.SearchMemoryExhausted => error.SearchMemoryExhausted,
             else => inherited,
         };
     }
@@ -718,7 +727,7 @@ const Seeder = struct {
             try key.appendSlice(local.allocator(), std.mem.asBytes(&@as(u32, @intCast(seed.key.len))));
             try key.appendSlice(local.allocator(), seed.key);
         }
-        if (self.by_seeds.get(key.items)) |known| return &known.set;
+        if (self.by_seeds.get(key.items)) |known| return if (known) |state| &state.set else inherited;
 
         const pool_state = self.states.items[0];
         const above = self.by_set.get(inherited) orelse pool_state;
@@ -737,12 +746,29 @@ const Seeder = struct {
         defer if (request.counters) |c| {
             c.seed_ticks += ExprModule.work_ticks_core -% ticks;
         };
-        try self.states.ensureUnusedCapacity(scratch, 1);
+        const kept_key = try self.arena.dupe(u8, key.items);
+        const state = self.grow(from, fresh.items, seeds) catch |err| switch (err) {
+            // A seed set past what the core reads adds no facts: the goal
+            // keeps those it inherits, and the set is not tried again.
+            error.Unsupported => {
+                try self.by_seeds.put(scratch, kept_key, null);
+                return inherited;
+            },
+            else => |e| return e,
+        };
+        try self.by_set.put(scratch, &state.set, state);
+        try self.by_seeds.put(scratch, kept_key, state);
+        return &state.set;
+    }
+
+    /// The state `from` saturated further with `fresh`, holding `seeds`.
+    fn grow(self: *Seeder, from: *const State, fresh: []const forward.Seed, seeds: []const Harvested) anyerror!*State {
+        try self.states.ensureUnusedCapacity(self.request.scratch, 1);
         const state = try self.arena.create(State);
         state.sat = try from.sat.fork();
         {
             errdefer state.sat.deinit();
-            try state.sat.extend(fresh.items);
+            try state.sat.extend(fresh);
             if (state.sat.exhausted) return error.SearchBudgetExhausted;
             const keys = try self.arena.alloc([]const u8, seeds.len);
             for (keys, seeds) |*out, seed| out.* = try self.arena.dupe(u8, seed.key);
@@ -750,9 +776,7 @@ const Seeder = struct {
             try self.finish(state, from);
         }
         self.states.appendAssumeCapacity(state);
-        try self.by_set.put(scratch, &state.set, state);
-        try self.by_seeds.put(scratch, try self.arena.dupe(u8, key.items), state);
-        return &state.set;
+        return state;
     }
 
     fn holds(seeds: []const Harvested, key: []const u8) bool {

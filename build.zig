@@ -837,8 +837,8 @@ pub fn build(b: *std.Build) void {
     abc_search_verbose.addCheck(.{ .expect_stdout_match = "  use [p []]\n  cost: " });
     abc_search_verbose.addCheck(.{ .expect_stdout_match = " ms wall, depth 1\n" ++
         "search.auf:7  missed l1  exact?  missed\n" ++
-        "  cost: 0 candidates, " });
-    abc_search_verbose.addCheck(.{ .expect_stdout_match = " ms wall\n" ++
+        "  cost: 0 ticks, 0 candidates, " });
+    abc_search_verbose.addCheck(.{ .expect_stdout_match = " ms wall, depth 1\n" ++
         "  why: no rule application closes this goal" });
     if (has_search) cli_smoke_step.dependOn(&abc_search_verbose.step);
 

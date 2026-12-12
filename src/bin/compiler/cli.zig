@@ -525,39 +525,44 @@ fn runSearch(
 
 const SearchMarker = SearchDriver.Marker;
 
-/// `--depth` and `--budget` as `auto?` parameters. An out-of-range value
-/// gets the message it would get in a proof file.
+/// `--depth` and `--budget` as defaults for every search that takes them.
+/// An out-of-range value gets the message it would get in a proof file.
 fn searchParams(arena: std.mem.Allocator, cmd: SearchCommand) ![]const mm0.CompilerSupport.Search.ParamDefault {
     const Search = mm0.CompilerSupport.Search;
-    var params = std.ArrayListUnmanaged(SearchParam).empty;
     const flags = [_]struct { name: []const u8, value: ?u64 }{
         .{ .name = "depth", .value = cmd.depth },
         .{ .name = "budget", .value = cmd.budget },
     };
+    var defaults = std.ArrayListUnmanaged(Search.ParamDefault).empty;
+    var tactics: ?Search.tactic.Registry = null;
     for (flags) |flag| {
         const value = flag.value orelse continue;
         const nowhere: Search.Span = .{ .start = 0, .end = 0 };
-        try params.append(arena, .{
+        const param: SearchParam = .{
             .name = flag.name,
             .name_span = nowhere,
             .value = value,
             .value_span = nowhere,
             .span = nowhere,
-        });
+        };
+        if (tactics == null) tactics = try Search.tactic.Registry.initBuiltin(arena);
+        var taken = false;
+        for (tactics.?.tactics.items) |*tactic| {
+            if (tactic.param(flag.name) == null) continue;
+            taken = true;
+            const issues = try Search.tunables.validateSearchParams(arena, tactic, &.{param});
+            if (issues.len != 0) {
+                std.debug.print("abc: {s}\n", .{issues[0].message});
+                return CliError.Reported;
+            }
+            try defaults.append(arena, .{ .tactic = tactic.marker, .param = param });
+        }
+        if (!taken) {
+            std.debug.print("abc: this build has no search that takes --{s}\n", .{flag.name});
+            return CliError.Reported;
+        }
     }
-    var tactics = try Search.tactic.Registry.initBuiltin(arena);
-    const auto = tactics.find("auto?") orelse {
-        std.debug.print("abc: this build has no auto? to give --depth or --budget to\n", .{});
-        return CliError.Reported;
-    };
-    const issues = try Search.tunables.validateSearchParams(arena, auto, params.items);
-    for (issues) |issue| std.debug.print("abc: {s}\n", .{issue.message});
-    if (issues.len != 0) return CliError.Reported;
-    const defaults = try arena.alloc(Search.ParamDefault, params.items.len);
-    for (params.items, defaults) |param, *default| {
-        default.* = .{ .tactic = auto.marker, .param = param };
-    }
-    return defaults;
+    return defaults.items;
 }
 
 /// Write the root proof file to standard output with each proof found in
@@ -1089,6 +1094,32 @@ test "parse search limits and --only" {
     for (bad) |args| {
         try std.testing.expectError(CliError.InvalidUsage, parseArgs(args));
     }
+}
+
+test "search limits reach every search that takes them" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const none = try searchParams(arena.allocator(), .{ .input = "a.mm0", .proof = "a.auf" });
+    try std.testing.expectEqual(@as(usize, 0), none.len);
+    const both = try searchParams(arena.allocator(), .{
+        .input = "a.mm0",
+        .proof = "a.auf",
+        .depth = 8,
+        .budget = 4,
+    });
+    var seen = std.StringHashMapUnmanaged(void).empty;
+    for (both) |default| {
+        const key = try std.fmt.allocPrint(arena.allocator(), "{s} {s}={d}", .{
+            default.tactic,
+            default.param.name,
+            default.param.value,
+        });
+        try seen.put(arena.allocator(), key, {});
+    }
+    try std.testing.expectEqual(@as(usize, 3), seen.count());
+    try std.testing.expect(seen.contains("auto? depth=8"));
+    try std.testing.expect(seen.contains("auto? budget=4"));
+    try std.testing.expect(seen.contains("exact? budget=4"));
 }
 
 test "parse compile command rejects invalid debug flags" {

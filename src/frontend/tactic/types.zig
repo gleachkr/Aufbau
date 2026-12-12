@@ -306,6 +306,9 @@ pub const SearchCounters = struct {
     /// depth it found the proof at, or the last depth it started on a miss.
     core_ran: bool = false,
     gen_last_depth: usize = 0,
+    /// The search core searched one step (`exact?`, or an `auto?` that
+    /// could do no more), spending ticks as a deepening search does.
+    one_step_ran: bool = false,
     /// The search core (`core/`): goals it
     /// expanded, finished proofs the checker rejected at close-out, and
     /// bridge rules it did not try at a goal because no fact there fits a

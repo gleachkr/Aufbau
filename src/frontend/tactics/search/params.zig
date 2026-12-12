@@ -1,4 +1,5 @@
-//! The parameters `auto?` takes: `depth:`, `budget:`, `cuts:` and `new:`.
+//! The parameters the searches take: `auto?` takes `depth:`, `budget:`,
+//! `cuts:` and `new:`; `exact?` takes `budget:`.
 
 const std = @import("std");
 const tunables = @import("../../tactic/tunables.zig");
@@ -22,15 +23,23 @@ pub const specs = [_]ParamSpec{
     .{ .name = "new", .min = 0, .max = max_new_value },
 };
 
+/// `exact?` searches one step, so of the search's limits only its work
+/// budget applies.
+pub const exact_specs = [_]ParamSpec{specs[1]};
+
 const Param = enum { depth, budget, cuts, new };
 
-/// Overlay the valid parameters onto `options`. Unknown names and
-/// out-of-range values are skipped (never applied, never fatal) — they are
-/// surfaced to the author separately by `tunables.validateSearchParams`.
+/// Overlay the parameters `accepted` takes onto `options`. Unknown names
+/// and out-of-range values are skipped (never applied, never fatal) — they
+/// are surfaced to the author separately by `tunables.validateSearchParams`.
 /// Later duplicates win, matching the reading order of the source list.
-pub fn apply(options: *GenerateOptions, params: []const tunables.SearchParam) void {
+pub fn apply(
+    options: *GenerateOptions,
+    accepted: []const ParamSpec,
+    params: []const tunables.SearchParam,
+) void {
     for (params) |param| {
-        if (!tunables.accepted(&specs, param)) continue;
+        if (!tunables.accepted(accepted, param)) continue;
         switch (std.meta.stringToEnum(Param, param.name).?) {
             .depth => options.max_depth = @as(usize, @intCast(param.value)),
             .budget => options.global_budget = if (param.value == 0)

@@ -532,8 +532,8 @@ bindings):
 l1: $ hard goal $ by auto? (depth: 8, budget: 6)
 ```
 
-The parameters (`depth`, `budget`, `cuts` and `new` for `auto?`; `iters` and `nodes` for
-`conversion?`), their defaults and their ranges are listed in the manual's
+The parameters (`depth`, `budget`, `cuts` and `new` for `auto?`; `budget` for `exact?`;
+`iters` and `nodes` for `conversion?`), their defaults and their ranges are listed in the manual's
 [search parameters appendix](../manual/src/appendix-search-parameters.md).
 
 The parameters scope to **that one placeholder** — the engine defaults

@@ -193,10 +193,26 @@ pub fn exactTopLevel(
         .scratch = session.allocator,
     })) |result| switch (result) {
         .abstained => |why| why,
-        .missed, .found => null,
+        .missed, .found => ran: {
+            if (counters) |c| c.one_step_ran = true;
+            break :ran null;
+        },
     } else |err| switch (err) {
-        // Out of budget or past a guard: what the search found so far.
-        error.SearchBudgetExhausted, error.SearchNestingExhausted, error.SearchMemoryExhausted => null,
+        // Out of budget or past a guard: what the search found so far, and
+        // the limit that stopped it for the miss report. The deepening
+        // search did not run (`core_ran`), so only the end is recorded.
+        error.SearchBudgetExhausted => stopped: {
+            endOneStep(counters, .budget);
+            break :stopped null;
+        },
+        error.SearchNestingExhausted => stopped: {
+            endOneStep(counters, .nesting);
+            break :stopped null;
+        },
+        error.SearchMemoryExhausted => stopped: {
+            endOneStep(counters, .memory);
+            break :stopped null;
+        },
         else => |e| return e,
     };
     // Those citing only references first, then as the rules are declared,
@@ -286,6 +302,12 @@ fn runCore(
 fn endCore(counters: ?*types.SearchCounters, end: types.CoreEnd) void {
     const c = counters orelse return;
     c.core_ran = true;
+    c.core_end = end;
+}
+
+fn endOneStep(counters: ?*types.SearchCounters, end: types.CoreEnd) void {
+    const c = counters orelse return;
+    c.one_step_ran = true;
     c.core_end = end;
 }
 

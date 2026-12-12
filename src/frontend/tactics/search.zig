@@ -63,6 +63,7 @@ fn register(registry: *tactic.Registry, ctx: ?*anyopaque) tactic.RegisterError!v
         \\
         \\Fast, and its answer is unambiguous. It invents no intermediate steps.
         ,
+        .params = &params.exact_specs,
         .ctx = ctx,
         .run = runExact,
     });
@@ -171,11 +172,15 @@ pub fn runSearch(
         .counters = config.counters orelse &local_counters,
     };
     const counters = call.counters;
-    // Per-call tunables (`auto? (depth: 8)`): overlay the valid parameters
-    // onto this one call's generation options. Invalid entries are skipped
-    // here — the placeholder notices report them — so a typo never
-    // silently changes or blocks the search.
-    if (is_auto) params.apply(&call.generate, site.params);
+    // Per-call tunables (`auto? (depth: 8)`, `exact? (budget: 5)`): overlay
+    // the valid parameters onto this one call's generation options. Invalid
+    // entries are skipped here — the placeholder notices report them — so a
+    // typo never silently changes or blocks the search.
+    params.apply(&call.generate, switch (mode) {
+        .auto => &params.specs,
+        .exact => &params.exact_specs,
+        .ref => &.{},
+    }, site.params);
     var session = session_mod.SearchSession.init(site.context, .{
         .counters = counters,
         .query_shape_cache = call.generate.shape_cache,
@@ -234,7 +239,7 @@ pub fn runSearch(
         .miss = report.searchStatus(0, counters),
         .end = miss.MissReport.of(counters).end(is_auto),
         .cost = .{
-            .ticks = if (counters.core_ran) types.weightedTicks(
+            .ticks = if (counters.core_ran or counters.one_step_ran) types.weightedTicks(
                 counters.gen_work_ticks,
                 counters.gen_sym_ticks,
                 counters.gen_walk_ticks,
@@ -242,7 +247,7 @@ pub fn runSearch(
                 counters.gen_core_ticks,
             ) else 0,
             .candidates = counters.full_try_candidate_calls,
-            .searched = counters.core_ran,
+            .searched = counters.core_ran or counters.one_step_ran,
             .depth = counters.gen_last_depth,
         },
     };
@@ -330,9 +335,13 @@ fn inlineFragments(
     // after the references that fill the slot, which it offers for the
     // slot alone.
     if (whole and is_auto and try lineFragments(site, session, budget, mode, call, fits, fragments)) return;
-    // Alone, an inline marker is searched only with its slot's expectation.
+    // Alone, an inline marker is searched only with its slot's expectation;
+    // without one there are no references to try for the slot, and `exact?`
+    // searches the line whole, as `auto?` did above.
     const expected = site.inline_expectation orelse {
-        call.counters.core_declined = .no_goal;
+        if (whole and !is_auto) {
+            _ = try lineFragments(site, session, budget, mode, call, fits, fragments);
+        } else if (!whole) call.counters.core_declined = .no_goal;
         return;
     };
     const max_results = site.maxResults();

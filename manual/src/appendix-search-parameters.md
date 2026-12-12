@@ -58,8 +58,7 @@ again at that budget. Retries are available in editors as a
 up to `N` times.
 
 `abc search --depth N --budget N` adjusts the `depth` default for `auto?` and
-the `budget` default for every search. `exact?` takes no parameters, but runs
-under the same default budget and offers what it found when it runs out.
+the `budget` default for `auto?` and `exact?`.
 
 ## `conversion?` parameters
 
@@ -70,7 +69,8 @@ under the same default budget and offers what it found when it runs out.
 
 ## `exact?` and `ref?`
 
-`exact?` and `ref?` take no search parameters.
+`exact?` takes `budget`, with the same default and range as `auto?`'s, and
+offers what it found when the budget runs out. `ref?` takes no parameters.
 
 ## What search reads from the theory
 
