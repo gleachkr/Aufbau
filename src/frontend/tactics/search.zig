@@ -217,6 +217,7 @@ pub fn runSearch(
                 site.compiler,
                 &session,
                 site.line_goal,
+                null,
                 fits.accept(false),
                 site.theorem,
                 site.theorem_vars,
@@ -308,17 +309,27 @@ fn inlineFragments(
     fragments: *std.ArrayListUnmanaged(tactic.Fragment),
 ) !void {
     const is_auto = mode == .auto;
+    const searches = switch (mode) {
+        .ref => false,
+        .exact => true,
+        .auto => call.generate.enabled,
+    };
     // A slot goal the rest of its line leaves open (an undetermined rule
     // argument) shares what is unknown in it with the line's other slots,
     // so a proof of the slot alone would guess what they need, and beside
-    // such a slot no proof of another checks in the line. `auto?` searches
-    // the line whole instead, to the outline it already gives, and its
-    // proof replaces the line's whole application.
+    // such a slot no proof of another checks in the line. `exact?` and
+    // `auto?` search the line whole instead, to the outline it already
+    // gives, which holds what is unknown to what the line allows (a
+    // context its conclusion splits, say), and the proof replaces the
+    // line's whole application.
     const open = if (site.inline_expectation) |expected| expected.has_placeholder else true;
     var path: std.ArrayListUnmanaged(usize) = .empty;
-    const whole = is_auto and call.generate.enabled and
+    const whole = searches and
         (open or try holdsOpenSlot(site, site.line.application, &path));
-    if (whole and try lineFragments(site, session, budget, call, fits, fragments)) return;
+    // `auto?` offers the line's first proof. `exact?` offers every one,
+    // after the references that fill the slot, which it offers for the
+    // slot alone.
+    if (whole and is_auto and try lineFragments(site, session, budget, mode, call, fits, fragments)) return;
     // Alone, an inline marker is searched only with its slot's expectation.
     const expected = site.inline_expectation orelse {
         call.counters.core_declined = .no_goal;
@@ -327,6 +338,7 @@ fn inlineFragments(
     const max_results = site.maxResults();
     try appendDirectRefs(site, session, budget, call.counters, expected, max_results, fragments);
     if (mode == .ref or fragments.items.len >= max_results) return;
+    if (whole and !is_auto and try lineFragments(site, session, budget, mode, call, fits, fragments)) return;
 
     // `auto?` in a slot whose goal is concrete generates as on a line,
     // which finds the one-step proofs too. An open slot whose line the
@@ -348,6 +360,7 @@ fn inlineFragments(
             site.compiler,
             session,
             site.goal,
+            null,
             fits.accept(false),
             site.theorem,
             site.theorem_vars,
@@ -355,48 +368,66 @@ fn inlineFragments(
             budget.get(),
         );
     // A goal that holds a variable a definition hides has no statement
-    // outside its line, where the definition is unfolded, so `auto?`
-    // searches the line whole for it too.
-    if (is_auto and call.generate.enabled and !whole and found.declined == .hidden_variable) {
-        if (try lineFragments(site, session, budget, call, fits, fragments)) return;
+    // outside its line, where the definition is unfolded, so it is
+    // searched with the line whole too.
+    if (searches and !whole and found.declined == .hidden_variable) {
+        if (try lineFragments(site, session, budget, mode, call, fits, fragments)) return;
     }
     call.counters.core_declined = found.declined;
     call.counters.open_slot_alone = is_auto and call.generate.enabled and expected.has_placeholder;
     try appendApplications(site.work, fragments, found.applications);
 }
 
-/// The proofs of the line of `site` as a whole, to the outline it gives,
-/// each to replace the line's whole application. False when the core does
+/// The proofs of the line of `site` as a whole, to the outline it gives
+/// with a hole at each of its markers like the site's, each to replace the
+/// line's whole application: `auto?`'s first, or every proof `exact?`
+/// finds in one step at each hole whose marker is filled by more than a
+/// reference (`appendDirectRefs` offers those). False when the core does
 /// not search the line so.
 fn lineFragments(
     site: *Site,
     session: *session_mod.SearchSession,
     budget: *SearchBudget,
+    mode: Mode,
     call: CoreCall,
     fits: *Fits,
     fragments: *std.ArrayListUnmanaged(tactic.Fragment),
 ) !bool {
     const outline = (try lineOutline(site, site.line.application)) orelse return false;
-    const found = try entry.generateTopLevel(
-        site.compiler,
-        session,
-        site.line_goal,
-        &outline,
-        fits.accept(true),
-        site.theorem,
-        site.theorem_vars,
-        call.generate,
-        budget.get(),
-    );
+    const found = if (mode == .auto)
+        try entry.generateTopLevel(
+            site.compiler,
+            session,
+            site.line_goal,
+            &outline,
+            fits.accept(true),
+            site.theorem,
+            site.theorem_vars,
+            call.generate,
+            budget.get(),
+        )
+    else
+        try entry.exactTopLevel(
+            site.compiler,
+            session,
+            site.line_goal,
+            .{ .outline = &outline, .hole = site.path },
+            fits.accept(true),
+            site.theorem,
+            site.theorem_vars,
+            call.generate.guards,
+            budget.get(),
+        );
     if (found.declined != null) return false;
     for (found.applications) |application| {
+        if (mode == .exact and entry.fillerAt(application, site.path) == null) continue;
         try fragments.append(site.work, .{ .by = .{ .application = application }, .whole_line = true });
     }
     return true;
 }
 
-/// Whether `application`, at `path` in the line of `site`, holds an
-/// `auto?` in a slot whose goal the rest of the line leaves open.
+/// Whether `application`, at `path` in the line of `site`, holds a marker
+/// like the site's in a slot whose goal the rest of the line leaves open.
 fn holdsOpenSlot(site: *Site, application: RuleApplication, path: *std.ArrayListUnmanaged(usize)) !bool {
     for (application.refs, 0..) |ref, idx| {
         const child = switch (ref) {
@@ -405,7 +436,7 @@ fn holdsOpenSlot(site: *Site, application: RuleApplication, path: *std.ArrayList
         };
         try path.append(site.work, idx);
         defer _ = path.pop();
-        if (!std.mem.eql(u8, child.rule_name, auto_marker)) {
+        if (!std.mem.eql(u8, child.rule_name, site.marker.rule_name)) {
             if (try holdsOpenSlot(site, child, path)) return true;
             continue;
         }
@@ -426,13 +457,13 @@ fn holdsOpenSlot(site: *Site, application: RuleApplication, path: *std.ArrayList
 
 /// What the line of `site` already says of its proof at `application`, on
 /// `site.work`: each rule it applies with the bindings it gives, each
-/// reference it cites, and a hole for each `auto?`. Null when it holds
-/// another marker or an open goal, names no rule, or writes a binding
-/// that does not parse or has a hole of its own, which a search would be
-/// free to break.
+/// reference it cites, and a hole for each marker like the site's. Null
+/// when it holds another marker or an open goal, names no rule, or writes
+/// a binding that does not parse or has a hole of its own, which a search
+/// would be free to break.
 fn lineOutline(site: *Site, application: RuleApplication) !?entry.Outline {
     if (ProofScript.isSearchPlaceholderRuleName(application.rule_name)) {
-        return if (std.mem.eql(u8, application.rule_name, auto_marker)) .hole else null;
+        return if (std.mem.eql(u8, application.rule_name, site.marker.rule_name)) .hole else null;
     }
     if (ProofScript.isOpenGoalRuleName(application.rule_name)) return null;
     const context = site.context;

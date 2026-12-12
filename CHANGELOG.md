@@ -99,6 +99,14 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Changed
 
+- `exact?` in a premise slot whose goal the rest of its line leaves open
+  searches the line whole, as `auto?` does, with one step at the slot. A
+  proof must then fit what the line leaves the slot, such as the part of
+  a context the rule's conclusion splits off for it, where `exact?` tried
+  every one-step proof of the slot's goal and the line turned most of them
+  down. A slot that took seconds to miss this way now takes milliseconds.
+  A proof by a rule replaces the line's whole application; the references
+  that fill the slot are still offered for the slot alone.
 - `auto?` opens two existentials that bind the same variable in one proof.
   It took a new variable for each, and the second could not have the name
   the first had, even where nothing in the proof kept them apart.

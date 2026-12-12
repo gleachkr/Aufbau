@@ -331,7 +331,8 @@ that chain are grounded just as they are for a top-level goal.
 The outer rule and its sibling references usually **determine the slot's
 goal**: `mp [auto?, #1]` pins the antecedent from `#1` and the consequent
 from the line goal. Where they do not, the slot's goal has an unknown that
-the rest of the line shares, and `auto?` searches the line as a whole. In
+the rest of the line shares, and `exact?` and `auto?` search the line as a
+whole. In
 
 ```text
 l3: $ b $ by mp [auto?, auto?]
@@ -356,11 +357,27 @@ binding is written out only where the checker cannot infer it. A
 relation's transport rule, which the search never applies of its own
 accord, is applied when the line writes it, as in `mpbi [auto?, auto?]`.
 
-A line is searched whole only when its open slots all hold `auto?`. With
-another marker or a `?` on the line, or a binding that has a hole, an
-`auto?` in a slot the rule leaves open falls back to `exact?`-style direct
-matching. When you need generation there, lift the sub-goal onto its own
-top-level `auto?` line and reference it.
+`exact?` searches the line whole the same way, with one step at each of
+its slots, so what fills a slot must fit what the rest of the line leaves
+it. With
+
+```text
+side (G H K: ctx) (p q: wff): $ G ⊢ p $ > $ H ⊢ q ∧ q $ > $ G , H , K ⊢ p $
+l2: $ Q ⊢ Q $ by side [l1, exact?]
+```
+
+the slot asks for `?H ⊢ ?q ∧ ?q`, and the line's context `Q` leaves `?H` no
+member but `Q`. `exact?` proposes only proofs in such a context, such as
+`and_intro [l1, l1]`; one from a hypothesis `R ⊢ R`, which states a goal
+of the slot's shape in a context the line has no room for, is never tried.
+The references that fill such a slot come first, for the slot alone; a
+proof by a rule replaces the line's whole application, as `auto?`'s does.
+
+A line is searched whole only when its open slots all hold the same marker.
+With another marker or a `?` on the line, or a binding that has a hole, an
+`exact?` or `auto?` in a slot the rule leaves open is searched with the
+slot's own goal, one step deep. When you need generation there, lift the
+sub-goal onto its own top-level `auto?` line and reference it.
 
 One kind of slot takes a reference only, however the line is searched: a
 premise that an [`@abstract`](view_recover.md#abstract) rule reads its

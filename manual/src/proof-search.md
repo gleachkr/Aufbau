@@ -111,9 +111,11 @@ placeholders in reference slots to guide a search: specify the rule you want
 and leave only the missing premises to search.
 
 Two slots may share something the line does not determine, such as the
-antecedent in `mp [auto?, auto?]`. Write `auto?` in each: the slots are
-proved together, and the code action replaces the whole application after
-`by`.
+antecedent in `mp [auto?, auto?]`. Write the same marker, `exact?` or
+`auto?`, in each: the slots are proved together, and the code action replaces
+the whole application after `by`. A slot proved with its line this way also
+keeps to what the line leaves it, such as the part of a context that the
+rule's conclusion splits off for that premise.
 
 ## Search failure diagnostics
 

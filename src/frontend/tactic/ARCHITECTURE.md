@@ -101,7 +101,15 @@ theorem amortize.
   (`tactics/search/core/root.zig`, `Request.one_step`): any rule at the root, its premises
   closed by facts (the *reference pool*) or by rules with no premises. Every
   proof is collected (`Request.collect`) and ranked: fewest nested steps
-  first, then by rule declaration order, then fewer premises.
+  first, then by rule declaration order, then fewer premises. An inline
+  slot whose goal the rest of its line leaves open is searched with its
+  whole line, as `auto?`'s is (below): the line's application is the plan,
+  its `exact?` slots the holes, each filled in one step, and the proofs are
+  ranked by what fills the marker's own slot (`entry.LinePlan`). The plan's
+  shares hold the slot's open context to what the line's conclusion leaves
+  it, so a proof the line would turn down is never proposed. A proof whose
+  slot a reference fills is left to the direct pass, which offers it for
+  the slot alone.
 - **An open goal `?`** → `apply.zig`: the rules whose conclusion matches
   the goal (`rule_index.zig` pre-filter, relation transports screened out),
   each probed against the checker (`Check.probeRuleConclusion`) and ranked by
@@ -116,8 +124,8 @@ theorem amortize.
   (`types.CoreDeclined.hidden_variable`), once no reference fills it: the line's
   application is the search's plan (below), its `auto?` slots the plan's
   holes, and the proof found replaces the application. A line that holds another marker, a `?`
-  or a binding with a hole is not searched whole, and the slot gets
-  `exact?` only.
+  or a binding with a hole is not searched whole, and the slot is
+  searched alone, one step deep.
 - **`conversion?`** → `conversion.zig:run` (below).
 
 The core's close-out renders every binder the search chose (witnesses,

@@ -1295,6 +1295,42 @@ test "ref? as a line's whole proof searches nothing" {
     ) != null);
 }
 
+// `side`'s conclusion splits its context three ways, and its second premise
+// asks only for some `q ∧ q` in the second share: a side condition, met by
+// any such proof in a part of the line's context.
+const split_side_mm0 = bag_context_rules ++
+    \\axiom side (G H K: ctx) (p q: wff):
+    \\  $ G ⊢ p $ > $ H ⊢ q ∧ q $ > $ G , H , K ⊢ p $;
+    \\theorem split_side: $ R ⊢ R $ > $ Q ⊢ Q $;
+    \\
+;
+
+test "exact? in an open slot keeps to the context its line leaves it" {
+    // The slot asks for `?H ⊢ ?q ∧ ?q`, and the line leaves `?H` only the
+    // members of `Q`. `and_intro [#1, #1]` proves `R ⊢ R ∧ R`, a goal of
+    // that shape in a context the line has no room for: the search,
+    // which goes by the whole line, never proposes it, so every proof it
+    // proposes checks.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var counters = types.SearchCounters{};
+    var suggestions = try suggestionsAtNeedle(&arena, split_side_mm0,
+        \\split_side
+        \\----
+        \\l1: $ Q ⊢ Q $ by ax
+        \\l2: $ Q ⊢ Q $ by side [l1, exact?]
+    , "exact?", .{ .counters = &counters, .max_results = 10 });
+    defer suggestions.deinit();
+
+    try expectOffered(suggestions.items, &.{
+        "side [l1, and_intro [l1, l1]]",
+        "side [l1, and_intro [l1, ax (G := $ ∅ $, p := $ Q $) []]]",
+        "side [l1, and_intro [ax (G := $ ∅ $, p := $ Q $) [], l1]]",
+        "side [l1, and_intro [ax (G := $ ∅ $, p := $ Q $) [], ax (G := $ ∅ $, p := $ Q $) []]]",
+    });
+    try std.testing.expectEqual(suggestions.items.len, counters.full_try_candidate_calls);
+}
+
 test "an inline open goal offers a rule whose premise a hypothesis closes" {
     const mm0_src =
         \\delimiter $ ( ) $;

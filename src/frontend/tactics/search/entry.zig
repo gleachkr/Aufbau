@@ -140,14 +140,24 @@ pub fn generateTopLevel(
     return .{ .arena = arena, .applications = applications.items, .declined = declined };
 }
 
+/// A line's outline for `exact?` to search in, and where in it the marker
+/// whose proofs are ranked stands (a path of premise indices).
+pub const LinePlan = struct {
+    outline: *const core.Outline,
+    hole: []const usize,
+};
+
 /// `exact?`: a proof of `goal` in one step by the search core, a rule
 /// whose premises pool refs and rules with no premises close
 /// (`core.Request.one_step`). A holey
 /// goal's holes and an inline slot's unknowns are the core's to fill.
+/// With `plan`, the goal is a line's and each proof fills its outline,
+/// one step at each hole, ranked by what fills `plan.hole`.
 pub fn exactTopLevel(
     compiler: *CompilerContext,
     session: *session_mod.SearchSession,
     goal: Goal,
+    plan: ?LinePlan,
     accept: ?core.Accept,
     theorem: *const TheoremContext,
     theorem_vars: *const NameExprMap,
@@ -171,6 +181,7 @@ pub fn exactTopLevel(
         .pool_theorem = theorem,
         .pool = try session.getReferencePool(theorem, counters),
         .goal = goal,
+        .outline = if (plan) |line| line.outline else null,
         .accept = accept,
         .max_depth = 1,
         .one_step = true,
@@ -190,26 +201,47 @@ pub fn exactTopLevel(
     };
     // Those citing only references first, then as the rules are declared,
     // then by fewer premises.
-    std.mem.sort(RuleApplication, found.items, session.context, struct {
-        fn lessThan(context: *const Context, lhs: RuleApplication, rhs: RuleApplication) bool {
-            const l_nested = nestedSteps(lhs);
-            const r_nested = nestedSteps(rhs);
-            if (l_nested != r_nested) return l_nested < r_nested;
-            const l = context.env.getRuleId(lhs.rule_name).?;
-            const r = context.env.getRuleId(rhs.rule_name).?;
-            if (l != r) return l < r;
-            return lhs.refs.len < rhs.refs.len;
-        }
-
-        fn nestedSteps(app: RuleApplication) usize {
-            var count: usize = 0;
-            for (app.refs) |ref| if (ref == .application) {
-                count += 1;
-            };
-            return count;
-        }
-    }.lessThan);
+    const rank: Rank = .{ .context = session.context, .hole = if (plan) |line| line.hole else &.{} };
+    std.mem.sort(RuleApplication, found.items, rank, Rank.lessThan);
     return .{ .arena = arena, .applications = found.items, .declined = declined };
+}
+
+/// The order `exact?` offers its proofs in, by what fills the marker at
+/// `hole`: a reference first.
+const Rank = struct {
+    context: *const Context,
+    hole: []const usize,
+
+    fn lessThan(self: Rank, lhs: RuleApplication, rhs: RuleApplication) bool {
+        const l = fillerAt(lhs, self.hole) orelse return fillerAt(rhs, self.hole) != null;
+        const r = fillerAt(rhs, self.hole) orelse return false;
+        const l_nested = nestedSteps(l);
+        const r_nested = nestedSteps(r);
+        if (l_nested != r_nested) return l_nested < r_nested;
+        const l_rule = self.context.env.getRuleId(l.rule_name).?;
+        const r_rule = self.context.env.getRuleId(r.rule_name).?;
+        if (l_rule != r_rule) return l_rule < r_rule;
+        return l.refs.len < r.refs.len;
+    }
+
+    fn nestedSteps(app: RuleApplication) usize {
+        var count: usize = 0;
+        for (app.refs) |ref| if (ref == .application) {
+            count += 1;
+        };
+        return count;
+    }
+};
+
+/// The application at `path` in `app`, or null when a reference stands
+/// there.
+pub fn fillerAt(app: RuleApplication, path: []const usize) ?RuleApplication {
+    var at = app;
+    for (path) |idx| at = switch (at.refs[idx]) {
+        .application => |child| child,
+        .hyp, .line => return null,
+    };
+    return at;
 }
 
 /// The search core's run on `request.goal`, recording in the counters how
