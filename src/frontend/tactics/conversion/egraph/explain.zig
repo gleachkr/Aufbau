@@ -386,9 +386,6 @@ pub const ExplainCtx = struct {
     /// Lazily computed per-rule-slot single-orientation flags; see
     /// `ruleDirected`.
     rule_directed: ?[]const bool = null,
-    /// Reused `weightedPath` scratch (one distance/backlink slot per
-    /// node); allocated once, wiped per call — the weighted search runs
-    /// on every alignment.
     /// Each term's size, counted once: terms share their parts, so a
     /// term counted as a tree could cost its size many times over.
     sizes: std.AutoHashMapUnmanaged(*const Term, usize) = .{},
@@ -399,9 +396,14 @@ pub const ExplainCtx = struct {
     /// attempt during which this grew may not fail again elsewhere, so it
     /// is not recorded in `failed`.
     cuts: usize = 0,
+    /// Reused `weightedPath` scratch: a distance and backlink slot per
+    /// node, allocated once. A search reaches the nodes of one class only,
+    /// so each call puts back the slots the last one wrote (`touched`)
+    /// rather than wiping them all.
     dijkstra: ?struct {
         dist: []usize,
         prev: []?WeightedPrev,
+        touched: std.ArrayListUnmanaged(ENodeId) = .empty,
     } = null,
 
     fn allocator(self: *ExplainCtx) std.mem.Allocator {
@@ -1257,16 +1259,26 @@ pub const ExplainCtx = struct {
                 .dist = try alloc.alloc(usize, adj.len),
                 .prev = try alloc.alloc(?WeightedPrev, adj.len),
             };
+            @memset(self.dijkstra.?.dist, std.math.maxInt(usize));
+            @memset(self.dijkstra.?.prev, null);
         }
-        const dist = self.dijkstra.?.dist;
-        @memset(dist, std.math.maxInt(usize));
-        for (left) |node| dist[node] = 0;
-        const prev = self.dijkstra.?.prev;
-        @memset(prev, null);
+        const scratch = &self.dijkstra.?;
+        const dist = scratch.dist;
+        const prev = scratch.prev;
+        for (scratch.touched.items) |node| {
+            dist[node] = std.math.maxInt(usize);
+            prev[node] = null;
+        }
+        scratch.touched.clearRetainingCapacity();
+        for (left) |node| {
+            dist[node] = 0;
+            try scratch.touched.append(alloc, node);
+        }
         var queue = std.PriorityQueue(WeightedItem, void, WeightedItem.order)
             .initContext({});
         defer queue.deinit(alloc);
         dist[n1] = 0;
+        try scratch.touched.append(alloc, n1);
         var seq: usize = 0;
         try queue.push(alloc, .{ .cost = 0, .seq = seq, .node = n1 });
         while (queue.pop()) |item| {
@@ -1276,6 +1288,7 @@ pub const ExplainCtx = struct {
                 if (re.age >= self.bound or closed.has(re.just, re.age)) continue;
                 const cost = item.cost + try self.edgeCost(re);
                 if (cost >= dist[re.to]) continue;
+                if (dist[re.to] == std.math.maxInt(usize)) try scratch.touched.append(alloc, re.to);
                 dist[re.to] = cost;
                 prev[re.to] = .{
                     .from = item.node,
