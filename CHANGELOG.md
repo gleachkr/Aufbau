@@ -3,16 +3,16 @@
 This file records notable user-facing changes to Aufbau. The project follows
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.0.21] - 2026-12-12
 
 ### Added
 
 - `ref?` fills a premise slot with a hypothesis or earlier line in reach
-  that states what the slot needs, and applies no rule. Where the premise
-  is always a line already written, such as a side condition, it fails as
-  fast as it looks up the lines in reach, where `exact?` would also try
-  every rule whose premises they discharge. The language server offers it
-  only in a premise slot: a tactic can now say it fills only a slot.
+  that states what the slot needs, without applying a rule. Where the
+  premise is always a line already written, such as a side condition, it
+  fails as fast as it looks up the lines in reach, where `exact?` would also
+  try every rule whose premises they discharge. The language server offers
+  it only in a premise slot: a tactic can now say it fills only a slot.
 
 - The language server's diagnostic for a searched placeholder carries
   `data` saying how the search ended, so a program can tell "no proof"
@@ -98,7 +98,7 @@ This file records notable user-facing changes to Aufbau. The project follows
   definition. Such a slot was not searched before.
 - A relation's transport rule written on a line is applied by `auto?`:
   `mpbi [auto?, auto?]` is searched like any other rule's slots. The
-  search still takes no transport step of its own.
+  search still does not take a transport step of its own.
 - `zig build -Dproviders=search,conversion` chooses the tactic providers
   compiled in (default: all). A provider left out is not built: its
   markers are unknown tactics and its annotations unknown annotations.
@@ -109,9 +109,10 @@ This file records notable user-facing changes to Aufbau. The project follows
   line by which they first do is left out of solving them and the other
   lines are solved: each line is checked with the values the lines that
   agree force, so the error is reported on the line that clashes, with the
-  note naming the clash. Before, no name was solved, and a line holding an
-  unknown that only a later line fixes, such as a box's assumption `?k`,
-  failed as "could not be determined" in place of the wrong line.
+  note naming the clash. Before, none of the names was solved, and a line
+  holding an unknown that only a later line fixes, such as a box's
+  assumption `?k`, failed as "could not be determined" in place of the wrong
+  line.
 - The compiler writes each statement a theorem proves once. A line whose
   statement a hypothesis or an earlier line already proves refers to that
   proof in the MMB instead of carrying its own. Lean0's library compiles to
@@ -217,8 +218,8 @@ This file records notable user-facing changes to Aufbau. The project follows
 - `conversion?` cites the reflexivity of an argument that does not change
   inside the congruence line, as `mem_bi [eq_refl [], l1]`. It wrote a
   line stating `a = a` for each such argument.
-- `conversion?` writes no line for a step through a definition. The line
-  check reads a term through its definition, so the next line of the
+- `conversion?` no longer writes a line for a step through a definition. The
+  line check reads a term through its definition, so the next line of the
   proof spans the step: from `a + a = b` and `b = c`, `dbl a = c` is one
   transitivity line. It wrote `dbl a = a + a` by reflexivity and a
   transitivity line to join it before.
@@ -227,9 +228,9 @@ This file records notable user-facing changes to Aufbau. The project follows
   each of the rule's variables first. Adding one and one as Church numerals
   took 266 lines and takes 30.
 - In a theory with `@rewrite` rules, every line of a proof `conversion?`
-  finds states its two sides with those rewrites carried out, and a step
-  the line check does by itself has no line. Only some lines were stated
-  that way before.
+  finds states its two sides with those rewrites carried out, and a step the
+  line check does by itself does not get a line of its own. Only some lines
+  were stated that way before.
 - `conversion?` cites a line of the proof that already states a step,
   where it used to derive the step again. With `c: g ∘ f ∘ x = g ∘ f ∘ y`
   written, a proof passing from one side to the other cites `c`; it wrote
@@ -256,17 +257,8 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Fixed
 
-- `auto?` no longer loses proofs because `@auto forward` rules have used up
-  a theorem's bound variables. A theorem has room for 55, and each
-  definition hiding a variable that a forward rule looked inside took one
-  for good. After enough lines stating such definitions, `auto?` had none
-  left to name a fresh variable with, and dropped the proofs it found.
 - `auto?` no longer stops with an error when one of the branches it tries
   gathers more than 64 assumptions. It gives up that branch alone.
-- A failed `auto?` on a line with a hole in its statement could take five
-  times as long as the work budget means it to, or more, in a theory with
-  a large library. For each proof it found, it copied the proofs of the
-  whole library to check the rest of the one at hand.
 - `auto?` finds proofs of many steps. The search kept every goal it had
   proved on the call stack, so a proof of a few hundred goals stopped at
   the call-stack guard with "search cut short", and in the browser at
@@ -276,11 +268,10 @@ This file records notable user-facing changes to Aufbau. The project follows
   one, when the terms in it held the same part many times over. It
   compared that part again in every place it stood.
 - `conversion?` finds more proofs. It could see that two terms were equal
-  and still report that "a proof chain could not be extracted", mostly
-  when the terms came to equal larger terms that hold them, as happens in
-  rings and groups with equations for hypotheses. A proof now uses each
-  equation only after the ones it rests on, so none goes round in a
-  circle.
+  and still report that "a proof chain could not be extracted", mostly when
+  the terms came to equal larger terms that hold them, as happens in rings
+  and groups with equations for hypotheses. A proof now uses each equation
+  only after the ones it rests on, so that no proof is circular.
 - `conversion?` could take several gigabytes on a goal in a theory with
   `@compute` rules, such as a ring, and miss it. It takes a few hundred
   megabytes.
@@ -298,11 +289,11 @@ This file records notable user-facing changes to Aufbau. The project follows
   equation was missed, and an equation was proved by a longer route. A
   rewrite beneath an operator with no `@congr` rule is still reported as
   such.
-- A missed `auto?` that searched nothing, or only for proofs of one
-  step, says so and why. It used to report "0 candidate rules
-  considered" in every such case: a slot whose goal holds a bound
-  variable that a definition hides, and a slot the rest of its line
-  leaves open on a line that could not be searched as a whole.
+- A missed `auto?` that did not search at all, or searched only for proofs
+  of one step, says so and why. It used to report "0 candidate rules
+  considered" in every such case: a slot whose goal holds a bound variable
+  that a definition hides, and a slot the rest of its line leaves open on a
+  line that could not be searched as a whole.
 - `auto?` and `exact?` no longer lose proofs in a theory with a large
   `@vars` pool. The search set aside a variable for every name in the pool
   before it began, and with fifty or so names it ran out of the bound
@@ -312,11 +303,6 @@ This file records notable user-facing changes to Aufbau. The project follows
 - A context member with a hole in it may repeat a member written out beside
   it, as `P _ , P i , A` may stand for `P i , A`. The line failed when the
   rest of the context left nothing over for that member.
-- A context hole that only a later line fixes gets that line's value. When
-  a line's own rule says only that the context holds some member (as
-  `G , p ⊢ p` does), the rest of the context was left open, so the line
-  failed, or `auto?` filled the hole with the smallest context that would
-  do. How much the lines fixed also depended on the order they came in.
 - An error in an annotation is reported at that annotation. It was
   reported at the first `--|` line of the declaration, which could be a
   documentation line or another annotation, and for some errors at the
@@ -372,9 +358,9 @@ This file records notable user-facing changes to Aufbau. The project follows
   `auto?` on `?Γ ⊢ b` offered `ax` with `?Γ := b`, even when a later line
   citing it needed `?Γ` to be `a`. A proof is now checked in the whole proof
   first.
-- Long chains of lines with holes compile in linear time again. Since
-  0.0.20, 4000 lines that each double the last through a definition took
-  7 s; they take 0.06 s.
+- Long chains of lines with holes compile in linear time again. In 0.0.20,
+  4000 lines that each double the last through a definition took 7 s;
+  they take 0.06 s.
 - The code action on `?` no longer closes a premise with a fact that
   matches only one way of splitting the goal's context. `? [n1]` on
   `?Γh3 ⊢ P y` offered `or_elim [n1, l, …]`, citing a line `l` from another
@@ -384,8 +370,13 @@ This file records notable user-facing changes to Aufbau. The project follows
   was the goal's whole context, also only one way of splitting it.
 - A chain of lines built on an open goal no longer takes exponential time
   and memory. After `l1: $ _w $ by ?`, lines that each double the last
-  show the open goal's hole twice as often each time: 28 such lines ran
-  out of memory, and 10 000 now check in 1.5 s.
+  show the open goal's hole twice as often each time: `auto?` on 24 such
+  lines ran out of memory, and checking 1000 of them took 14 s. Both take
+  about 30 ms, and 10 000 lines check in 1.5 s.
+- `conversion?` could run for many minutes on a goal whose hypotheses
+  state a term by way of itself, such as `a = (2 + a) + 1`, in a theory
+  with `@compute` rules: each round of folding went over the whole graph
+  again. Such a goal now gives up in under 2 s.
 
 ## [0.0.20] - 2026-11-27
 
@@ -2933,6 +2924,7 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 See the [0.0.1 release notes](RELEASE_NOTES.md) for further details.
 
+[0.0.21]: https://github.com/gleachkr/Aufbau/compare/v0.0.20...v0.0.21
 [0.0.20]: https://github.com/gleachkr/Aufbau/compare/v0.0.19...v0.0.20
 [0.0.19]: https://github.com/gleachkr/Aufbau/compare/v0.0.18...v0.0.19
 [0.0.18]: https://github.com/gleachkr/Aufbau/compare/v0.0.17...v0.0.18

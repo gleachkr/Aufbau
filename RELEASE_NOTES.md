@@ -1,3 +1,113 @@
+# Aufbau 0.0.21
+
+Aufbau 0.0.21 is mostly about proof search. `auto?` finds much longer
+proofs, splits goals into cases, and follows long chains of eliminations;
+in a natural deduction theory it now proves all 53 of Pelletier's problems
+in the benchmark battery. `conversion?` proves equalities stated under a
+context and writes shorter proofs. The compiler writes each statement a
+theorem proves once, which makes Lean0's library 36% smaller.
+
+## Highlights
+
+### `auto?`
+
+`auto?` keeps the proof it is building on the heap rather than the call
+stack, so a proof of thousands of goals has room; it stops at a nesting or
+memory guard and says which. A goal it has proved, or failed on, is
+remembered once, whatever order its fresh variables were introduced in.
+
+Three new annotations tell it more about a theory. `@auto judgement`
+marks the term a theory states its theorems with under a context, such as
+`g ⊢ p`, so a premise `g ⊢ a` with `a` unknown is read as stating nothing,
+as the bare premise of modus ponens is. `@auto cases` marks a rule that
+proves a goal by cases (`or_elim`, `ex_elim`), which the search applies
+early, at no cost in depth, when at most one case is left to prove.
+`@auto trigger` is back on a rule with no premises (`g , a ⊢ a`), naming
+what a goal's context gives, so the theory's `@auto forward` rules run at
+each goal from its assumptions as well as from the hypotheses.
+
+A rule like modus ponens is applied ahead of time to each rule and lemma
+whose conclusion fits its major premise, so a lemma `A → B` is tried at
+goals of the form `B`. Forward saturation runs until it derives nothing
+more, with a test on what each fact states in place of the old limits of
+three layers and sixty-four facts. A new `cuts` parameter lifts the limit
+on goals that hold an unchosen cut, and is the first retry a cut-short
+search suggests.
+
+In a first-order natural deduction theory, `auto?` proves each of the 53
+Pelletier problems in the benchmark battery within the default budget, the
+slowest in 2.1 s; 0.0.20 proved 46 of the first 48. On the depth benchmark
+it finds 146 more rows (63 more theorems) and loses 14 (9 theorems), and
+the rows both versions find take 37% less time.
+
+### Slots and markers
+
+`auto?` in the slots of one rule application proves them together when
+they share an unknown: in `mp [auto?, auto?]` the proof of `?a → b` fixes
+`?a` for the other slot. `exact?` in a slot its line leaves open searches
+the line whole and tries only what the line allows; a slot that took
+seconds to miss takes milliseconds. `ref?` fills a premise slot with a
+line or hypothesis in reach that states it, without applying a rule.
+
+`exact?` takes `budget:`, which `abc search --budget` also sets. Any name
+followed by `?` is read as a search marker, so a misspelled one is
+reported as an unknown tactic. The language server's diagnostic for a
+searched placeholder carries how the search ended as data (`outcome`,
+`exhaustive`, `stop`, `blocked_by`), and so does `abc search --json`.
+`abc search` reads the theory once per run: 81 markers of a 150 KB Lean0
+file take 6.5 s instead of 25 s.
+
+### `conversion?`
+
+`conversion?` proves equalities stated under a context, such as
+`G ⊢ f = g`, with a theory's `@relation`, `@congr`, `@conversion` and
+`@compute` rules stated the same way; `@conversion hypothesis` and
+`@conversion weaken` let it use the members of the goal's context. It
+reads a relation through its definition, so a line stating `cv a = cv b`
+serves where `a = b` is wanted.
+
+Its proofs are shorter. It applies each rule to the terms in hand, writes
+one congruence line where several arguments change, cites lines that
+already state a step, does not write a line for a step through a
+definition, and joins an equation's two sides before carrying a
+hypothesis over. Adding one and one as Church numerals took 266 lines and
+takes 30; an equation in the ring tests went from 55 lines to 4. It
+finds proofs it reported as "could not be extracted", including in rings
+and groups with equations for hypotheses, and in theories with no
+`@congr` rule for `↔`.
+
+### Smaller proofs
+
+A line whose statement a hypothesis or an earlier line already proves
+refers to that proof in the MMB instead of carrying its own: Lean0's
+library compiles to an MMB of 46.0 MB instead of 71.9 MB, in the same
+time. A conversion between terms that share a subterm is planned and
+written once per shared part: converting `dbl^20 x` wrote 9.4 MB and now
+writes 1.3 KB.
+
+## Compatibility
+
+Every test theory from 0.0.20 compiles or fails as before, except the
+rewritten `mac_lane` demo, which now compiles, and every binary it
+compiles verifies; proofs are 3.7% smaller overall. `@auto trigger`, an
+error in 0.0.20, is accepted again with a new meaning, on rules with no
+premises. `exact?` takes `budget:` and rejects its other parameters. Any
+name followed by `?` is read as a search marker. The manual's first-order
+prelude lets `ex_intro`'s context mention the bound variable, and the
+`nd_fol` bench theory marks its turnstile `@auto judgement`.
+
+Applying modus ponens ahead of time costs each `auto?` call more in a
+theory with many implication lemmas: the breadth benchmark's Hilbert-style
+set theory takes 1.7 ms a line instead of 0.5 ms, and the whole benchmark
+0.8 ms instead of 0.4 ms. The same lines are found.
+
+The MMB format is unchanged. The proof syntax gains `ref?` and the
+`cuts:` and `new:` parameters of `auto?`; `exact?` takes `budget:`.
+
+Aufbau remains pre-1.0 software; APIs and proof syntax may still change.
+
+---
+
 # Aufbau 0.0.20
 
 Aufbau 0.0.20 adds better support for partial proofs. A `?` stands
