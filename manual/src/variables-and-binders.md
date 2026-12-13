@@ -16,11 +16,10 @@ axiom h1 (a b: wff): $ imp a (imp b a) $;
 
 ## Bound variables
 
-A binder in braces declares a **bound variable**. This is MM0's terminology for 
-a variable that must be instantiated with another bound variable, (for example, 
-a bound variable from the theorem declaration or one designated with the `@var` 
-annotation) not an arbitrary expression. It need not occur under a binding 
-operator.
+A binder in braces declares a **bound variable**. In MM0, “bound” describes
+what you can substitute for the variable. You must supply another bound
+variable, for example one from the theorem declaration or the `@vars` pool.
+The variable need not occur under a binding operator.
 
 Bound variables let a theory declare binding constructors, such as lambda
 abstraction:

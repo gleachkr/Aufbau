@@ -1,10 +1,8 @@
 # Views and recovery
 
-A proof line may state a rule's result in a different form from its
-declaration. For example, the declaration may contain a substitution term
-while the line states the result of that substitution. Rewrite rules can
-check that the two forms agree, but in order to apply rewrites the compiler 
-must first infer the rule's bindings.
+A rule might call for `[x := t] (P x)` where a proof line says `P y`. If
+the compiler knows `t := y`, it can check the line by rewriting. But how
+does it find `t` in the first place?
 
 This chapter explains three annotations that help with binder inference.
 `@view` describes the form used in proof lines. `@recover` extracts a
@@ -294,7 +292,7 @@ Search applies an `@abstract` rule only to premises that are already
 proved: `exact?` finds `DeM [#1]` for `dem_demo`, but no search proves a
 premise for `DeM` first.
 
-## `@fresh`, completing the picture
+## `@fresh`: choosing a substitution variable
 
 One binder in `replace` is still unaccounted for: the substitution variable
 `x` itself. It appears nowhere in the written proof, so comparison cannot
@@ -311,12 +309,12 @@ bound binder is visible in the line's `∀` or `∃`.
 With all the annotations in play, the compiler determines a rule
 application's arguments in a fixed order:
 
-1. explicit bindings from the line, which nothing may override;
-2. `@fresh` binders, filled from their pools;
-3. `@view` matching against the line and the cited references;
-4. `@recover` and `@abstract`, run to a fixed point over the view state;
-5. ordinary unification against the raw rule, starting from what the view
-   solved;
-6. validation of every binding, then instantiation and normalization.
+1. Keep any explicit bindings you wrote.
+2. Choose variables for `@fresh` from their pools.
+3. Match the `@view` against the goal and the cited references.
+4. Repeat `@recover` and `@abstract` until they yield no new bindings.
+5. Use ordinary unification with the original rule to infer any remaining
+   bindings.
+6. Check the bindings, apply the rule, and normalize the result.
 
 A rule binder still unsolved after all of this is an error.

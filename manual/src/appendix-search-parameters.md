@@ -75,7 +75,8 @@ offers what it found when the budget runs out. `ref?` takes no parameters.
 ## What search reads from the theory
 
 The searches can be controlled by annotations in the `.mm0` file: `@auto
-forward` / `eager` / `bridge` enroll rules for `auto?` (see
+forward` / `eager` / `bridge` / `cases` / `trigger` enroll rules for `auto?`
+and `@auto judgement` marks the term its goals are stated with (see
 [Powering search](powering-search.md)), `@conversion` and `@compute` enroll
 equations for `conversion?` (see [Computation](computation.md)), and `@vars`
 supplies a witness pool. The per-invocation parameters above only decide how

@@ -7,11 +7,9 @@ particular rules.
 
 ## What the search does on its own
 
-Ordinary `auto?` applies rules whose conclusions match the goal, discharges
-their hypotheses from the reference pool if possible, and recursively proves
-the remaining unsolved hypotheses. The search solves rule binders by
-*matching*. This handles many cases, including eliminations on premises
-already in scope:
+`auto?` works backward. It matches the goal against a rule's conclusion,
+then looks for a proof of each premise in the reference pool. Each premise
+it can't find becomes a new goal. For example:
 
 ```aufbau-proof prelude=nd-base,nd-rules
 lemma swap (a b: wff): $ _ ⊢ a ∧ b $ > $ _ ⊢ b ∧ a $
@@ -117,45 +115,46 @@ axiom or_elim (g h i: ctx) (a b c: wff):
   $ g ⊢ a ∨ b $ > $ h , a ⊢ c $ > $ i , b ⊢ c $ > $ g , h , i ⊢ c $;
 ```
 
-Any sequent goal can match `… ⊢ c`, but the goal does not determine `a` or
-`b`. In this case, in order to avoid an explosive backwards search, a goal
-holding an unchosen cut may be closed only by a fact (a hypothesis, an
-earlier line, or a fact from
-[forward search](#auto-forward)), by a rule with no
-premises, or by a rule whose conclusion fixes the cut. Any other rule passes
-the cut on, and its premises that hold the cut may then be closed only by
-facts. So `or_elim` splits on a disjunction already at hand. Only when that
-search has run out of alternatives at every depth does search try once more
-without this restriction.
+The conclusion `g , h , i ⊢ c` matches any sequent, but it doesn't tell us
+which disjunction `a ∨ b` to use. Searching for proofs of arbitrary
+disjunctions at every step would quickly use up the work budget.
 
-A search that the work budget stops has usually not got that far. Its
-failure report then suggests `auto? (cuts: 1)`, which searches without the
-restriction from the start.
+By default, when a goal contains an unresolved cut, `auto?` looks for a
+known fact, a rule with no premises, or a rule whose conclusion determines
+the cut. A known fact can be a hypothesis, an earlier line, or a result of
+[forward search](#auto-forward).
+
+Search can also try a rule that leaves the cut unresolved. In that case,
+it must prove each premise that still contains the cut directly from a
+known fact. In practice, `or_elim` usually splits on a disjunction you
+already have.
+
+If search exhausts the possibilities at every depth, it tries again without
+this restriction. If the budget runs out first, the diagnostic suggests
+`auto? (cuts: 1)` to lift the restriction from the start.
 
 ## `@auto judgement`: what the turnstile states
 
-A theory with contexts states each theorem under one: `g ⊢ a` says that `a`
-holds under `g`. `@auto judgement` goes on the term that does this and names
-the arguments that are the statement. Every other argument is context. The
-preludes of this manual carry the mark:
+In `g ⊢ a`, the statement is `a` and the context is `g`. Put `@auto
+judgement` on the sequent constructor and name the arguments that make up
+the statement. Search treats the other arguments as context:
 
 ```mm0
 --| @auto judgement a
 term nd (g: ctx) (a: wff): seq;
 ```
 
-The mark lets search tell a premise that states something from one that
-states nothing. Only a disjunction meets `or_elim`'s premise `g ⊢ a ∨ b`.
-Every fact meets `imp_elim`'s premise `h ⊢ a` while `a` is unknown. Search
-treats a premise that states nothing in two ways.
+The premise `g ⊢ a ∨ b` of `or_elim` requires a disjunction even if `a` and
+`b` are unknown. But the premise `h ⊢ a` of `imp_elim` can match any formula
+until we know `a`.
 
-- It proves such a premise after a sibling premise that states something
-  about the same unknown: for `imp_elim`, the implication first, then its
-  antecedent.
-- It applies a rule like `imp_elim` ahead of time to every rule and lemma
-  whose conclusion fits the premise that states something. From a lemma
-  `_ ⊢ A → B` this gives the derived rule "from `h ⊢ A`, conclude
-  `h ⊢ B`", which a goal `h ⊢ B` tries directly.
+Search therefore tries to prove `g ⊢ a → b` first. Once it knows the
+antecedent, it knows what to look for in the second premise.
+
+Search also combines `imp_elim` in advance with rules and lemmas that prove
+implications. For example, a lemma `_ ⊢ A → B` gives a derived rule: from
+`h ⊢ A`, conclude `h ⊢ B`. Search can try this rule directly when the goal
+is `h ⊢ B`.
 
 ```aufbau-proof prelude=nd-base,nd-rules
 @@mm0
@@ -176,14 +175,13 @@ elimination: a lemma `_ ⊢ a ∧ b → a` gives "from `h ⊢ a ∧ b`, conclude
 `h ⊢ a`". Search applies these to the facts in hand once, before it
 starts, and never at a goal.
 
-[Forward search](#auto-forward) reads the mark as well: it takes a derived
-fact `g ⊢ a` to state `a`, which lets it tell a fact that restates
-something already written from one that says something new.
+[Forward search](#auto-forward) also uses `@auto judgement`. It looks at
+`a` in `g ⊢ a` to decide whether a derived fact states anything new.
 
-The annotation takes one or more argument names, each once, none a bound
-variable. A theory whose theorems are bare formulas needs no mark: there a
-bare unknown, such as the premise `a` of modus ponens, is what states
-nothing.
+Name at least one argument. Don't repeat names or include bound variables.
+If your theory asserts formulas directly, omit the annotation. Search
+already recognizes that a premise like `a` in modus ponens can match any
+formula.
 
 ## `@auto trigger`: forward rules from what a goal assumes
 

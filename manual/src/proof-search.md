@@ -54,10 +54,10 @@ whose hypotheses are supplied by available assertions: the lemma's own
 hypotheses (`#1`, `#2`, …) and earlier proof lines. This collection is the
 **reference pool**.
 
-To apply a rule whose hypotheses the pool does not all supply, write an
-[open goal](proof-blocks-and-lines.md#open-goals) `?` instead: its editor
-action lists the rules whose conclusions match the goal and leaves the
-missing hypotheses as new open goals.
+If you want to see which rules match even when some premises are missing,
+write `?` instead of `exact?`. The editor lists matching rules. Choose one
+to turn its missing premises into
+[open goals](proof-blocks-and-lines.md#open-goals).
 
 ## Finding a chain: `auto?`
 
@@ -110,12 +110,15 @@ line. Here `and_intro` needs proofs of `a ∧ b ⊢ b` and `a ∧ b ⊢ a`.
 placeholders in reference slots to guide a search: specify the rule you want
 and leave only the missing premises to search.
 
-Two slots may share something the line does not determine, such as the
-antecedent in `mp [auto?, auto?]`. Write the same marker, `exact?` or
-`auto?`, in each: the slots are proved together, and the code action replaces
-the whole application after `by`. A slot proved with its line this way also
-keeps to what the line leaves it, such as the part of a context that the
-rule's conclusion splits off for that premise.
+Sometimes two premises depend on the same unknown. For example,
+`mp [auto?, auto?]` needs proofs of `a` and `a → b`, but the goal gives
+only `b`. Use the same placeholder in both slots (`auto?` or `exact?`) so
+that search can choose `a` while proving both premises. The editor then
+replaces the entire application after `by`.
+
+The same principle applies when a rule divides a context among its premises.
+Search must find proofs whose contexts fit together to give the stated
+conclusion.
 
 ## Search failure diagnostics
 
@@ -123,13 +126,12 @@ When a search fails, the diagnostic explains why it stopped. **Exhausted**
 means it finished exploring the candidates available to its search
 strategies. It does not mean that the goal is unprovable. Add useful
 references, or adjust the theory's search annotations. If a limit such as the
-work **budget** or the per-pass subgoal limit (`nodes`) cut the search short, it stopped before
-finishing that exploration. The report names
-every limit it hit and suggests a retry, which
-editors also offer as a **Retry with …** code action: first the same search
-without its limit on unchosen cuts (`cuts: 1`), then one that raises the
-limits it hit together. The report also lists
-the most-tried rules, which can reveal repeated unsuccessful attempts.
+work **budget** or the **depth** cut the search short, it stopped before
+finishing that exploration. The report names every limit it hit and suggests
+a retry, which editors also offer as a **Retry with …** code action: first
+the same search without its limit on unchosen cuts (`cuts: 1`), then one that
+raises the limits it hit together. The report also lists the most-tried
+rules, which can reveal repeated unsuccessful attempts.
 
 You can allow more search work on a single line by passing parameters to
 that call:

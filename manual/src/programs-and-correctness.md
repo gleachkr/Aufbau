@@ -348,10 +348,11 @@ axiom star_ind (g: ctx) (w: world) (a: prog) (p: form):
   $ g ⊢ w : ([ ⋆ a ] p) $;
 ```
 
-`red_assign` is the Floyd assignment axiom: the box over an assignment is the
-substitution instance. Because it is a `@rewrite`, and the substitution
-operators push through the formula language by rewrites too, checking any line
-against a boxed assignment computes the weakest precondition.
+What must be true before `⟨ x ≔ e ⟩` for `p` to hold afterward? The Floyd
+assignment axiom `red_assign` gives the *weakest precondition*: replace `x`
+with `e` in `p`. For example, to end with `x = b` after assigning `b` to
+`x`, we need only `b = b`. The compiler computes this condition using
+`red_assign` and the substitution rules above, all marked `@rewrite`.
 
 Iteration is different: `star_fix` is *not* a rewrite. Its right-hand side
 mentions `[ ⋆ a ]` again, so normalizing with it would loop. Unfolding a loop
@@ -608,8 +609,10 @@ exit, the invariant holds and the guard is false: `⊤ ∧ ¬ ¬ (x = 0)`.
 `hoare_conseq` then uses classical double-negation elimination to obtain `x
 = 0`.
 
-This does not show that the loop reaches zero. We have given `pred` no
-arithmetic axioms, and the proof establishes only the state on termination.
+Why didn't we need any arithmetic? The exit test alone tells us that
+`x = 0`. Nothing in our theory even rules out `pred x = x` for every `x`.
+In that case, a run starting with `x ≠ 0` would never terminate, and the
+triple would still hold.
 
 ```aufbau-proof doc=hoare
 @@mm0
