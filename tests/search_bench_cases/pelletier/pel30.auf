@@ -1,3 +1,3 @@
 pel30
 -----
-l1: $ (∀ x (((p_f x) ∨ (p_g x)) → (¬ (p_h x)))) , (∀ x (((p_g x) → (¬ (p_i x))) → ((p_f x) ∧ (p_h x)))) ⊢ (∀ x (p_i x)) $ by auto? (new: 10)
+l1: $ (∀ x (((p_f x) ∨ (p_g x)) → (¬ (p_h x)))) , (∀ x (((p_g x) → (¬ (p_i x))) → ((p_f x) ∧ (p_h x)))) ⊢ (∀ x (p_i x)) $ by auto?

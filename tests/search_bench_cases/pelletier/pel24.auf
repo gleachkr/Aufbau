@@ -1,3 +1,3 @@
 pel24
 -----
-l1: $ (¬ (∃ x ((p_s x) ∧ (p_q x)))) , (∀ x ((p_p x) → ((p_q x) ∨ (p_r x)))) , ((¬ (∃ x (p_p x))) → (∃ y (p_q y))) , (∀ x (((p_q x) ∨ (p_r x)) → (p_s x))) ⊢ (∃ x ((p_p x) ∧ (p_r x))) $ by auto? (new: 10)
+l1: $ (¬ (∃ x ((p_s x) ∧ (p_q x)))) , (∀ x ((p_p x) → ((p_q x) ∨ (p_r x)))) , ((¬ (∃ x (p_p x))) → (∃ y (p_q y))) , (∀ x (((p_q x) ∨ (p_r x)) → (p_s x))) ⊢ (∃ x ((p_p x) ∧ (p_r x))) $ by auto?

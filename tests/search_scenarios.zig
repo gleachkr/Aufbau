@@ -439,7 +439,7 @@ pub const scenarios = [_]Scenario{
         .mm0_path = "tests/proof_cases/zermelo.mm0",
         .proof_path = "tests/search_bench_cases/nd_exists_elim_split.auf",
         .marker = "auto?",
-        .expected_replacement = "imp_intro [imp_elim [l2, ex_elim [l1, l3]]]",
+        .expected_replacement = "imp_intro [ex_elim [l1, imp_elim [l2, l3]]]",
         .generate = .{ .enabled = true },
     },
     .{
@@ -1017,7 +1017,7 @@ pub const scenarios = [_]Scenario{
     .{
         // Adversarial saturation. Mutual regeneration: `ping`/`pong` build an
         // unbounded `h`-tower. No fact of the tower states anything that was
-        // written, so saturation keeps the three in a row it allows and
+        // written, so saturation keeps the ten in a row it allows and
         // reaches a FIXPOINT (exhausted = false) rather than looping forever.
         // Goal unprovable.
         .name = "adversarial mutual regeneration auto? (stops, no result)",
@@ -1029,7 +1029,7 @@ pub const scenarios = [_]Scenario{
         .expect_result = false,
         .expected_suggestion_count = 0,
         .expect_saturation_exhausted = false,
-        .expect_derived_refs = 3,
+        .expect_derived_refs = 10,
     },
     .{
         // Adversarial saturation. Confluence: `viaA`/`viaB` derive the identical

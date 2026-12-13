@@ -1,3 +1,3 @@
 pel41
 -----
-l1: $ ∅ ⊢ ((∀ z (∃ y (∀ x ((p_f x y) ↔ ((p_f x z) ∧ (¬ (p_f x x))))))) → (¬ (∃ z (∀ x (p_f x z))))) $ by auto? (new: 10)
+l1: $ ∅ ⊢ ((∀ z (∃ y (∀ x ((p_f x y) ↔ ((p_f x z) ∧ (¬ (p_f x x))))))) → (¬ (∃ z (∀ x (p_f x z))))) $ by auto?

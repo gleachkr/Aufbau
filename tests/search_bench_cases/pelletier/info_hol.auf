@@ -1,3 +1,3 @@
 info_hol
 --------
-l1: $ ∅ ⊢ (∀ x (∃ v (∃ w (∀ y (∀ z (((p_p x) ∧ (p_q y)) → (((p_p v) ∨ (p_r w)) ∧ ((p_r z) → (p_q v))))))))) $ by auto? (new: 10)
+l1: $ ∅ ⊢ (∀ x (∃ v (∃ w (∀ y (∀ z (((p_p x) ∧ (p_q y)) → (((p_p v) ∨ (p_r w)) ∧ ((p_r z) → (p_q v))))))))) $ by auto?

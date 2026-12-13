@@ -1,3 +1,3 @@
 pel43
 -----
-l1: $ (∀ x (∀ y ((p_q x y) ↔ (∀ z ((p_f z x) ↔ (p_f z y)))))) ⊢ (∀ x (∀ y ((p_q x y) ↔ (p_q y x)))) $ by auto? (new: 10)
+l1: $ (∀ x (∀ y ((p_q x y) ↔ (∀ z ((p_f z x) ↔ (p_f z y)))))) ⊢ (∀ x (∀ y ((p_q x y) ↔ (p_q y x)))) $ by auto?

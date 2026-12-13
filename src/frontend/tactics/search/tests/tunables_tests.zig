@@ -53,7 +53,7 @@ test "search tunables apply valid params and skip invalid ones" {
 
     // `new: N` is how many new statements in a row forward saturation
     // keeps; `new: 0` is legal and keeps none.
-    try std.testing.expectEqual(@as(usize, 3), gen.forward.max_new_in_row);
+    try std.testing.expectEqual(@as(usize, 10), gen.forward.max_new_in_row);
     search_tactic.params.apply(&gen, &search_tactic.params.specs, &.{ testParam("new", 1), testParam("new", 65) });
     try std.testing.expectEqual(@as(usize, 1), gen.forward.max_new_in_row);
     search_tactic.params.apply(&gen, &search_tactic.params.specs, &.{testParam("new", 0)});

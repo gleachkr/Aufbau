@@ -1,3 +1,3 @@
 pel20
 -----
-l1: $ ∅ ⊢ ((∀ x (∀ y (∃ z (∀ w (((p_p x) ∧ (p_q y)) → ((p_r z) ∧ (p_s w))))))) → (∃ x (∃ y (((p_p x) ∧ (p_q y)) → (∃ z (p_r z)))))) $ by auto? (new: 10)
+l1: $ ∅ ⊢ ((∀ x (∀ y (∃ z (∀ w (((p_p x) ∧ (p_q y)) → ((p_r z) ∧ (p_s w))))))) → (∃ x (∃ y (((p_p x) ∧ (p_q y)) → (∃ z (p_r z)))))) $ by auto?

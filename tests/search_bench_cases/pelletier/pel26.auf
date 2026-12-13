@@ -1,3 +1,3 @@
 pel26
 -----
-l1: $ ((∃ x (p_p x)) ↔ (∃ y (p_q y))) , (∀ x (∀ y (((p_p x) ∧ (p_q y)) → ((p_r x) ↔ (p_s y))))) ⊢ ((∀ x ((p_p x) → (p_r x))) ↔ (∀ y ((p_q y) → (p_s y)))) $ by auto? (new: 10)
+l1: $ ((∃ x (p_p x)) ↔ (∃ y (p_q y))) , (∀ x (∀ y (((p_p x) ∧ (p_q y)) → ((p_r x) ↔ (p_s y))))) ⊢ ((∀ x ((p_p x) → (p_r x))) ↔ (∀ y ((p_q y) → (p_s y)))) $ by auto?

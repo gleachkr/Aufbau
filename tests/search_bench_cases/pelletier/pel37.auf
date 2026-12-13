@@ -1,3 +1,3 @@
 pel37
 -----
-l1: $ (∀ z (∃ w (∀ x (∃ y (((p_p x z) → (p_p y w)) ∧ ((p_p y z) ∧ ((p_p y w) → (∃ u (p_q u w))))))))) , (∀ x (∀ z ((¬ (p_p x z)) → (∃ y (p_q y z))))) , ((∃ x (∃ y (p_q x y))) → (∀ z (p_r z z))) ⊢ (∀ x (∃ y (p_r x y))) $ by auto? (new: 10)
+l1: $ (∀ z (∃ w (∀ x (∃ y (((p_p x z) → (p_p y w)) ∧ ((p_p y z) ∧ ((p_p y w) → (∃ u (p_q u w))))))))) , (∀ x (∀ z ((¬ (p_p x z)) → (∃ y (p_q y z))))) , ((∃ x (∃ y (p_q x y))) → (∀ z (p_r z z))) ⊢ (∀ x (∃ y (p_r x y))) $ by auto?

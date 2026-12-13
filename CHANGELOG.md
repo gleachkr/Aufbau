@@ -7,6 +7,11 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Changed
 
+- Forward saturation keeps up to ten facts in a row that state something
+  new, where it kept three: `auto?`'s `new:` parameter defaults to 10.
+  Pelletier 47 needs nine, and the Pelletier battery no longer sets
+  `new:`. Nothing else in the benchmarks changes outcome; the depth
+  benchmark does 0.002% more work.
 - The `zermelo`, `hoare` and `pratt` web demos mark their theories for
   forward search: `ax` is an `@auto trigger`, a weakening rule marked
   `@auto bridge` is added, and zermelo's eliminations are `@auto forward`.

@@ -658,11 +658,12 @@ pub const DerivedRef = struct {
 /// What ends forward saturation. A derived fact whose statement does not
 /// already occur among the pool sources is kept only while at most this
 /// many such facts come in a row on its derivation; a fact whose statement
-/// occurs starts the count again. Three is the number of layers saturation
-/// ran before it had this rule, so it keeps what that found. `auto?` takes
-/// it as its `new:` parameter.
+/// occurs starts the count again. Ten leaves room for the longest such run
+/// a benchmark proof needs (nine, in Pelletier 47); the limit is for rules
+/// that feed their own results back to themselves. `auto?` takes it as its
+/// `new:` parameter.
 pub const ForwardOptions = struct {
-    max_new_in_row: usize = 3,
+    max_new_in_row: usize = 10,
 };
 
 /// Branch-shared pool of derived refs plus the metavariable store their

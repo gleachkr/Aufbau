@@ -1,3 +1,3 @@
 pel17
 -----
-l1: $ ∅ ⊢ (((s_p ∧ (s_q → s_r)) → s_s) ↔ (((¬ s_p) ∨ (s_q ∨ s_s)) ∧ ((¬ s_p) ∨ ((¬ s_r) ∨ s_s)))) $ by auto? (new: 10)
+l1: $ ∅ ⊢ (((s_p ∧ (s_q → s_r)) → s_s) ↔ (((¬ s_p) ∨ (s_q ∨ s_s)) ∧ ((¬ s_p) ∨ ((¬ s_r) ∨ s_s)))) $ by auto?

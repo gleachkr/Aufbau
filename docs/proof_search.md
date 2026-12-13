@@ -720,12 +720,12 @@ new statement, where a connective over formulas (`p ∧ q`) is. A formula
 here is anything of a `provable` sort, or of the sort a marked judgement
 states (see [`@auto judgement`](#auto-judgement--say-what-the-turnstile-states)).
 A fact that states
-something else is kept too, but only three such facts may follow one
+something else is kept too, but only ten such facts may follow one
 another: the next fact on that derivation must state something that
 occurs, and the count then starts again. So a rule that feeds its own new
 results back to itself, such as an induction step applied to ever larger
-terms, stops after three rounds, where elimination steps through what was
-written do not stop at all. The three is `auto?`'s `new:` parameter:
+terms, stops after ten rounds, where elimination steps through what was
+written do not stop at all. The ten is `auto?`'s `new:` parameter:
 `auto? (new: 1)` allows one such fact at a time, `auto? (new: 0)` none.
 
 Forward saturation is charged to the same work budget as the rest of the
@@ -809,7 +809,7 @@ through the theory's weakening rule, marked
 A theory wants `@auto judgement` beside this mark. The test on what a fact
 says takes `g ⊢ p` to state `p` only under the judgement mark; without it
 nearly every fact that comes of an assumption states something new, and
-saturation stops after three of them.
+saturation stops after ten of them.
 
 The pattern must be an application, not a lone binder or `_`. A term's
 arguments must be of the sorts the term takes, a binder named must be one
