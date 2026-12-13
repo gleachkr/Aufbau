@@ -126,7 +126,14 @@ axiom nd_congr (G H: ctx) (p q: wff):
 -- Primitive logical natural-deduction rules
 -- --------------------------------------------------------------------------
 
+--| @auto trigger (hyp p)
 axiom ax (G: ctx) (p: wff): $ G , p ⊢ p $;
+
+-- Weakening. Admissible (it is built into `ax`), but not derivable as a
+-- single rule. Search uses it to close a goal with a fact that follows from
+-- some of the goal's assumptions.
+--| @auto bridge
+axiom weaken (G H: ctx) (p: wff): $ G ⊢ p $ > $ G , H ⊢ p $;
 
 axiom imp_intro (G: ctx) (p q: wff):
   $ G , p ⊢ q $ > $ G ⊢ p → q $;

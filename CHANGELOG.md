@@ -3,6 +3,17 @@
 This file records notable user-facing changes to Aufbau. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- The `zermelo`, `hoare` and `pratt` web demos mark their theories for
+  forward search: `ax` is an `@auto trigger`, a weakening rule marked
+  `@auto bridge` is added, and zermelo's eliminations are `@auto forward`.
+  A lone `auto?` now proves 138 of zermelo's theorems instead of 119, 14 of
+  hoare's instead of 11 and 11 of pratt's instead of 8, and searches with
+  fewer steps.
+
 ## [0.0.21] - 2026-12-12
 
 ### Added

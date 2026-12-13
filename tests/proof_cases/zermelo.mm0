@@ -123,20 +123,30 @@ axiom nd_congr (G H: ctx) (p q: wff):
 -- Primitive logical natural-deduction rules
 -- --------------------------------------------------------------------------
 
+--| @auto trigger (hyp p)
 axiom ax (G: ctx) (p: wff): $ G , p ⊢ p $;
+
+-- Weakening. Admissible (it is built into `ax`), but not derivable as a
+-- single rule. Search uses it to close a goal with a fact that follows from
+-- some of the goal's assumptions.
+--| @auto bridge
+axiom weaken (G H: ctx) (p: wff): $ G ⊢ p $ > $ G , H ⊢ p $;
 
 axiom imp_intro (G: ctx) (p q: wff):
   $ G , p ⊢ q $ > $ G ⊢ p → q $;
 
+--| @auto forward
 axiom imp_elim (G H: ctx) (p q: wff):
   $ G ⊢ p → q $ > $ H ⊢ p $ > $ G , H ⊢ q $;
 
 axiom and_intro (G H: ctx) (p q: wff):
   $ G ⊢ p $ > $ H ⊢ q $ > $ G , H ⊢ p ∧ q $;
 
+--| @auto forward
 axiom and_elim_l (G: ctx) (p q: wff):
   $ G ⊢ p ∧ q $ > $ G ⊢ p $;
 
+--| @auto forward
 axiom and_elim_r (G: ctx) (p q: wff):
   $ G ⊢ p ∧ q $ > $ G ⊢ q $;
 
@@ -146,6 +156,7 @@ axiom or_intro_l (G: ctx) (p q: wff):
 axiom or_intro_r (G: ctx) (p q: wff):
   $ G ⊢ q $ > $ G ⊢ p ∨ q $;
 
+--| @auto forward
 axiom or_elim (G H K: ctx) (p q r: wff):
   $ G ⊢ p ∨ q $ > $ H , p ⊢ r $ > $ K , q ⊢ r $ >
   $ G , H , K ⊢ r $;
@@ -153,15 +164,18 @@ axiom or_elim (G H K: ctx) (p q r: wff):
 axiom bi_intro (G H: ctx) (p q: wff):
   $ G ⊢ p → q $ > $ H ⊢ q → p $ > $ G , H ⊢ p ↔ q $;
 
+--| @auto forward
 axiom bi_elim_l (G H: ctx) (p q: wff):
   $ G ⊢ p ↔ q $ > $ H ⊢ p $ > $ G , H ⊢ q $;
 
+--| @auto forward
 axiom bi_elim_r (G H: ctx) (p q: wff):
   $ G ⊢ p ↔ q $ > $ H ⊢ q $ > $ G , H ⊢ p $;
 
 axiom not_intro (G: ctx) (p: wff):
   $ G , p ⊢ ⊥ $ > $ G ⊢ ¬ p $;
 
+--| @auto forward
 axiom not_elim (G H: ctx) (p: wff):
   $ G ⊢ ¬ p $ > $ H ⊢ p $ > $ G , H ⊢ ⊥ $;
 
@@ -192,6 +206,7 @@ axiom ex_intro {x: set} (G: ctx) (t: set x) (p: wff x):
 
 --| @freshen H x
 --| @freshen c x
+--| @auto forward
 axiom ex_elim {x: set} (G: ctx x) (H: ctx) (p: wff x) (c: wff):
   $ G ⊢ ∃ x p $ > $ H , p ⊢ c $ > $ G , H ⊢ c $;
 
