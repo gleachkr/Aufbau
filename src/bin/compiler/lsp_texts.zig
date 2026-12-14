@@ -1,15 +1,16 @@
 //! The texts of the files the language server's units are built from, one
 //! copy of each file however many units read it. A unit holds each of its
 //! files' texts until it is dropped; a text is freed once no unit holds it.
-//! An open document's text is keyed by its version, a file read from disk by
-//! its mtime: a unit built while either is unchanged shares the text earlier
-//! units read.
+//! An open document's text is keyed by its version, any other file by its
+//! stamp (`Files`): a unit built while either is unchanged shares the text
+//! earlier units read.
 //!
 //! Every unit releases what it holds: the one kept for a root when it is
 //! dropped (`UnitState.destroy`), the one the analysis of a lone `.mm0`
 //! joins when that analysis ends. Those are the only units: code that keeps
 //! a unit anywhere else has to hold its texts too.
 const std = @import("std");
+const Files = @import("lsp/files.zig").Files;
 
 const Allocator = std.mem.Allocator;
 
@@ -18,9 +19,9 @@ pub const FileText = struct {
     path: []const u8,
     /// Owned.
     text: []const u8,
-    /// The open document's version, or null for a file read from disk.
+    /// The open document's version, or null for a file read from `Files`.
     version: ?i32,
-    /// The mtime of a file read from disk, or null for an open document.
+    /// The stamp of a file read from `Files`, or null for an open document.
     mtime: ?i128,
     /// How many units hold this text.
     holders: usize,
@@ -58,28 +59,16 @@ pub const FileTexts = struct {
         return self.add(path, owned, version, null);
     }
 
-    /// The text of the file at `path` on disk, held for the caller. It is
-    /// read only when its mtime differs from that of the text last read.
-    pub fn disk(self: *FileTexts, io: std.Io, path: []const u8) !*FileText {
-        const file = try std.Io.Dir.cwd().openFile(io, path, .{});
-        defer file.close(io);
-        const stat = try file.stat(io);
-        const mtime = stat.mtime.nanoseconds;
+    /// The text of the file at `path` in `files`, held for the caller. It is
+    /// read only when its stamp differs from that of the text last read.
+    pub fn disk(self: *FileTexts, files: Files, path: []const u8) !*FileText {
+        const stamp = files.stamp(path) orelse return error.FileNotFound;
         if (self.latest.get(path)) |known| {
-            if (known.mtime == mtime) return hold(known);
+            if (known.mtime == stamp) return hold(known);
         }
-        var buffer: [4096]u8 = undefined;
-        var reader = file.reader(io, &buffer);
-        // The extra byte is for the read that finds the end.
-        var text = try std.ArrayList(u8).initCapacity(self.allocator, @intCast(stat.size + 1));
-        errdefer text.deinit(self.allocator);
-        reader.interface.appendRemaining(self.allocator, &text, .unlimited) catch |err| switch (err) {
-            error.ReadFailed => return reader.err.?,
-            else => |e| return e,
-        };
-        const owned = try text.toOwnedSlice(self.allocator);
-        errdefer self.allocator.free(owned);
-        return self.add(path, owned, null, mtime);
+        const contents = try files.read(self.allocator, path);
+        errdefer self.allocator.free(contents.text);
+        return self.add(path, contents.text, null, contents.stamp);
     }
 
     /// Let go of a text `document` or `disk` gave.

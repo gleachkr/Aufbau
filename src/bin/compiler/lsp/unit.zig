@@ -12,6 +12,7 @@ const uris = @import("./uris.zig");
 
 const FileText = lsp_texts.FileText;
 const FileTexts = lsp_texts.FileTexts;
+const Files = @import("./files.zig").Files;
 const Imports = mm0.Imports;
 const LspIndex = mm0.Frontend.LspIndex;
 const Search = mm0.CompilerSupport.Search;
@@ -76,12 +77,12 @@ pub const UnitLookup = struct {
     state: NavigationDocumentState,
 
     /// Opening, changing or closing a document drops every unit that looked
-    /// it up (`dropUnitsOf`), so only what was read from disk is checked
+    /// it up (`dropUnitsOf`), so only what was read from `files` is checked
     /// here.
-    pub fn stands(lookup: UnitLookup, io: std.Io) bool {
+    pub fn stands(lookup: UnitLookup, files: Files) bool {
         const state = lookup.state;
         return state.version != null or
-            state.mtime == fileMtime(io, lookup.path);
+            state.mtime == files.stamp(lookup.path);
     }
 };
 
@@ -286,15 +287,15 @@ pub const Unit = struct {
     }
 };
 
-/// Where a join finds its files: the open documents first, then the disk.
+/// Where a join finds its files: the open documents first, then `files`.
 pub const Sources = struct {
     docs: *const std.StringHashMapUnmanaged(OpenDocument),
     texts: *FileTexts,
-    io: std.Io,
+    files: Files,
 
     /// The file at `path` (named `uri`) as a unit file, its text held from
-    /// `texts`: an open document first (unsaved edits count), else the disk
-    /// copy. Names are copied into `arena`.
+    /// `texts`: an open document first (unsaved edits count), else the copy
+    /// in `files`. Names are copied into `arena`.
     fn hold(
         self: Sources,
         arena: std.mem.Allocator,
@@ -304,7 +305,7 @@ pub const Sources = struct {
         const text = if (self.docs.get(uri)) |doc|
             try self.texts.document(path, doc.text, doc.version)
         else
-            try self.texts.disk(self.io, path);
+            try self.texts.disk(self.files, path);
         errdefer self.texts.release(text);
         return .{
             .file = .{
@@ -318,11 +319,11 @@ pub const Sources = struct {
         };
     }
 
-    /// Does `path` name an open document or a readable file?
+    /// Does `path` name an open document or a file in `files`?
     pub fn exists(self: Sources, arena: std.mem.Allocator, path: []const u8) bool {
         const uri = pathToUri(arena, path) catch return false;
         if (self.docs.contains(uri)) return true;
-        return fileOpens(self.io, path);
+        return self.files.stamp(path) != null;
     }
 };
 
@@ -511,16 +512,3 @@ const UnitLoader = struct {
         return .{ .key = file.path, .text = file.text };
     }
 };
-
-/// The mtime of the file at `path`; null when there is none.
-fn fileMtime(io: std.Io, path: []const u8) ?i128 {
-    const stat = std.Io.Dir.cwd().statFile(io, path, .{}) catch return null;
-    return stat.mtime.nanoseconds;
-}
-
-/// Can `path` be opened for reading? Checked without reading the contents.
-fn fileOpens(io: std.Io, path: []const u8) bool {
-    const file = std.Io.Dir.cwd().openFile(io, path, .{}) catch return false;
-    file.close(io);
-    return true;
-}

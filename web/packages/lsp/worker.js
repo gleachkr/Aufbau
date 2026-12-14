@@ -12,7 +12,7 @@
 //
 // Protocol (main thread <-> worker):
 //   main -> worker: { type: "send", message } | { type: "reset" }
-//                 | { type: "locale", locale }
+//                 | { type: "locale", locale } | { type: "files", files }
 //   worker -> main: { type: "ready" } | { type: "message", message }
 //                 | { type: "error", error }
 
@@ -37,6 +37,9 @@ function handle(data) {
       break;
     case "locale":
       server.setLocale(data.locale);
+      break;
+    case "files":
+      server.setFiles(data.files);
       break;
   }
 }

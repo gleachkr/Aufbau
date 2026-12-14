@@ -172,9 +172,39 @@ const output = lsp.process({
 const response = output.map(JSON.parse).find((message) => message.id === 1);
 assert.ok(response?.result?.capabilities, "LSP initialization failed");
 
+lsp.process({ jsonrpc: "2.0", method: "initialized", params: {} });
+
+// A library no document holds is read from the files the host gives the
+// server, as from a disk.
+lsp.setFiles([
+  {
+    path: "/held/lib.mm0",
+    text: "provable sort wff;\nterm top: wff;\naxiom top_i: $ top $;\n",
+    version: 1,
+  },
+]);
+const heldOutput = [];
+for (const [uri, text] of [
+  ["file:///held/main.mm0", 'import "lib.mm0";\ntheorem main: $ top $;\n'],
+  ["file:///held/main.auf", "main\n----\nl1: $ top $ by top_i []\n"],
+]) {
+  heldOutput.push(...lsp.process({
+    jsonrpc: "2.0",
+    method: "textDocument/didOpen",
+    params: { textDocument: { uri, languageId: "aufbau", version: 1, text } },
+  }));
+}
+const heldDiagnostics = heldOutput
+  .map(JSON.parse)
+  .filter((message) => message.method === "textDocument/publishDiagnostics")
+  .flatMap((message) => message.params.diagnostics);
+assert.deepEqual(heldDiagnostics, [], JSON.stringify(heldDiagnostics));
+assert.throws(
+  () => lsp.setFiles([{ path: "/held/x.mm0", text: "", version: -1 }]),
+  TypeError,
+);
 // The search tactics are offered wherever a rule name is, and they survive the
 // server's applicable-rule filter — no rule filter can vouch for a placeholder.
-lsp.process({ jsonrpc: "2.0", method: "initialized", params: {} });
 const ruleLine = "l1: $ p $ by auto?";
 for (const [uri, languageId, text] of [
   [

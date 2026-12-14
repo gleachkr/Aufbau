@@ -21,6 +21,18 @@ extern "env" fn lsp_write(ptr: [*]const u8, len: u32) void;
 /// The host's monotonic clock, in milliseconds (`performance.now()`).
 extern "env" fn lsp_clock_ms() f64;
 
+/// The version the host gives the file at `path`, negative when it has none.
+extern "env" fn lsp_file_version(path_ptr: [*]const u8, path_len: u32) f64;
+
+/// Copy the start of the file at `path` into `dest`; returns the file's
+/// whole length, negative when the host has no such file.
+extern "env" fn lsp_file_read(
+    path_ptr: [*]const u8,
+    path_len: u32,
+    dest_ptr: [*]u8,
+    dest_len: u32,
+) i32;
+
 var lsp_handler: compiler_lsp.Handler = undefined;
 var lsp_handler_initialized = false;
 var browser_transport: BrowserTransport = .{};
@@ -36,6 +48,7 @@ pub export fn process_lsp_message(message_ptr: u32, message_len: u32) u32 {
             &browser_transport.transport,
             .serial,
         );
+        lsp_handler.files = .{ .host = host_files };
         lsp_handler_initialized = true;
     }
 
@@ -79,6 +92,33 @@ const browser_vtable: std.Io.VTable = vtable: {
 
 fn browserNow(_: ?*anyopaque, _: std.Io.Clock) std.Io.Timestamp {
     return .{ .nanoseconds = @intFromFloat(lsp_clock_ms() * std.time.ns_per_ms) };
+}
+
+/// The files the page holds (`LspServer.setFiles`), which stand for the
+/// disk: imports and includes no editor has open are read from them.
+const host_files: compiler_lsp.Files.Host = .{
+    .context = null,
+    .stampFn = hostFileStamp,
+    .readFn = hostFileRead,
+};
+
+fn hostFileStamp(_: ?*anyopaque, path: []const u8) ?i128 {
+    const version = lsp_file_version(path.ptr, @intCast(path.len));
+    if (version < 0) return null;
+    return @intFromFloat(version);
+}
+
+fn hostFileRead(
+    _: ?*anyopaque,
+    text_allocator: std.mem.Allocator,
+    path: []const u8,
+) compiler_lsp.Files.ReadError![]u8 {
+    var empty: [0]u8 = .{};
+    const len = lsp_file_read(path.ptr, @intCast(path.len), &empty, 0);
+    if (len < 0) return error.FileNotFound;
+    const text = try text_allocator.alloc(u8, @intCast(len));
+    _ = lsp_file_read(path.ptr, @intCast(path.len), text.ptr, @intCast(text.len));
+    return text;
 }
 
 /// Freestanding has no working directory for `std.Io.Dir.cwd()` to name; the

@@ -218,6 +218,59 @@ test "LSP re-analyses an importer when the file it could not find is opened" {
     }
 }
 
+/// Files a test holds for the server in place of a disk, as the browser
+/// page does: one library at `path`.
+const HeldLibrary = struct {
+    path: []const u8,
+    text: []const u8,
+    version: i128,
+
+    fn files(self: *HeldLibrary) lsp_server.Files {
+        return .{ .host = .{ .context = self, .stampFn = stamp, .readFn = read } };
+    }
+
+    fn stamp(context: ?*anyopaque, path: []const u8) ?i128 {
+        const self: *HeldLibrary = @ptrCast(@alignCast(context.?));
+        return if (std.mem.eql(u8, path, self.path)) self.version else null;
+    }
+
+    fn read(
+        context: ?*anyopaque,
+        allocator: std.mem.Allocator,
+        path: []const u8,
+    ) lsp_server.Files.ReadError![]u8 {
+        const self: *HeldLibrary = @ptrCast(@alignCast(context.?));
+        if (!std.mem.eql(u8, path, self.path)) return error.FileNotFound;
+        return allocator.dupe(u8, self.text);
+    }
+};
+
+test "LSP reads an import no document holds from the host's files" {
+    const mm0_uri = "file:///held/main.mm0";
+    const proof_uri = "file:///held/main.auf";
+    var library: HeldLibrary = .{
+        .path = "/held/lib.mm0",
+        .text = lsp_import_lib_text,
+        .version = 1,
+    };
+
+    var session: Session = undefined;
+    session.initSerial();
+    defer session.deinit();
+    session.handler.files = library.files();
+
+    try session.open(mm0_uri, lsp_import_main_text);
+    try session.open(proof_uri, lsp_import_proof_text);
+    try std.testing.expect(session.transport.lastPublishedNone(proof_uri));
+    try std.testing.expect(session.transport.lastPublishedNone(mm0_uri));
+
+    // The library loses its axiom, under a new version.
+    library.text = "provable sort wff;\nterm top: wff;\n";
+    library.version = 2;
+    try session.change(proof_uri, 2, lsp_import_proof_text);
+    try std.testing.expect(session.transport.published(proof_uri, "top_i"));
+}
+
 test "LSP reports an unresolved import on its statement and keeps going" {
     const mm0_uri = "file:///tmp/lsp-import-missing/main.mm0";
     const mm0_text =

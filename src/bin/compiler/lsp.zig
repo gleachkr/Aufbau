@@ -5,6 +5,7 @@ const lsp = @import("lsp");
 const mm0 = @import("mm0");
 const Input = @import("./lsp_input.zig").Input;
 const lsp_texts = @import("./lsp_texts.zig");
+pub const Files = @import("./lsp/files.zig").Files;
 const FileTexts = lsp_texts.FileTexts;
 const client = @import("./lsp/client.zig");
 const uri_names = @import("./lsp/uris.zig");
@@ -169,6 +170,9 @@ pub const Handler = struct {
     transport: *lsp.Transport,
     host: Host,
     docs: std.StringHashMapUnmanaged(OpenDocument),
+    /// Where the files no editor has open are read: the disk unless the
+    /// host gives its own (the browser's does).
+    files: Files,
     /// The file texts units are built from, one copy of each across them.
     texts: FileTexts,
     /// The unit joined for each root, keyed by the root's `.mm0` URI
@@ -227,6 +231,7 @@ pub const Handler = struct {
             .transport = transport,
             .host = host,
             .docs = .empty,
+            .files = .{ .disk = io },
             .texts = FileTexts.init(allocator),
             .units = .empty,
             .reports = .empty,
@@ -244,7 +249,7 @@ pub const Handler = struct {
 
     /// Where this handler's units find their files.
     pub fn sources(self: *Handler) unit_mod.Sources {
-        return .{ .docs = &self.docs, .texts = &self.texts, .io = self.io };
+        return .{ .docs = &self.docs, .texts = &self.texts, .files = self.files };
     }
 
     pub fn deinit(self: *Handler) void {
@@ -1200,7 +1205,7 @@ pub const Handler = struct {
         const state = self.units.get(roots.mm0_uri) orelse return null;
         if (!std.mem.eql(u8, state.proof_uri, roots.proof_uri)) return null;
         for (state.unit.lookups) |lookup| {
-            if (!lookup.stands(self.io)) return null;
+            if (!lookup.stands(self.files)) return null;
         }
         return state;
     }

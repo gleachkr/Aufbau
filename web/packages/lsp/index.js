@@ -21,14 +21,48 @@ export class LspServer {
     this.subscribers = new Set();
     // Where the message being handled sends what the server writes.
     this.writing = null;
+    // The files the server reads in place of a disk (`setFiles`): path ->
+    // { bytes, version }.
+    this.files = new Map();
     this.imports = {
       env: {
         lsp_write: (ptr, len) => {
           this.writing?.(readText(this.exports, ptr, len));
         },
         lsp_clock_ms: () => performance.now(),
+        lsp_file_version: (ptr, len) => {
+          const file = this.files.get(readText(this.exports, ptr, len));
+          return file ? file.version : -1;
+        },
+        lsp_file_read: (ptr, len, dest, destLen) => {
+          const file = this.files.get(readText(this.exports, ptr, len));
+          if (!file) return -1;
+          const count = Math.min(file.bytes.length, destLen >>> 0);
+          new Uint8Array(this.exports.memory.buffer, dest >>> 0, count)
+            .set(file.bytes.subarray(0, count));
+          return file.bytes.length;
+        },
       },
     };
+  }
+
+  // Give the server files it reads as from a disk: imports and includes
+  // that no open document answers. Each entry is `{ path, text, version }`
+  // with `path` the URI's path (`file:///lib/a.mm0` is `/lib/a.mm0`) and
+  // `version` a non-negative integer to raise whenever `text` changes; a
+  // `text` of null removes the file. The server reads a file again when
+  // its version has changed, the next time it joins a root that uses it.
+  setFiles(files) {
+    for (const { path, text, version } of files) {
+      if (text === null) {
+        this.files.delete(path);
+        continue;
+      }
+      if (!Number.isSafeInteger(version) || version < 0) {
+        throw new TypeError(`file version must be a non-negative integer: ${path}`);
+      }
+      this.files.set(path, { bytes: encodeText(text), version });
+    }
   }
 
   attach(instance) {
@@ -176,6 +210,11 @@ export class WorkerLspServer {
 
   setLocale(locale) {
     this.worker.postMessage({ type: "locale", locale: String(locale) });
+  }
+
+  // `LspServer.setFiles`, in the worker.
+  setFiles(files) {
+    this.worker.postMessage({ type: "files", files });
   }
 
   emit(message) {

@@ -1544,6 +1544,12 @@ page while the check runs. `web/packages/lsp/` offers a directly called
 server and a browser Web Worker transport. Requests execute synchronously
 inside the worker, so the page remains responsive.
 
+The files no editor has open are read through `Files` (`src/bin/compiler/lsp/files.zig`):
+the disk for the native server, and for the browser's the files the page
+holds (`LspServer.setFiles`, through `env.lsp_file_version` and
+`env.lsp_file_read`). Each file has a stamp, its mtime or the page's
+version, and a unit stands while every file it read keeps its stamp.
+
 The handler's tests (`src/bin/compiler/tests/`) drive it through a
 `Session` (`lsp_support.zig`) that opens, changes and closes documents and
 settles pending analyses as the native server would, one file per area:

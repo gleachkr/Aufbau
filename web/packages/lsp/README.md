@@ -68,6 +68,24 @@ open documents, relative to the importing document's URI. So, for example, an
 `file:///aufbau-editor/prelude.mm0`. A proof file pairs with the theory
 file at the corresponding path.
 
+An import that no open document answers is read from the files given with
+`setFiles`, which stand in for a disk. Each open document is checked as a
+root with everything it imports and includes, so open only the files being
+edited and give the rest this way:
+
+```js
+server.setFiles([
+  { path: "/aufbau-editor/prelude.mm0", text: preludeText, version: 1 },
+]);
+```
+
+`path` is the URI's path, and `version` a non-negative integer to raise
+whenever `text` changes: the server reads a file again when its version has
+changed, the next time it checks a root that uses it. A change to such a
+file does not by itself start a check. A `text` of `null` removes the file.
+`WorkerLspServer` has the same `setFiles`, which copies the files into the
+worker.
+
 ## Loading from a CDN
 
 The package works as a plain `<script type="importmap">` entry — no bundler and

@@ -7,6 +7,12 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Added
 
+- The browser language server reads imports and includes that no open
+  document answers from files the page gives it (`setFiles` on
+  `LspServer` and `WorkerLspServer`), as the native server reads them from
+  disk. A page can open only the files being edited: opening one theory
+  file deep in Lean0's library takes 191 MB this way, where opening it
+  with the 77 files it imports went past 4 GB.
 - `compileFiles` in `@aufbau/compiler` returns the joined theory the MMB
   was built from (`joinedMm0`) on success, so a page can verify a
   multi-file MMB with `@aufbau/verifier`.
