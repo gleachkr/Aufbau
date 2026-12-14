@@ -5,6 +5,17 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ## [Unreleased]
 
+### Added
+
+- The browser language server reports a long check's progress, as the
+  native one does: with a client that shows work-done progress, a check
+  that runs longer than a second reports the file it is in and how much of
+  the proof text it has done. Each message the server writes reaches the
+  page as it is written, not when the message that caused it is handled.
+  `LspServer.send` hands each to the subscribers as it arrives. A host that
+  instantiates `lsp.wasm` itself passes `new LspServer().imports` and
+  `attach`es the instance; `loadLspServer` no longer takes `instance`.
+
 ### Changed
 
 - Forward saturation keeps up to ten facts in a row that state something

@@ -38,6 +38,20 @@ pub const TestTransport = struct {
         return false;
     }
 
+    /// Fail unless messages holding each of `needles` were written in
+    /// that order.
+    pub fn expectInOrder(self: *const TestTransport, needles: []const []const u8) !void {
+        var next: usize = 0;
+        for (self.messages[0..self.message_count]) |message| {
+            if (next == needles.len) break;
+            if (std.mem.containsAtLeast(u8, message, 1, needles[next])) next += 1;
+        }
+        if (next != needles.len) {
+            std.debug.print("no message holds {s} after the earlier ones\n", .{needles[next]});
+            return error.TestExpectedEqual;
+        }
+    }
+
     /// Whether an empty diagnostics set was published for `uri`.
     pub fn publishedNone(transport: *const TestTransport, uri: []const u8) bool {
         for (transport.messages[0..transport.message_count]) |message| {

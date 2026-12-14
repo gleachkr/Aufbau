@@ -11,11 +11,29 @@ import {
 export const defaultWasmUrl = new URL("./lsp.wasm", import.meta.url);
 export const defaultWorkerUrl = new URL("./worker.js", import.meta.url);
 
+// The server hands each message to the host as it writes it
+// (`env.lsp_write`), so a long check's progress arrives while the check runs.
+// `imports` are the functions the wasm needs; a caller that instantiates it
+// itself passes them and then `attach`es the instance.
 export class LspServer {
-  constructor(instance) {
-    this.instance = instance;
-    this.exports = instance.exports;
+  constructor() {
+    this.exports = null;
     this.subscribers = new Set();
+    // Where the message being handled sends what the server writes.
+    this.writing = null;
+    this.imports = {
+      env: {
+        lsp_write: (ptr, len) => {
+          this.writing?.(readText(this.exports, ptr, len));
+        },
+        lsp_clock_ms: () => performance.now(),
+      },
+    };
+  }
+
+  attach(instance) {
+    this.exports = instance.exports;
+    return this;
   }
 
   subscribe(handler) {
@@ -26,29 +44,47 @@ export class LspServer {
     this.subscribers.delete(handler);
   }
 
+  // Handle `message`, handing each message the server writes to the
+  // subscribers as it is written. Returns them all.
   send(message) {
-    const messages = this.process(message);
-    for (const output of messages) {
-      this.emit(output);
-    }
-    return messages;
+    return this.handle(message, (output) => this.emit(output));
   }
 
+  // Handle `message` and return what the server wrote, telling no one.
   process(message) {
+    return this.handle(message, null);
+  }
+
+  handle(message, onWrite) {
+    // A subscriber that sends from inside a write would re-enter the wasm.
+    if (this.writing) throw new Error("LSP server is busy with a message");
     const inputText = typeof message === "string"
       ? message
       : JSON.stringify(message);
+    const written = [];
+    // A subscriber's error would unwind the wasm halfway through the
+    // message; it is thrown once the message is handled instead.
+    let failure = null;
     return withInputs(this.exports, [encodeText(inputText)], (input) => {
-      const ok = this.exports.process_lsp_message(input.ptr, input.len);
-      const output = readText(
-        this.exports,
-        this.exports.result_lsp_ptr(),
-        this.exports.result_lsp_len(),
-      );
-      if (!ok && output.length === 0) {
+      this.writing = (output) => {
+        written.push(output);
+        try {
+          onWrite?.(output);
+        } catch (error) {
+          failure ??= { error };
+        }
+      };
+      let ok;
+      try {
+        ok = this.exports.process_lsp_message(input.ptr, input.len);
+      } finally {
+        this.writing = null;
+      }
+      if (failure) throw failure.error;
+      if (!ok && written.length === 0) {
         throw new Error("LSP message failed");
       }
-      return output.split("\n").filter((line) => line.length !== 0);
+      return written;
     });
   }
 
@@ -70,8 +106,15 @@ export class LspServer {
 }
 
 export async function loadLspServer(options = {}) {
-  const instance = await instantiateWasm(options, defaultWasmUrl);
-  const server = new LspServer(instance);
+  if (options.instance) {
+    throw new Error(
+      "loadLspServer cannot wire a ready instance: instantiate lsp.wasm " +
+        "with `new LspServer().imports` and `attach` it",
+    );
+  }
+  const server = new LspServer();
+  const imports = { ...options.imports, env: server.imports.env };
+  server.attach(await instantiateWasm({ ...options, imports }, defaultWasmUrl));
   if (options.locale) server.setLocale(options.locale);
   return server;
 }

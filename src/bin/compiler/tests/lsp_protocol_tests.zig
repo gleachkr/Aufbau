@@ -626,6 +626,35 @@ test "LSP serial host analyses a change before the next message" {
     try std.testing.expect(session.transport.published(proof_uri, "nope"));
 }
 
+test "LSP serial host shows a check's progress while it runs" {
+    const mm0_uri = "file:///tmp/lsp-serial-progress.mm0";
+    const proof_uri = "file:///tmp/lsp-serial-progress.auf";
+    const proof_text =
+        \\main
+        \\----
+        \\l1: $ top $ by nope []
+    ;
+
+    var session: Session = undefined;
+    session.initSerial();
+    defer session.deinit();
+    _ = session.handler.initialize(session.arena(), .{
+        .capabilities = .{ .window = .{ .workDoneProgress = true } },
+    });
+    session.handler.progress_delay_ns = 0;
+
+    try session.open(mm0_uri, lsp_search_mm0_text);
+    session.transport.clearMessages();
+    try session.open(proof_uri, proof_text);
+    // Begun before the diagnostics are published and ended after.
+    try session.transport.expectInOrder(&.{
+        "\"window/workDoneProgress/create\"",
+        "\"kind\":\"begin\"",
+        proof_uri,
+        "\"kind\":\"end\"",
+    });
+}
+
 test "LSP diagnostic on a stray non-ASCII character covers the whole character" {
     const mm0_uri = "file:///tmp/lsp-stray-unicode.mm0";
     const proof_uri = "file:///tmp/lsp-stray-unicode.auf";

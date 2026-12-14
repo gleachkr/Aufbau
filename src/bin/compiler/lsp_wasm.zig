@@ -6,7 +6,6 @@ const compiler_lsp = @import("./lsp.zig");
 const host = @import("./wasm_host.zig");
 const allocator = host.allocator;
 const ptrToConstSlice = host.ptrToConstSlice;
-const slicePtr = host.slicePtr;
 
 // The host's `alloc`, `free` and `set_locale` are this module's exports too.
 comptime {
@@ -15,13 +14,21 @@ comptime {
     _ = &host.set_locale;
 }
 
-var result_lsp: []u8 = &.{};
+/// Hand the host one message the server wrote, as it is written: a check
+/// that runs long reports its progress while it runs.
+extern "env" fn lsp_write(ptr: [*]const u8, len: u32) void;
+
+/// The host's monotonic clock, in milliseconds (`performance.now()`).
+extern "env" fn lsp_clock_ms() f64;
+
 var lsp_handler: compiler_lsp.Handler = undefined;
 var lsp_handler_initialized = false;
 var browser_transport: BrowserTransport = .{};
 
+/// Handle one message, handing what the server writes to `lsp_write`.
+/// Returns 0 when the message could not be handled; the host has then
+/// been handed a JSON-RPC error.
 pub export fn process_lsp_message(message_ptr: u32, message_len: u32) u32 {
-    clearLspResult();
     if (!lsp_handler_initialized) {
         lsp_handler = compiler_lsp.Handler.init(
             allocator,
@@ -32,7 +39,8 @@ pub export fn process_lsp_message(message_ptr: u32, message_len: u32) u32 {
         lsp_handler_initialized = true;
     }
 
-    browser_transport.reset(ptrToConstSlice(message_ptr, message_len));
+    browser_transport.input = ptrToConstSlice(message_ptr, message_len);
+    browser_transport.consumed = false;
     lsp.basic_server.run(
         browser_io,
         allocator,
@@ -42,44 +50,36 @@ pub export fn process_lsp_message(message_ptr: u32, message_len: u32) u32 {
     ) catch |err| switch (err) {
         error.EndOfStream => {},
         else => {
-            writeLspError(err) catch clearLspResult();
+            writeLspError(err);
             return 0;
         },
-    };
-
-    result_lsp = allocator.dupe(u8, browser_transport.output.items) catch {
-        clearLspResult();
-        return 0;
     };
     return 1;
 }
 
 pub export fn reset_lsp_server() void {
-    clearLspResult();
-    browser_transport.deinit();
+    browser_transport = .{};
     if (lsp_handler_initialized) {
         lsp_handler.deinit();
         lsp_handler_initialized = false;
     }
 }
 
-pub export fn result_lsp_ptr() u32 {
-    return slicePtr(result_lsp);
-}
-
-pub export fn result_lsp_len() u32 {
-    return @intCast(result_lsp.len);
-}
-
-fn clearLspResult() void {
-    if (result_lsp.len != 0) allocator.free(result_lsp);
-    result_lsp = &.{};
-}
-
 /// The browser host does no I/O of its own: messages arrive and leave
 /// through `BrowserTransport`, and the handler's disk reads get
-/// FileNotFound from `std.Io.failing`.
-const browser_io = std.Io.failing;
+/// FileNotFound from `std.Io.failing`. Its clock is the host's, which
+/// times a check's progress.
+const browser_io: std.Io = .{ .userdata = null, .vtable = &browser_vtable };
+
+const browser_vtable: std.Io.VTable = vtable: {
+    var vtable = std.Io.failing.vtable.*;
+    vtable.now = browserNow;
+    break :vtable vtable;
+};
+
+fn browserNow(_: ?*anyopaque, _: std.Io.Clock) std.Io.Timestamp {
+    return .{ .nanoseconds = @intFromFloat(lsp_clock_ms() * std.time.ns_per_ms) };
+}
 
 /// Freestanding has no working directory for `std.Io.Dir.cwd()` to name; the
 /// handler's reads go through `browser_io`, which never looks at the handle.
@@ -91,23 +91,11 @@ const BrowserTransport = struct {
     transport: lsp.Transport = .{ .vtable = &vtable },
     input: []const u8 = &.{},
     consumed: bool = true,
-    output: std.ArrayListUnmanaged(u8) = .empty,
 
     const vtable: lsp.Transport.VTable = .{
         .readJsonMessage = readJsonMessage,
         .writeJsonMessage = writeJsonMessage,
     };
-
-    fn reset(self: *BrowserTransport, input: []const u8) void {
-        self.input = input;
-        self.consumed = false;
-        self.output.clearRetainingCapacity();
-    }
-
-    fn deinit(self: *BrowserTransport) void {
-        self.output.deinit(allocator);
-        self.* = .{};
-    }
 
     fn readJsonMessage(
         transport: *lsp.Transport,
@@ -125,31 +113,22 @@ const BrowserTransport = struct {
     }
 
     fn writeJsonMessage(
-        transport: *lsp.Transport,
-        io: std.Io,
+        _: *lsp.Transport,
+        _: std.Io,
         json_message: []const u8,
     ) lsp.Transport.WriteError!void {
-        _ = io;
-        const self: *BrowserTransport = @fieldParentPtr(
-            "transport",
-            transport,
-        );
-        // `WriteError` has no `OutOfMemory`; the nearest member is reported
-        // and `process_lsp_message` turns it into a JSON-RPC error.
-        self.output.appendSlice(allocator, json_message) catch
-            return error.SystemResources;
-        self.output.append(allocator, '\n') catch
-            return error.SystemResources;
+        lsp_write(json_message.ptr, @intCast(json_message.len));
     }
 };
 
-fn writeLspError(err: anyerror) !void {
-    var out: std.Io.Writer.Allocating = .init(allocator);
-    errdefer out.deinit();
-    try std.json.Stringify.value(.{
+/// Hand the host a JSON-RPC error naming `err`. One that cannot be
+/// formatted leaves the host nothing, which it reports itself.
+fn writeLspError(err: anyerror) void {
+    var buffer: [256]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buffer);
+    std.json.Stringify.value(.{
         .jsonrpc = "2.0",
         .@"error" = .{ .code = -32603, .message = @errorName(err) },
-    }, .{}, &out.writer);
-    try out.writer.writeByte('\n');
-    result_lsp = try out.toOwnedSlice();
+    }, .{}, &out) catch return;
+    lsp_write(&buffer, @intCast(out.end));
 }

@@ -13,7 +13,7 @@ const packageRoot = resolve(process.argv[2] ?? "zig-out/npm/@aufbau");
 const load = (name) => import(pathToFileURL(join(packageRoot, name, "index.js")));
 const { loadCompiler } = await load("compiler");
 const { loadVerifier } = await load("verifier");
-const { loadLspServer } = await load("lsp");
+const { LspServer } = await load("lsp");
 
 const encoder = new TextEncoder();
 
@@ -22,12 +22,12 @@ const encoder = new TextEncoder();
 // place of the package's entry export and may throw (a trap), grow the
 // memory, or leave a result; results are written into memory only by
 // `call`, so a reader that cached the old buffer would miss them.
-function mockInstance(entryName, { failAllocAt = 0, call } = {}) {
+function mockInstance(entryName, { failAllocAt = 0, call, imports } = {}) {
   let memory = { buffer: new ArrayBuffer(1 << 12) };
   const live = new Map();
   let next = 16;
   let allocs = 0;
-  let result = { json: "", mmb: new Uint8Array(), lsp: "" };
+  let result = { json: "", mmb: new Uint8Array() };
   const regions = {};
 
   const store = (bytes) => {
@@ -62,8 +62,6 @@ function mockInstance(entryName, { failAllocAt = 0, call } = {}) {
     result_json_len: () => regions.json?.len ?? 0,
     result_mmb_ptr: () => regions.mmb?.ptr ?? 0,
     result_mmb_len: () => regions.mmb?.len ?? 0,
-    result_lsp_ptr: () => regions.lsp?.ptr ?? 0,
-    result_lsp_len: () => regions.lsp?.len ?? 0,
     set_locale(ptr, len) {
       regions.locale = { ptr, len };
     },
@@ -76,10 +74,14 @@ function mockInstance(entryName, { failAllocAt = 0, call } = {}) {
         );
       }
       const outcome = call ? call(inputs) : {};
+      // What the LSP server writes reaches the host during the call.
+      for (const text of outcome.writes ?? []) {
+        const region = store(encoder.encode(text));
+        imports.env.lsp_write(region.ptr, region.len);
+      }
       result = { ...result, ...outcome };
       regions.json = store(encoder.encode(result.json));
       regions.mmb = store(result.mmb);
-      regions.lsp = store(encoder.encode(result.lsp));
       return outcome.ok ?? 1;
     },
   };
@@ -318,40 +320,100 @@ const trap = () => {
 
 // --- lsp -------------------------------------------------------------------
 
-{
-  const mock = mockInstance("process_lsp_message", { call: trap });
-  const lsp = await loadLspServer({ instance: mock.instance });
-  assert.throws(() => lsp.process({ jsonrpc: "2.0" }), WebAssembly.RuntimeError);
-  assert.equal(mock.liveCount(), 0, "input leaked after a trap");
+// A server around a mock instance that writes through the server's imports.
+function mockLsp(options) {
+  const server = new LspServer();
+  const mock = mockInstance("process_lsp_message", {
+    ...options,
+    imports: server.imports,
+  });
+  server.attach(mock.instance);
+  return { server, mock };
 }
 
 {
-  const mock = mockInstance("process_lsp_message", { failAllocAt: 1 });
-  const lsp = await loadLspServer({ instance: mock.instance });
-  assert.throws(() => lsp.process("{}"), {
+  const { server, mock } = mockLsp({ call: trap });
+  assert.throws(() => server.process({ jsonrpc: "2.0" }), WebAssembly.RuntimeError);
+  assert.equal(mock.liveCount(), 0, "input leaked after a trap");
+  // The trap does not leave the server thinking it is still busy.
+  assert.throws(() => server.process("{}"), WebAssembly.RuntimeError);
+}
+
+{
+  const { server, mock } = mockLsp({ failAllocAt: 1 });
+  assert.throws(() => server.process("{}"), {
     message: "WebAssembly allocation failed",
   });
   assert.equal(mock.liveCount(), 0);
 }
 
 {
-  // Output lines are split, a failed call with no output throws, and the
-  // server stays usable afterwards.
+  // A failed call with no output throws, the server stays usable, and what
+  // the server writes reaches the subscribers while the call runs.
   let calls = 0;
-  const mock = mockInstance("process_lsp_message", {
+  const received = [];
+  const { server, mock } = mockLsp({
     call: () => {
       calls += 1;
-      return calls === 1 ? { ok: 0, lsp: "" } : { ok: 1, lsp: '{"id":1}\n{"id":2}\n' };
+      if (calls === 1) return { ok: 0 };
+      return {
+        ok: 1,
+        writes: ['{"id":1}', '{"id":2}'],
+      };
     },
   });
-  const lsp = await loadLspServer({ instance: mock.instance, locale: "de" });
-  assert.throws(() => lsp.process("{}"), { message: "LSP message failed" });
+  server.setLocale("de");
+  assert.throws(() => server.process("{}"), { message: "LSP message failed" });
   assert.equal(mock.liveCount(), 0);
-  const received = [];
-  lsp.subscribe((message) => received.push(message));
-  assert.deepEqual(lsp.send("{}"), ['{"id":1}', '{"id":2}']);
+  // Each message arrives while the call that wrote it still runs.
+  const duringCall = [];
+  server.subscribe((message) => {
+    received.push(message);
+    duringCall.push(server.writing !== null);
+  });
+  assert.deepEqual(server.send("{}"), ['{"id":1}', '{"id":2}']);
   assert.deepEqual(received, ['{"id":1}', '{"id":2}']);
+  assert.deepEqual(duringCall, [true, true]);
   assert.equal(mock.liveCount(), 0);
+  // `process` returns what was written and tells no subscriber.
+  assert.deepEqual(server.process("{}"), ['{"id":1}', '{"id":2}']);
+  assert.equal(received.length, 2);
+}
+
+{
+  // A subscriber that sends while a message is being handled is refused
+  // rather than re-entering the wasm.
+  const { server } = mockLsp({ call: () => ({ writes: ['{"id":1}'] }) });
+  let refused = null;
+  server.subscribe(() => {
+    try {
+      server.send("{}");
+    } catch (error) {
+      refused = error;
+    }
+  });
+  server.send("{}");
+  assert.match(refused?.message ?? "", /busy/);
+}
+
+{
+  // A subscriber's error does not cut the message short: every write is
+  // handed on, and the error is thrown once the call returns.
+  const { server } = mockLsp({ call: () => ({ writes: ['{"id":1}', '{"id":2}'] }) });
+  const received = [];
+  server.subscribe((message) => {
+    received.push(message);
+    throw new Error("subscriber failed");
+  });
+  assert.throws(() => server.send("{}"), { message: "subscriber failed" });
+  assert.deepEqual(received, ['{"id":1}', '{"id":2}']);
+  assert.equal(server.writing, null);
+}
+
+{
+  // The loader cannot wire a ready instance, and says so.
+  const { loadLspServer } = await load("lsp");
+  await assert.rejects(loadLspServer({ instance: {} }), /attach/);
 }
 
 console.log("Package wasm hosting frees its inputs on every exit path.");

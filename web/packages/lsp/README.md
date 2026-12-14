@@ -25,6 +25,19 @@ const responses = server.process({
 });
 ```
 
+`send()` does the same and also hands each message to the subscribers
+(`subscribe()`) as the server writes it, so a long check's `$/progress`
+arrives while the check runs. To instantiate `lsp.wasm` yourself, pass the
+imports of a `new LspServer()` and `attach()` the instance:
+
+```js
+import { LspServer } from "@aufbau/lsp";
+
+const server = new LspServer();
+const { instance } = await WebAssembly.instantiate(bytes, server.imports);
+server.attach(instance);
+```
+
 Long-running proof searches block the calling thread. In a browser, use the
 worker transport when the page must remain responsive.
 

@@ -1537,9 +1537,12 @@ handler maps those to files.
 
 The freestanding WASM entry (`lsp_wasm.zig`) feeds the handler through
 lsp-kit's server loop; it and the browser compiler (`wasm.zig`) share
-their host glue (`wasm_host.zig`). `web/packages/lsp/` offers a directly
-called server and a browser Web Worker transport. Requests execute
-synchronously inside the worker, so the page remains responsive.
+their host glue (`wasm_host.zig`). It hands each message the handler
+writes to the host as it is written (`env.lsp_write`), and reads the
+host's clock (`env.lsp_clock_ms`), so a long check's progress reaches the
+page while the check runs. `web/packages/lsp/` offers a directly called
+server and a browser Web Worker transport. Requests execute synchronously
+inside the worker, so the page remains responsive.
 
 The handler's tests (`src/bin/compiler/tests/`) drive it through a
 `Session` (`lsp_support.zig`) that opens, changes and closes documents and

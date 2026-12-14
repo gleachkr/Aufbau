@@ -144,9 +144,8 @@ fn searchOffersRule(
 pub const Host = union(enum) {
     /// Each message is handled to its end before the next is read (the
     /// browser worker, `lsp_wasm.zig`). A change is analysed at once and
-    /// whole: nothing can come between two passes, no request waits to be
-    /// answered meanwhile, and what the handler writes is not seen until
-    /// the message is handled, so a check shows no progress.
+    /// whole: nothing can come between two passes, and no request waits
+    /// to be answered meanwhile.
     serial,
     /// Input is read ahead into a queue (the native server,
     /// `lsp_input.zig`). A change leaves its root pending, and the host

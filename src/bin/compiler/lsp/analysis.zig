@@ -210,7 +210,7 @@ fn analyzePendingAt(self: *Handler, index: usize) !void {
     var arena_state = ArenaAllocator.init(self.allocator);
     defer arena_state.deinit();
     const entry = &self.pending.values()[index];
-    if (showsProgress(self) and entry.started == null) entry.started = now(self);
+    if (self.progress_support and entry.started == null) entry.started = now(self);
     const outcome = analyzeUri(
         self,
         arena_state.allocator(),
@@ -224,12 +224,6 @@ fn analyzePendingAt(self: *Handler, index: usize) !void {
         .own_checked => entry.own_checked = true,
         .checked => try removePendingAt(self, index),
     }
-}
-
-/// Whether checks show their progress: the client shows what the server
-/// starts, and the host lets it see the output as it is written.
-fn showsProgress(self: *const Handler) bool {
-    return self.progress_support and self.host == .queued;
 }
 
 fn now(self: *const Handler) i96 {
@@ -402,7 +396,7 @@ fn analyzeProofDocument(
         .own = own,
         .own_pass = compiler.editor.scope != null,
     };
-    if (showsProgress(self)) compiler.editor.progress = progress.hook();
+    if (self.progress_support) compiler.editor.progress = progress.hook();
     const analyzed = compiler.analyze();
     if (progress.failure) |err| return err;
     // A stopped analysis saw part of the unit: what it found is neither
