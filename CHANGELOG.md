@@ -26,6 +26,10 @@ This file records notable user-facing changes to Aufbau. The project follows
   as `dbl^40 x` and `dbl2^40 x`, with or without unknowns in them. Search
   compared such a pair as two trees; it now compares each pair of parts
   once.
+- Text after the statement in an `@view` annotation, other than a
+  comment, is an error in the annotation. It used to be parsed as a
+  further declaration, which corrupted the theory's own tables: the next
+  theorem could fail with "out of memory".
 
 ## [0.0.21] - 2026-12-12
 

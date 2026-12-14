@@ -1886,3 +1886,52 @@ test "compiler reports an annotation error at the annotation that failed" {
         \\term join (g: ctx): ctx;
     , error.AcuiCombinerShape, "@acui cassoc ccomm emp");
 }
+
+test "text after a @view statement is rejected, not declared, unless it is a comment" {
+    // Before the fix the view parser declared `junk` into tables it shares
+    // with the theory's parser, and the theorem after it failed with
+    // OutOfMemory; with a sort it does not know, the error changed to
+    // UnknownSort. Both spellings report only the annotation, and a
+    // comment after the statement is no error.
+    const head =
+        \\delimiter $ ( ) $;
+        \\provable sort wff;
+        \\sort set;
+        \\term imp (a b: wff): wff; infixr imp: $->$ prec 25;
+        \\term all {x: set} (p: wff x): wff; prefix all: $A.$ prec 41;
+        \\term pred (t: set): wff; prefix pred: $P$ prec 50;
+        \\term sb (t: set) {x: set} (p: wff x): wff;
+        \\
+    ;
+    const tail =
+        \\
+        \\--| @recover t q p x
+        \\axiom ax_inst {x: set} (t: set) (p: wff x): $ A. x p -> sb t x p $;
+        \\theorem inst_use (u: set) {x: set}: $ A. x (P x) -> sb u x (P x) $;
+        \\
+    ;
+    const proof =
+        \\inst_use
+        \\--------
+        \\l1: $ A. x (P x) -> sb u x (P x) $ by ax_inst []
+        \\
+    ;
+    const Case = struct { after: []const u8, errors: usize };
+    for ([_]Case{
+        .{ .after = "term junk: wff", .errors = 1 },
+        .{ .after = "term junk: nosort", .errors = 1 },
+        .{ .after = "-- the instance view", .errors = 0 },
+    }) |case| {
+        const mm0_src = try std.fmt.allocPrint(
+            std.testing.allocator,
+            "{s}--| @view {{x: set}} (t: set) (p: wff x) (q: wff): $ A. x p -> q $; {s}{s}",
+            .{ head, case.after, tail },
+        );
+        defer std.testing.allocator.free(mm0_src);
+        var compiler = Compiler.initWithProof(std.testing.allocator, mm0_src, proof);
+        try compiler.analyze();
+        const diags = compiler.primaryDiagnostics();
+        try std.testing.expectEqual(case.errors, diags.len);
+        for (diags) |diag| try std.testing.expectEqual(@as(anyerror, error.InvalidViewAnnotation), @as(anyerror, diag.err));
+    }
+}

@@ -2065,7 +2065,16 @@ fn parseViewSignature(
     cloneParserEnv(&view_parser, parser);
 
     const stmt = try view_parser.next() orelse return error.InvalidViewAnnotation;
-    if (try view_parser.next() != null) return error.InvalidViewAnnotation;
+    // Text after the statement other than comments is an error, not another
+    // statement: parsing one would declare into the maps the view parser
+    // shares with `parser`.
+    var rest: []const u8 = wrapped[view_parser.core.pos..];
+    while (true) {
+        rest = std.mem.trimStart(u8, rest, " \n");
+        if (!std.mem.startsWith(u8, rest, "--")) break;
+        rest = rest[std.mem.indexOfScalar(u8, rest, '\n') orelse rest.len ..];
+    }
+    if (rest.len != 0) return error.InvalidViewAnnotation;
 
     const assertion = switch (stmt) {
         .assertion => |value| value,
