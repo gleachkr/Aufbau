@@ -273,11 +273,14 @@ pub const Unit = struct {
         if (!gop.found_existing) gop.value_ptr.* = file;
     }
 
-    /// The files of `unit` besides its roots.
+    /// The files `unit`'s join looked up besides its roots, found or not:
+    /// opening one that was missing changes the unit as much as editing
+    /// one that was there.
     pub fn deps(unit: *const Unit, arena: std.mem.Allocator) ![]const []const u8 {
         var others = std.ArrayListUnmanaged([]const u8).empty;
-        for (try unit.allFiles(arena)) |file| {
-            if (!unit.isRootUri(file.uri)) try others.append(arena, file.uri);
+        for (unit.lookups) |lookup| {
+            const uri = lookup.state.uri;
+            if (!unit.isRootUri(uri)) try others.append(arena, uri);
         }
         return others.items;
     }

@@ -32,6 +32,10 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Fixed
 
+- The language server checks a file again when a file it imports or
+  includes, and could not find, is opened. A theory opened before its
+  imports kept its "unable to import" and "unknown sort" errors until it
+  was edited.
 - `auto?` no longer overflows the stack or hangs comparing two terms that
   share their parts and differ only in which definitions spell them, such
   as `dbl^40 x` and `dbl2^40 x`, with or without unknowns in them. Search

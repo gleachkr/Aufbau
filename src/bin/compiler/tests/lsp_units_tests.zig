@@ -195,6 +195,29 @@ test "LSP check memo replays library blocks across roots" {
     try std.testing.expectEqual(@as(usize, 4), session.checks().run);
 }
 
+test "LSP re-analyses an importer when the file it could not find is opened" {
+    const lib_uri = "file:///tmp/lsp-import-late/lib.mm0";
+    const mm0_uri = "file:///tmp/lsp-import-late/main.mm0";
+    const proof_uri = "file:///tmp/lsp-import-late/main.auf";
+
+    // Both hosts: the browser's analyses each change at once.
+    for ([_]bool{ false, true }) |serial| {
+        var session: Session = undefined;
+        if (serial) session.initSerial() else session.init();
+        defer session.deinit();
+
+        try session.open(mm0_uri, lsp_import_main_text);
+        try session.open(proof_uri, lsp_import_proof_text);
+        try std.testing.expect(session.transport.published(mm0_uri, "unable to import"));
+
+        session.transport.clearMessages();
+        try session.open(lib_uri, lsp_import_lib_text);
+        // The proof file's analysis covers its theory: both now clean.
+        try std.testing.expect(session.transport.publishedNone(proof_uri));
+        try std.testing.expect(session.transport.publishedNone(mm0_uri));
+    }
+}
+
 test "LSP reports an unresolved import on its statement and keeps going" {
     const mm0_uri = "file:///tmp/lsp-import-missing/main.mm0";
     const mm0_text =
