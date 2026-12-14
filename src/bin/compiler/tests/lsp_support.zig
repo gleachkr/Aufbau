@@ -52,6 +52,39 @@ pub const TestTransport = struct {
         }
     }
 
+    /// Whether the last diagnostics set published for `uri` is empty.
+    pub fn lastPublishedNone(transport: *const TestTransport, uri: []const u8) bool {
+        var key_buffer: [256]u8 = undefined;
+        const key = std.fmt.bufPrint(&key_buffer, "\"uri\":\"{s}\"", .{uri}) catch unreachable;
+        var index = transport.message_count;
+        while (index > 0) {
+            index -= 1;
+            const message = transport.messages[index];
+            if (!std.mem.containsAtLeast(u8, message, 1, "publishDiagnostics")) continue;
+            if (!std.mem.containsAtLeast(u8, message, 1, key)) continue;
+            return std.mem.containsAtLeast(u8, message, 1, "\"diagnostics\":[]");
+        }
+        return false;
+    }
+
+    /// Whether the first URI each message names is one of `uris`; the
+    /// first that is not is printed.
+    pub fn publishedOnlyFor(transport: *const TestTransport, uris: []const []const u8) bool {
+        const field = "\"uri\":\"";
+        for (transport.messages[0..transport.message_count]) |message| {
+            const start = std.mem.indexOf(u8, message, field) orelse continue;
+            const rest = message[start + field.len ..];
+            const uri = rest[0 .. std.mem.indexOfScalar(u8, rest, '"') orelse rest.len];
+            for (uris) |known| {
+                if (std.mem.eql(u8, uri, known)) break;
+            } else {
+                std.debug.print("message names an unknown URI: {s}\n", .{uri});
+                return false;
+            }
+        }
+        return true;
+    }
+
     /// Whether an empty diagnostics set was published for `uri`.
     pub fn publishedNone(transport: *const TestTransport, uri: []const u8) bool {
         for (transport.messages[0..transport.message_count]) |message| {
@@ -149,16 +182,26 @@ pub const Session = struct {
         self.initServed(.serial);
     }
 
+    /// A browser-worker session whose handler and requests allocate from
+    /// `allocator`.
+    pub fn initSerialWith(self: *Session, allocator: std.mem.Allocator) void {
+        self.initAllocating(allocator, .serial);
+    }
+
     fn initServed(self: *Session, host: lsp_server.Host) void {
+        self.initAllocating(std.testing.allocator, host);
+    }
+
+    fn initAllocating(self: *Session, allocator: std.mem.Allocator, host: lsp_server.Host) void {
         self.later = false;
         self.transport = .{};
         self.handler = Handler.init(
-            std.testing.allocator,
+            allocator,
             std.testing.io,
             &self.transport.transport,
             host,
         );
-        self.arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+        self.arena_state = std.heap.ArenaAllocator.init(allocator);
     }
 
     pub fn deinit(self: *Session) void {

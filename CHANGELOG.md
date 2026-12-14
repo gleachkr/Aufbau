@@ -32,6 +32,11 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Fixed
 
+- The language server no longer crashes, or garbles the file names in
+  later diagnostics, after running out of memory partway through a
+  message. The browser server now says when it could not handle a message
+  (`window/showMessage`), so a document that failed to open for lack of
+  memory is reported as that, not later as a missing import.
 - The language server checks a file again when a file it imports or
   includes, and could not find, is opened. A theory opened before its
   imports kept its "unable to import" and "unknown sort" errors until it

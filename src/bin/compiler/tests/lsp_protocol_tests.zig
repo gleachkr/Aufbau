@@ -18,6 +18,9 @@ const support = @import("./lsp_support.zig");
 const Session = support.Session;
 const testPosition = support.testPosition;
 const lsp_search_mm0_text = support.lsp_search_mm0_text;
+const lsp_import_lib_text = support.lsp_import_lib_text;
+const lsp_import_main_text = support.lsp_import_main_text;
+const lsp_import_proof_text = support.lsp_import_proof_text;
 
 test "LSP initialize advertises navigation capabilities" {
     var session: Session = undefined;
@@ -624,6 +627,50 @@ test "LSP serial host analyses a change before the next message" {
     try session.open(proof_uri, proof_text);
     try std.testing.expect(!session.handler.hasPendingAnalysis());
     try std.testing.expect(session.transport.published(proof_uri, "nope"));
+}
+
+test "LSP serial host recovers from running out of memory at any allocation" {
+    const lib_uri = "file:///tmp/lsp-oom/lib.mm0";
+    const mm0_uri = "file:///tmp/lsp-oom/main.mm0";
+    const proof_uri = "file:///tmp/lsp-oom/main.auf";
+    const files = [_]struct { uri: []const u8, text: []const u8 }{
+        .{ .uri = lib_uri, .text = lsp_import_lib_text },
+        .{ .uri = mm0_uri, .text = lsp_import_main_text },
+        .{ .uri = proof_uri, .text = lsp_import_proof_text },
+    };
+
+    // Memory runs out at allocation `fail_index` and stays out while the
+    // files are opened, as the browser's does; each message that fails is
+    // dropped and the next one handled. Then memory comes back, the files
+    // are sent again, and the analysis must be as if nothing had failed.
+    var fail_index: usize = 0;
+    while (true) : (fail_index += 1) {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{
+            .fail_index = fail_index,
+        });
+        var session: Session = undefined;
+        session.initSerialWith(failing.allocator());
+        defer session.deinit();
+
+        for (files) |file| session.open(file.uri, file.text) catch |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+        };
+        if (!failing.has_induced_failure) break;
+        try std.testing.expect(session.transport.publishedOnlyFor(&.{ lib_uri, mm0_uri, proof_uri }));
+
+        failing.fail_index = std.math.maxInt(usize);
+        session.transport.clearMessages();
+        for (files) |file| {
+            if (session.handler.docs.contains(file.uri)) {
+                try session.change(file.uri, 2, file.text);
+            } else {
+                try session.open(file.uri, file.text);
+            }
+        }
+        try std.testing.expect(session.transport.publishedOnlyFor(&.{ lib_uri, mm0_uri, proof_uri }));
+        try std.testing.expect(session.transport.lastPublishedNone(proof_uri));
+        try std.testing.expect(session.transport.lastPublishedNone(mm0_uri));
+    }
 }
 
 test "LSP serial host shows a check's progress while it runs" {

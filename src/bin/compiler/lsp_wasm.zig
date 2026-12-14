@@ -46,7 +46,7 @@ pub export fn process_lsp_message(message_ptr: u32, message_len: u32) u32 {
         allocator,
         &browser_transport.transport,
         &lsp_handler,
-        null,
+        showFailure,
     ) catch |err| switch (err) {
         error.EndOfStream => {},
         else => {
@@ -120,6 +120,24 @@ const BrowserTransport = struct {
         lsp_write(json_message.ptr, @intCast(json_message.len));
     }
 };
+
+/// Tell the user that a message could not be handled (`window/showMessage`),
+/// where the native server writes to its log. A notification has no answer
+/// to carry the error, so a failed `didOpen` would otherwise go unseen and
+/// show up later as a missing file. It is formatted into fixed buffers, as
+/// running out of memory is the commonest failure.
+fn showFailure(comptime format: []const u8, args: anytype) void {
+    var text_buffer: [256]u8 = undefined;
+    const text = std.fmt.bufPrint(&text_buffer, format, args) catch return;
+    var buffer: [512]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buffer);
+    std.json.Stringify.value(.{
+        .jsonrpc = "2.0",
+        .method = "window/showMessage",
+        .params = .{ .type = 1, .message = text },
+    }, .{}, &out) catch return;
+    lsp_write(&buffer, @intCast(out.end));
+}
 
 /// Hand the host a JSON-RPC error naming `err`. One that cannot be
 /// formatted leaves the host nothing, which it reports itself.

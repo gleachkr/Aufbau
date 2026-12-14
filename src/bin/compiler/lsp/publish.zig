@@ -53,7 +53,10 @@ pub fn dupeUriList(
 ) ![]const []const u8 {
     const owned = try allocator.alloc([]const u8, uris.len);
     var filled: usize = 0;
-    errdefer freeUriList(allocator, owned[0..filled]);
+    errdefer {
+        for (owned[0..filled]) |uri| allocator.free(uri);
+        allocator.free(owned);
+    }
     for (uris, 0..) |uri, index| {
         owned[index] = try allocator.dupe(u8, uri);
         filled = index + 1;

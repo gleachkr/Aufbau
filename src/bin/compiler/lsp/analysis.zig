@@ -153,9 +153,12 @@ pub fn analyzeSoon(
     const key = try analysisUri(self, arena, uri);
     // A change starts its check over, behind those still pending.
     try self.dropPending(key);
-    const owned = try self.allocator.dupe(u8, key);
-    errdefer self.allocator.free(owned);
-    try self.pending.put(self.allocator, owned, .{});
+    {
+        // Once in `pending` the key is the map's, whatever fails after.
+        const owned = try self.allocator.dupe(u8, key);
+        errdefer self.allocator.free(owned);
+        try self.pending.put(self.allocator, owned, .{});
+    }
     // A proof file's analysis covers its `.mm0`.
     if (try siblingMm0Uri(self, arena, key)) |mm0_uri| try self.dropPending(mm0_uri);
     if (self.host == .serial) try self.analyzePending();
