@@ -55,6 +55,12 @@ This file records notable user-facing changes to Aufbau. The project follows
   as `dbl^40 x` and `dbl2^40 x`, with or without unknowns in them. Search
   compared such a pair as two trees; it now compares each pair of parts
   once.
+- The rules offered on an open goal `?` include those that both split
+  the goal's context and have a variable only their premises mention,
+  such as transitivity `g ⊢ a = b > h ⊢ b = c > g , h ⊢ a = c`. The
+  middle term is written as a named unknown (`?b`). Such a rule was left
+  out, and the checker reads the context split modulo order now, so an
+  inline step under one can also leave out more of its bindings.
 - Text after the statement in an `@view` annotation, other than a
   comment, is an error in the annotation. It used to be parsed as a
   further declaration, which corrupted the theory's own tables: the next

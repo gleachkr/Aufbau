@@ -514,6 +514,37 @@ test "two context shares the goal leaves free are both open, whatever the probe 
     try expectAnalyzes(mm0, try applied(arena.allocator(), proof_src, suggestions.items[0]));
 }
 
+test "a rule with a cut variable and a context split is offered" {
+    // `trans` chains through `q`, which no goal fixes, and joins its
+    // premises' contexts. `_ = G , H` forces both shares to `_`.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mm0 = try std.mem.replaceOwned(u8, arena.allocator(), "delimiter $ ( ) , $;\n" ++ sequent_rules ++
+        \\axiom trans (G H: ctx) (p q r: wff):
+        \\  $ G |- p <-> q $ > $ H |- q <-> r $ > $ G , H |- p <-> r $;
+        \\theorem t (p r: wff): $ _ |- p <-> r $;
+        \\
+    , "strict provable sort wff;", "--| @unknown ?\nstrict provable sort wff;");
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ _ |- p <-> r $ by ?
+    ;
+    const suggestions = try actionsAt(&arena, mm0, proof_src, "by ?");
+    const action = for (suggestions.items) |item| {
+        if (std.mem.startsWith(u8, item.title, "Apply trans")) break item;
+    } else {
+        for (suggestions.items) |item| std.debug.print("  offered: {s}\n", .{item.title});
+        return error.MissingTrans;
+    };
+    try std.testing.expectEqualStrings(
+        \\l1_1: $ _ |- p <-> ?q $ by ?
+        \\l1_2: $ _ |- ?q <-> r $ by ?
+        \\l1: $ _ |- p <-> r $ by trans [l1_1, l1_2]
+    , action.replacement);
+    try expectAnalyzes(mm0, try applied(arena.allocator(), proof_src, action));
+}
+
 test "a premise writes the open parts of a context's forced shape as one hole" {
     // `l2` forces `?ΓA = G , H , K`: `G` is `#1`'s context and `H`, `K`
     // are open. Written out, each open part would be a hole of its own,

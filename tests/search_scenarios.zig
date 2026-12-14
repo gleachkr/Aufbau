@@ -983,15 +983,15 @@ pub const scenarios = [_]Scenario{
         .mm0_path = "tests/search_bench_cases/forward_chain.mm0",
         .proof_path = "tests/search_bench_cases/forward_chain.auf",
         .marker = "auto?",
-        .expected_replacement = "imp_elim [imp_elim [all_elim (t := $ j $) [all_elim (t := $ b " ++
-            "$) [all_elim (t := $ a $) [#1]]], #2], imp_elim [imp_elim " ++
+        .expected_replacement = "imp_elim [imp_elim [all_elim [all_elim (t := $ b $) " ++
+            "[all_elim (t := $ a $) [#1]]], #2], imp_elim [imp_elim " ++
             "[all_elim (t := $ j $) [all_elim (t := $ d $) [all_elim (t := " ++
-            "$ b $) [#1]]], imp_elim [imp_elim [all_elim (t := $ d $) " ++
-            "[all_elim (t := $ c $) [all_elim (t := $ b $) [#1]]], #3], " ++
-            "#4]], imp_elim [imp_elim [all_elim (t := $ j $) [all_elim (t " ++
-            ":= $ e $) [all_elim (t := $ d $) [#1]]], #5], imp_elim " ++
-            "[imp_elim [all_elim (t := $ j $) [all_elim (t := $ i $) " ++
-            "[all_elim (t := $ e $) [#1]]], #6], #7]]]]",
+            "$ b $) [#1]]], imp_elim [imp_elim [all_elim [all_elim (t := " ++
+            "$ c $) [all_elim (t := $ b $) [#1]]], #3], #4]], imp_elim " ++
+            "[imp_elim [all_elim (t := $ j $) [all_elim (t := $ e $) " ++
+            "[all_elim (t := $ d $) [#1]]], #5], imp_elim [imp_elim " ++
+            "[all_elim [all_elim (t := $ i $) [all_elim (t := $ e $) " ++
+            "[#1]]], #6], #7]]]]",
         .generate = .{
             .enabled = true,
             .max_depth = 6,

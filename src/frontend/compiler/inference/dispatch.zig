@@ -961,6 +961,19 @@ pub fn inferOptionalBindingsAllowUnresolved(
         self.restoreDiagnostic(null);
     }
 
+    // A context share left to inference is read modulo ACUI: exact replay
+    // pairs a bag's members by position, which fixes a split the line does
+    // not. The bindings every reading agrees on are forced; a binder none
+    // of them fixes (one only the premises mention) stays open.
+    if (maybe_view == null and try hasOmittedStructuralBindings(
+        context.env,
+        context.registry,
+        context.rule,
+        partial_bindings,
+    )) {
+        return try agreedStructuralBindings(self, context, partial_bindings, ref_exprs, line_expr);
+    }
+
     const cached_unify = try context.cachedUnify();
     const strict_result = try strictInferBindingsDetailed(
         self,
@@ -992,6 +1005,40 @@ pub fn inferOptionalBindingsAllowUnresolved(
             break :blk failure.partial_bindings;
         },
     };
+}
+
+/// The bindings every ACUI reading of the line agrees on, the structural
+/// solver's: all of them when it solves the rule, else those it found
+/// forced while some binder stayed open in every reading.
+fn agreedStructuralBindings(
+    self: *CompilerContext,
+    context: *const RuleInferenceContext,
+    partial_bindings: []const ?ExprId,
+    ref_exprs: []const ExprId,
+    line_expr: ExprId,
+) ![]const ?ExprId {
+    const allocator = context.allocator;
+    var solver = InferenceSolver.init(
+        allocator,
+        context.env,
+        context.theorem,
+        context.registry,
+        context.rule_id,
+        context.rule,
+        null,
+        context.scratch,
+        self.debug,
+    );
+    defer solver.deinit();
+    solver.budget = self.work_budget;
+    defer self.recordSolverBranches(solver.peak_branches);
+    const bindings = solver.solve(partial_bindings, ref_exprs, line_expr) catch |err| {
+        if (err != error.MissingBinderAssignment) return err;
+        const undetermined = solver.undetermined orelse return err;
+        return try allocator.dupe(?ExprId, undetermined.bindings);
+    };
+    defer allocator.free(bindings);
+    return try concreteBindingsToOptional(allocator, bindings);
 }
 
 pub fn strictInferBindings(
