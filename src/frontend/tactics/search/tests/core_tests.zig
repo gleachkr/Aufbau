@@ -146,6 +146,91 @@ test "the search core finds a proof of a thousand steps" {
     try std.testing.expectEqual(types.SearchStatus.found, suggestions.status);
 }
 
+/// `head` applied `depth` times to `leaf`.
+fn nest(comptime depth: usize, comptime head: []const u8, comptime leaf: []const u8) []const u8 {
+    if (depth == 0) return leaf;
+    return head ++ " (" ++ nest(depth - 1, head, leaf) ++ ")";
+}
+
+// `dbl` and `dbl2` unfold to the same body, so `dbl^n x` and `dbl2^n x`
+// are convertible; read as trees, each has 2^n leaves. Comparing them used
+// to walk the trees, and overflowed the stack.
+const shared_theory =
+    \\delimiter $ ( ) $;
+    \\provable sort wff;
+    \\sort R;
+    \\term pr (a b: R): R;
+    \\term P (a: R): wff;
+    \\term Q (a: R): wff;
+    \\term S: wff;
+    \\def dbl (a: R): R = $ pr a a $;
+    \\def dbl2 (a: R): R = $ pr a a $;
+    \\axiom wrap (a: R): $ P a $ > $ Q a $;
+    \\
+;
+
+test "the search core compares terms that share their parts once per pair" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    @setEvalBranchQuota(10_000);
+    const hyp = comptime nest(40, "dbl", "x");
+    const goal = comptime nest(40, "dbl2", "x");
+    var suggestions = try suggestionsAtNeedle(&arena, shared_theory ++
+        "theorem shared (x: R): $ P (" ++ hyp ++ ") $ > $ Q (" ++ goal ++ ") $;\n", "shared\n------\nl1: $ Q (" ++ goal ++ ") $ by auto?\n", "auto?", .{});
+    defer suggestions.deinit();
+
+    try expectOffered(suggestions.items, &.{"wrap [#1]"});
+}
+
+test "the search core compares shared parts once after binding an unknown" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // Matching `lift`'s premise binds `a` at the first leaf; every later
+    // pair of parts holds `a`, now `x`, and is compared as the pair
+    // without unknowns it stands for. Walked as trees, depth 14 already
+    // overflowed the stack.
+    @setEvalBranchQuota(10_000);
+    const premise = comptime nest(16, "dbl", "a");
+    const hyp = comptime nest(16, "dbl2", "x");
+    var suggestions = try suggestionsAtNeedle(&arena, shared_theory ++
+        "axiom lift (a: R): $ P (" ++ premise ++ ") $ > $ S $;\n" ++
+        "theorem shared (x: R): $ P (" ++ hyp ++ ") $ > $ S $;\n", "shared\n------\nl1: $ S $ by auto?\n", "auto?", .{});
+    defer suggestions.deinit();
+
+    try expectOffered(suggestions.items, &.{"lift [#1]"});
+}
+
+test "the search core screens and compares shared parts holding an unknown once" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // As above, at a depth whose trees no walk finishes; `T x` has no
+    // proof, so the search ends in a miss before any proof is checked.
+    @setEvalBranchQuota(10_000);
+    const premise = comptime nest(40, "dbl", "a");
+    const hyp = comptime nest(40, "dbl2", "x");
+    var suggestions = try suggestionsAtNeedle(&arena, shared_theory ++
+        "term T (a: R): wff;\n" ++
+        "axiom lift (a: R): $ P (" ++ premise ++ ") $ > $ T a $ > $ S $;\n" ++
+        "theorem shared (x: R): $ P (" ++ hyp ++ ") $ > $ S $;\n", "shared\n------\nl1: $ S $ by auto?\n", "auto?", .{});
+    defer suggestions.deinit();
+
+    try std.testing.expectEqual(types.SearchStatus.miss, suggestions.status);
+}
+
+test "the search core finds no conversion between shared terms that differ" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    @setEvalBranchQuota(10_000);
+    const hyp = comptime nest(40, "dbl", "x");
+    const goal = comptime nest(40, "dbl2", "y");
+    var suggestions = try suggestionsAtNeedle(&arena, shared_theory ++
+        "theorem differ (x y: R): $ P (" ++ hyp ++ ") $ > $ Q (" ++ goal ++ ") $;\n", "differ\n------\nl1: $ Q (" ++ goal ++ ") $ by auto?\n", "auto?", .{});
+    defer suggestions.deinit();
+
+    try std.testing.expectEqual(types.SearchStatus.miss, suggestions.status);
+    try std.testing.expectEqual(@as(usize, 0), suggestions.items.len);
+}
+
 test "the search core closes a goal with a hypothesis that states it" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

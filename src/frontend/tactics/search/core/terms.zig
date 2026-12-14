@@ -56,7 +56,10 @@
 //! definition whose applications may be equal with different arguments
 //! (one that drops an argument, as `K a b := a` does), which compare
 //! unfolded: an argument the body drops is then fixed only where the rest
-//! of the match fixes it. A template's
+//! of the match fixes it. Unfolding terms that share their parts meets a
+//! pair again in each part that holds it: a pair unified by unfolding stays
+//! unified for the rest of the match (`Pending.proved`), and `mightEqual`
+//! compares such a pair once. A template's
 //! definition with dummies does not unfold: its dummies would need binders
 //! the rule does not have. The checker makes the same conversion when it
 //! validates the proof.
@@ -108,6 +111,7 @@ pub const Error = error{
 };
 
 const TemplateKey = struct { args: usize, term_id: u32 };
+const Pair = struct { a: ExprId, b: ExprId };
 
 /// One unfolding of an expression (`Terms.unfold`): its result, with the
 /// wvars from `dummies` on, `count` of them, as its dummies, and the
@@ -149,6 +153,9 @@ pub const Terms = struct {
     /// Whether an expression holds an application of a definition the core
     /// can unfold.
     defs: ExprFlags = .{},
+    /// The pairs the running `mightEqual` call found might be equal where
+    /// it unfolded a definition.
+    might_shown: std.ArrayListUnmanaged(Pair) = .empty,
     /// Whether an expression holds an application of a term some
     /// `@rewrite` rule rewrites.
     redexes: ExprFlags = .{},
@@ -215,6 +222,7 @@ pub const Terms = struct {
         self.canonical_memo.deinit(self.allocator);
         self.unfold_memo.deinit(self.allocator);
         self.defs.deinit(self.allocator);
+        self.might_shown.deinit(self.allocator);
         self.redexes.deinit(self.allocator);
         self.normal_memo.deinit(self.allocator);
         if (self.canonicalizer) |*canonicalizer| canonicalizer.deinit();
@@ -903,11 +911,18 @@ pub const Terms = struct {
         }
     }
 
+    const Compare = enum { strict, unfolding };
+
     /// Whether `a` and `b` might unify: a cheap structural check where an
     /// unbound wvar and a bag stand for anything, and with `.unfolding`,
     /// where heads differ, an application of a definition declared after
     /// the other head is compared unfolded.
-    pub fn mightEqual(self: *Terms, a: ExprId, b: ExprId, how: enum { strict, unfolding }) Error!bool {
+    pub fn mightEqual(self: *Terms, a: ExprId, b: ExprId, how: Compare) Error!bool {
+        self.might_shown.clearRetainingCapacity();
+        return self.mightEqualIn(a, b, how);
+    }
+
+    fn mightEqualIn(self: *Terms, a: ExprId, b: ExprId, how: Compare) Error!bool {
         expr_mod.work_ticks_core +%= types.core_compare_weight;
         const lhs = self.wvars.resolve(a);
         const rhs = self.wvars.resolve(b);
@@ -925,21 +940,38 @@ pub const Terms = struct {
         };
         if (lhs_app.term_id != rhs_app.term_id) {
             if (how == .strict) return false;
+            if (self.wasShown(lhs, rhs)) return true;
             const later, const other = if (lhs_app.term_id > rhs_app.term_id) .{ lhs, rhs } else .{ rhs, lhs };
             const unfolded = (try self.unfold(later)) orelse return false;
-            return self.mightEqual(unfolded, other, how);
+            return self.shown(lhs, rhs, try self.mightEqualIn(unfolded, other, how));
         }
         if (lhs_app.args.len != rhs_app.args.len) return false;
         if (self.bagFor(lhs_app.term_id) != null) return true;
         if (how == .unfolding and self.isLossy(lhs_app.term_id)) {
+            if (self.wasShown(lhs, rhs)) return true;
             const lhs_body = (try self.unfold(lhs)) orelse return true;
             const rhs_body = (try self.unfold(rhs)) orelse return true;
-            return self.mightEqual(lhs_body, rhs_body, how);
+            return self.shown(lhs, rhs, try self.mightEqualIn(lhs_body, rhs_body, how));
         }
         for (lhs_app.args, rhs_app.args) |x, y| {
-            if (!try self.mightEqual(x, y, how)) return false;
+            if (!try self.mightEqualIn(x, y, how)) return false;
         }
         return true;
+    }
+
+    // Unfolding terms that share their parts meets a pair again in each part
+    // that holds it. A `mightEqual` call binds nothing and stops at the first
+    // pair that cannot be equal, so a pair it met before might be equal.
+    fn wasShown(self: *const Terms, lhs: ExprId, rhs: ExprId) bool {
+        for (self.might_shown.items) |pair| {
+            if (pair.a == lhs and pair.b == rhs) return true;
+        }
+        return false;
+    }
+
+    fn shown(self: *Terms, lhs: ExprId, rhs: ExprId, result: bool) Error!bool {
+        if (result) try self.might_shown.append(self.allocator, .{ .a = lhs, .b = rhs });
+        return result;
     }
 
     /// Call `sink.match(bindings)` for every way `rule`'s conclusion fits
@@ -1144,6 +1176,8 @@ const Pending = struct {
         /// The postponed nodes in `list` to check, those already left for
         /// the prover in `left`.
         check: struct { list: ?*const Postponed, left: ?*const Postponed },
+        /// `a` and `b` unified: so they stay for the rest of the match.
+        proved: Pair,
     },
     next: ?*const Pending,
 };
@@ -1225,8 +1259,12 @@ fn Matcher(comptime Sink: type) type {
         postponed: ?*const Postponed = null,
         /// The cut wvars minted so far (`invent`).
         invented: ?*const Invented = null,
+        /// The pairs unified by unfolding so far on the way to this point
+        /// of the match (`Pending.proved`).
+        proved: ?*const Proved = null,
 
         const Self = @This();
+        const Proved = struct { pair: Pair, next: ?*const Proved };
         const MatchError = Error || Sink.Error;
 
         /// Whether the sink stopped the enumeration, for a loop over
@@ -1276,7 +1314,25 @@ fn Matcher(comptime Sink: type) type {
                 .pairing => |state| try self.pairBags(state.*, node.next),
                 .seq => |state| try self.seq(state.*, node.next),
                 .check => |state| try self.check(state.list, state.left),
+                .proved => |pair| {
+                    const outer = self.proved;
+                    const cell = Proved{ .pair = pair, .next = outer };
+                    self.proved = &cell;
+                    defer self.proved = outer;
+                    try self.run(node.next);
+                },
             }
+        }
+
+        /// Whether `lhs` and `rhs` were unified by unfolding on the way
+        /// here: the bindings that made them equal still hold, and binding
+        /// more cannot part them.
+        fn wasProved(self: *const Self, lhs: ExprId, rhs: ExprId) bool {
+            var at = self.proved;
+            while (at) |cell| : (at = cell.next) {
+                if ((cell.pair.a == lhs and cell.pair.b == rhs) or (cell.pair.a == rhs and cell.pair.b == lhs)) return true;
+            }
+            return false;
         }
 
         /// The match is complete: hand it to the sink, with the postponed
@@ -1501,12 +1557,16 @@ fn Matcher(comptime Sink: type) type {
                     defer self.terms.allocator.free(pairing.b);
                     return self.pairBags(pairing, next);
                 }
+                // Unfolding terms that share their parts meets a pair again
+                // in each part that holds it; once unified, it is unified.
+                if (self.wasProved(lhs, rhs)) return self.run(next);
+                const proved = Pending{ .step = .{ .proved = .{ .a = lhs, .b = rhs } }, .next = next };
                 // Only the later-declared definition's unfoldings can reach
                 // the other head.
                 const lhs_later = rhs_head == null or (lhs_head != null and lhs_head.? > rhs_head.?);
                 const later = if (lhs_later) lhs else rhs;
                 const unfolded = (try self.terms.unfold(later)) orelse return;
-                return self.unify(unfolded, if (lhs_later) rhs else lhs, next);
+                return self.unify(unfolded, if (lhs_later) rhs else lhs, &proved);
             }
             if (lhs_head == null) return;
             const interner = &self.terms.theorem.interner;
@@ -1514,8 +1574,10 @@ fn Matcher(comptime Sink: type) type {
             const rhs_app = interner.node(rhs).app;
             if (lhs_app.args.len != rhs_app.args.len) return;
             if (self.terms.isLossy(lhs_app.term_id)) {
+                if (self.wasProved(lhs, rhs)) return self.run(next);
+                const proved = Pending{ .step = .{ .proved = .{ .a = lhs, .b = rhs } }, .next = next };
                 if (try self.terms.unfold(lhs)) |lhs_body| if (try self.terms.unfold(rhs)) |rhs_body| {
-                    return self.unify(lhs_body, rhs_body, next);
+                    return self.unify(lhs_body, rhs_body, &proved);
                 };
             }
             if (self.terms.bagFor(lhs_app.term_id)) |combiner| {

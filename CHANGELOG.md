@@ -19,6 +19,14 @@ This file records notable user-facing changes to Aufbau. The project follows
   hoare's instead of 11 and 11 of pratt's instead of 8, and searches with
   fewer steps.
 
+### Fixed
+
+- `auto?` no longer overflows the stack or hangs comparing two terms that
+  share their parts and differ only in which definitions spell them, such
+  as `dbl^40 x` and `dbl2^40 x`, with or without unknowns in them. Search
+  compared such a pair as two trees; it now compares each pair of parts
+  once.
+
 ## [0.0.21] - 2026-12-12
 
 ### Added
