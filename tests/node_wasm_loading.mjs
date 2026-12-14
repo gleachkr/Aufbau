@@ -103,6 +103,10 @@ const files = [
 ];
 const chained = compiler.compileFiles({ files, root: "/doc/c2.mm0" });
 assert.equal(chained.ok, true, JSON.stringify(chained.meta));
+// The joined theory the MMB was built from is what the verifier checks it
+// against.
+const joinedCheck = verifier.verifyPair(chained.joinedMm0, chained.mmbBytes);
+assert.equal(joinedCheck.ok, true, JSON.stringify(joinedCheck.meta));
 assert.deepEqual(
   chained.statements.map((s) => s.name).slice(-2),
   ["helper", "main"],

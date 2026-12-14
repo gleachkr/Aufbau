@@ -48,7 +48,8 @@ export class Compiler {
   // when there is one). `import`/`include` statements resolve against the
   // table relative to the importing file, the way the CLI resolves them
   // against the disk. Every diagnostic carries `file` (a table path) and
-  // `spanStart`/`spanEnd` offsets local to that file.
+  // `spanStart`/`spanEnd` offsets local to that file. A success carries
+  // `joinedMm0`, the theory the MMB was built from.
   compileFiles({ files, root, proof = null }) {
     const request = JSON.stringify({ root, proof, files });
     return withInputs(this.exports, [encodeText(request)], (input) => {

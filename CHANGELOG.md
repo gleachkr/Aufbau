@@ -7,6 +7,9 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Added
 
+- `compileFiles` in `@aufbau/compiler` returns the joined theory the MMB
+  was built from (`joinedMm0`) on success, so a page can verify a
+  multi-file MMB with `@aufbau/verifier`.
 - The browser language server reports a long check's progress, as the
   native one does: with a client that shows work-done progress, a check
   that runs longer than a second reports the file it is in and how much of

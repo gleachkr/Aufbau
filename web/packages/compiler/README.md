@@ -45,7 +45,10 @@ const result = compiler.compileFiles({
 `import`/`include` statements resolve against the table relative to the
 importing file, and `<name>.auf` pairs with `<name>.mm0` (pass `proof` to
 name the root's proof file explicitly). Each diagnostic then carries the
-`file` it lies in, with `spanStart`/`spanEnd` local to that file.
+`file` it lies in, with `spanStart`/`spanEnd` local to that file. On
+success, `joinedMm0` is the root joined with its imports: the theory the
+MMB was built from, to verify it against with
+`verifier.verifyPair(result.joinedMm0, result.mmbBytes)`.
 
 Spans are byte offsets into the UTF-8 text, not JavaScript string indices:
 encode the source (`new TextEncoder().encode(text)`) to slice by them.

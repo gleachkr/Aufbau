@@ -97,6 +97,7 @@ pub export fn compile_files(json_ptr: u32, json_len: u32) u32 {
         .proof = if (pair.proof) |proof| proof.text else "",
         .mm0_mapping = pair.mm0_mapping,
         .proof_mapping = pair.proof_mapping,
+        .report_joined = true,
     });
 }
 
@@ -107,6 +108,10 @@ const Unit = struct {
     proof: []const u8,
     mm0_mapping: ?mm0.Imports.Mapping = null,
     proof_mapping: ?mm0.Imports.Mapping = null,
+    /// Whether a success reports `mm0` (`joinedMm0`): the theory the MMB
+    /// was built from, which a verifier checks it against. A caller of
+    /// `compile_sources` passed that text in.
+    report_joined: bool = false,
 
     fn compiler(self: Unit) mm0.Compiler {
         var result = mm0.Compiler.initWithProof(allocator, self.mm0, self.proof);
@@ -149,7 +154,8 @@ fn compileUnit(unit: Unit) u32 {
         ) catch clearState();
         return 0;
     };
-    writeCompileSuccess(&compiler, result_mmb.len, &statements, &unknowns) catch {
+    const joined: ?[]const u8 = if (unit.report_joined) unit.mm0 else null;
+    writeCompileSuccess(&compiler, result_mmb.len, joined, &statements, &unknowns) catch {
         clearState();
         return 0;
     };
@@ -185,6 +191,7 @@ const no_items: []const struct {} = &.{};
 fn writeCompileSuccess(
     compiler: *const mm0.Compiler,
     mmb_len: usize,
+    joined_mm0: ?[]const u8,
     statements: *const mm0.StatementSink,
     unknowns: *const mm0.UnknownValueSink,
 ) !void {
@@ -201,6 +208,7 @@ fn writeCompileSuccess(
         .mmbLen = mmb_len,
         .diagnostic = null,
     });
+    if (joined_mm0) |text| try writeFields(&jw, .{ .joinedMm0 = text });
     // A clean compile still carries warnings — an admitted line (`sorry!`)
     // above all, which the editor must see to withhold its seal.
     try writeDiagnosticsField(&jw, compiler, null);
