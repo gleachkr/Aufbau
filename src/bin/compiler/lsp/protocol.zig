@@ -161,6 +161,9 @@ pub fn compilerDiagnosticToLsp(
     return .{
         .range = try converter.range(hit.text, hit.span),
         .severity = diagnosticSeverityToLsp(diag.severity),
+        // The error's name, as the browser compiler's `error` field gives
+        // it: a client tells an open goal ("OpenGoal") from other warnings.
+        .code = .{ .string = @errorName(diag.err) },
         .source = SERVER_NAME,
         .message = .{ .string = try compilerDiagnosticMessage(converter.arena, diag) },
         .relatedInformation = try compilerDiagnosticRelatedInformation(

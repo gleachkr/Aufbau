@@ -13,6 +13,10 @@ This file records notable user-facing changes to Aufbau. The project follows
   disk. A page can open only the files being edited: opening one theory
   file deep in Lean0's library takes 191 MB this way, where opening it
   with the 77 files it imports went past 4 GB.
+- The language server gives each compiler diagnostic a code: the name of
+  its error, as `compileFiles` reports it in `error`. An editor can tell
+  an open goal (`OpenGoal`) from other warnings, to count the goals left
+  or step between them.
 - `compileFiles` in `@aufbau/compiler` returns the joined theory the MMB
   was built from (`joinedMm0`) on success, so a page can verify a
   multi-file MMB with `@aufbau/verifier`.

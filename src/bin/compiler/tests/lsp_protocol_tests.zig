@@ -629,6 +629,23 @@ test "LSP serial host analyses a change before the next message" {
     try std.testing.expect(session.transport.published(proof_uri, "nope"));
 }
 
+test "LSP compiler diagnostics carry their error name as their code" {
+    const mm0_uri = "file:///tmp/lsp-open-goal-code/main.mm0";
+    const proof_uri = "file:///tmp/lsp-open-goal-code/main.auf";
+    const proof_text =
+        \\main
+        \\----
+        \\l1: $ top $ by ?
+    ;
+
+    var session: Session = undefined;
+    session.initSerial();
+    defer session.deinit();
+    try session.open(mm0_uri, lsp_search_mm0_text);
+    try session.open(proof_uri, proof_text);
+    try std.testing.expect(session.transport.published(proof_uri, "\"code\":\"OpenGoal\""));
+}
+
 test "LSP serial host recovers from running out of memory at any allocation" {
     const lib_uri = "file:///tmp/lsp-oom/lib.mm0";
     const mm0_uri = "file:///tmp/lsp-oom/main.mm0";
