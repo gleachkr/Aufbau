@@ -321,6 +321,19 @@ pub const open_goal_markdown =
     \\by a rule application.
 ;
 
+/// The hover of a named unknown the check has no value for.
+pub fn namedUnknownMarkdown(
+    allocator: std.mem.Allocator,
+    name: []const u8,
+    sort: []const u8,
+) ![]const u8 {
+    return try std.fmt.allocPrint(
+        allocator,
+        "`{s}` is a named unknown of sort `{s}`, not yet fixed.",
+        .{ name, sort },
+    );
+}
+
 pub fn unknownRuleMarkdown(
     allocator: std.mem.Allocator,
     name: []const u8,

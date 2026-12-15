@@ -11,6 +11,9 @@ pub const NavigationSymbol = struct {
     /// A notation token standing for its term: a use of the term, but not
     /// of its name, so a rename leaves it alone.
     via_notation: bool = false,
+    /// A named unknown. It has no declaration, so its target is its first
+    /// occurrence in the proof, which a highlight does not mark.
+    unknown: bool = false,
 };
 
 pub const ProofBlockInfo = struct {

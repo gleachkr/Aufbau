@@ -664,7 +664,11 @@ whether the pre-pass solved it or its line filled it, and each occurrence
 of a named unknown with the value it stands for. A name the pre-pass only
 partly solved shows its forced shape as a "partly inferred expression",
 with the parts still open printed as their own names or, when anonymous,
-as their sort's hole token (`_` for a sort without one). On
+as their sort's hole token (`_` for a sort without one); a name the check
+has not fixed says so. A named unknown is a name of its proof to the
+editor: highlighting one marks its occurrences in that proof, and renaming
+it renames them all, provided the new name has the same prefix and is not
+another unknown of the proof. On
 a holey line it also offers a **Fill in the holes** code action, which
 replaces the whole assertion with the line's checked conclusion. A line
 whose named unknowns earlier lines already bound counts as holey here: the

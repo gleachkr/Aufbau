@@ -14,6 +14,7 @@ const support = @import("builder_support.zig");
 const Types = @import("types.zig");
 
 const Declaration = Types.Declaration;
+const SourceRange = Types.SourceRange;
 const NavigationSymbol = model.NavigationSymbol;
 const ProofApplicationInfo = model.ProofApplicationInfo;
 const ProofBlockInfo = model.ProofBlockInfo;
@@ -68,6 +69,8 @@ const BodyBuilder = struct {
     symbols: std.ArrayListUnmanaged(NavigationSymbol) = .empty,
     lines: std.ArrayListUnmanaged(ProofLineDecl) = .empty,
     applications: std.ArrayListUnmanaged(ProofApplicationInfo) = .empty,
+    /// Each named unknown's symbol at its first occurrence.
+    unknowns: std.StringHashMapUnmanaged(NavigationSymbol) = .empty,
 
     fn blockInfo(self: *const BodyBuilder) ProofBlockInfo {
         return self.index.proof_blocks[self.block_index];
@@ -109,6 +112,25 @@ const BodyBuilder = struct {
             true,
             block.global_available_before,
         );
+        var tokens = self.mathTokens(math.text);
+        while (tokens.next()) |token| {
+            const unknown = self.index.unknownPrefixOf(token.text) orelse continue;
+            const range: SourceRange = .{
+                .document = .proof,
+                .start = math.span.start + 1 + token.start,
+                .end = math.span.start + 1 + token.end,
+            };
+            const first = try self.unknowns.getOrPut(self.allocator, token.text);
+            if (!first.found_existing) first.value_ptr.* = .{
+                .source_range = range,
+                .target_range = range,
+                .markdown = try markdown.namedUnknownMarkdown(self.allocator, token.text, unknown.sort),
+                .unknown = true,
+            };
+            var symbol = first.value_ptr.*;
+            symbol.source_range = range;
+            try self.addSymbol(symbol);
+        }
     }
 
     fn addProofLine(
@@ -122,12 +144,14 @@ const BodyBuilder = struct {
             .target_range = name_range,
             .markdown = line_markdown,
         });
+        // In source order, so that a named unknown's first occurrence is
+        // the first indexed.
+        try self.indexMath(line.assertion);
         // An incomplete line has no application to speak of — its placeholder
         // would index as an unknown rule and hover as one.
         if (!line.incomplete) {
             try self.indexRuleApplication(line.application, line.span.start, false);
         }
-        try self.indexMath(line.assertion);
         // Last, so that the line cannot refer to itself.
         try self.lines.append(self.allocator, .{
             .name = line.label,

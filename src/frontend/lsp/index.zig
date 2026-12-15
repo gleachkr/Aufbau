@@ -17,6 +17,7 @@ pub const DocumentId = Types.DocumentId;
 pub const SnapshotInput = Types.SnapshotInput;
 pub const SourceRange = Types.SourceRange;
 pub const HoverResult = Types.HoverResult;
+pub const UnknownPrefix = Types.UnknownPrefix;
 pub const CompletionOptions = Types.CompletionOptions;
 pub const CompletionKind = Types.CompletionKind;
 pub const CompletionItem = Types.CompletionItem;
@@ -63,7 +64,7 @@ pub const Snapshot = struct {
     proof_rules: []const ProofRuleDecl,
     notations: []const NotationCompletionDecl,
     hole_tokens: []const []const u8,
-    unknown_prefixes: []const []const u8,
+    unknown_prefixes: []const UnknownPrefix,
     /// Whether every statement, proof item and line parsed.
     complete: bool,
     left_delims: [256]bool,
@@ -115,7 +116,7 @@ pub const Snapshot = struct {
             .proof_rules = try keep.copy([]const ProofRuleDecl, builder.proof_rules.items),
             .notations = try keep.copy([]const NotationCompletionDecl, builder.notations.items),
             .hole_tokens = try keep.copy([]const []const u8, builder.hole_tokens.items),
-            .unknown_prefixes = try keep.copy([]const []const u8, builder.unknown_prefixes.items),
+            .unknown_prefixes = try keep.copy([]const UnknownPrefix, builder.unknown_prefixes.items),
             .complete = builder.complete,
             .left_delims = builder.left_delims,
             .right_delims = builder.right_delims,
@@ -155,12 +156,20 @@ pub const Snapshot = struct {
         for (self.hole_tokens) |hole| {
             if (std.mem.eql(u8, token, hole)) return true;
         }
-        var named = false;
-        for (self.unknown_prefixes) |prefix| {
-            if (std.mem.eql(u8, token, prefix)) return false;
-            if (std.mem.startsWith(u8, token, prefix)) named = true;
+        return self.unknownPrefixOf(token) != null;
+    }
+
+    /// The prefix that makes a math token a named unknown, as the parser
+    /// reads it: the longest that starts the token, which must be longer.
+    /// Null for any other token, a prefix itself included.
+    pub fn unknownPrefixOf(self: *const Snapshot, token: []const u8) ?UnknownPrefix {
+        var best: ?UnknownPrefix = null;
+        for (self.unknown_prefixes) |unknown| {
+            if (std.mem.eql(u8, token, unknown.prefix)) return null;
+            if (!std.mem.startsWith(u8, token, unknown.prefix)) continue;
+            if (best == null or unknown.prefix.len > best.?.prefix.len) best = unknown;
         }
-        return named;
+        return best;
     }
 
     /// Whether the token at `offset` of the proof text is a hole or a named

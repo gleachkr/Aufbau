@@ -372,6 +372,81 @@ test "renaming a definition filler's dummy stays in the filler" {
     });
 }
 
+const unknowns_texts: Texts = .{
+    .mm0 =
+    \\--| @unknown ?
+    \\provable sort wff;
+    \\--| @unknown ?G
+    \\sort ctx;
+    \\term im (a b: wff): wff; infixr im: $->$ prec 25;
+    \\term top: wff;
+    \\axiom mp (a b: wff): $ a -> b $ > $ a $ > $ b $;
+    \\theorem one: $ top $;
+    \\theorem two: $ top $;
+    ,
+    .proof =
+    \\one
+    \\---
+    \\l1: $ ?b -> top $ by ?
+    \\l2: $ ?b -> ?a $ by ?
+    \\l3: $ top $ by mp (a := $ ?b $) [l1, ?]
+    \\
+    \\two
+    \\---
+    \\l1: $ ?b $ by ?
+    ,
+};
+
+test "renaming a named unknown stays in its proof" {
+    try expectRenamed(unknowns_texts, .proof, "?b", 2, "?c", .{
+        .mm0 = unknowns_texts.mm0,
+        .proof =
+        \\one
+        \\---
+        \\l1: $ ?c -> top $ by ?
+        \\l2: $ ?c -> ?a $ by ?
+        \\l3: $ top $ by mp (a := $ ?c $) [l1, ?]
+        \\
+        \\two
+        \\---
+        \\l1: $ ?b $ by ?
+        ,
+    });
+    // Another unknown of the proof: the two would merge.
+    try expectRefused(unknowns_texts, .proof, "?b", 0, "?a", error.NameInUse);
+    // One math token that reads with the same prefix, so the same sort.
+    try expectRefused(unknowns_texts, .proof, "?b", 0, "c", error.InvalidName);
+    try expectRefused(unknowns_texts, .proof, "?b", 0, "?", error.InvalidName);
+    try expectRefused(unknowns_texts, .proof, "?b", 0, "?Gc", error.InvalidName);
+    try expectRefused(unknowns_texts, .proof, "?b", 0, "?c d", error.InvalidName);
+    try expectRefused(unknowns_texts, .proof, "?b", 0, "?c$", error.InvalidName);
+}
+
+test "a named unknown highlights its occurrences in its proof, none as a declaration" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const text = unknowns_texts.proof;
+    var snapshot = try build(arena, unknowns_texts);
+    const highlights = try snapshot.highlightsAt(
+        arena,
+        .proof,
+        try wordOffset(text, "?b", 1),
+        &.{.{ .document = .proof, .start = 0, .end = text.len }},
+    );
+    try std.testing.expectEqual(@as(usize, 3), highlights.len);
+    for (highlights, 0..) |highlight, nth| {
+        try std.testing.expectEqual(try wordOffset(text, "?b", nth), highlight.range.start);
+        try std.testing.expectEqualStrings("?b", text[highlight.range.start..highlight.range.end]);
+        try std.testing.expect(!highlight.declaration);
+    }
+    const hover = (try snapshot.hoverAt(.proof, try wordOffset(text, "?b", 3))).?;
+    try std.testing.expectEqualStrings(
+        "`?b` is a named unknown of sort `wff`, not yet fixed.",
+        hover.markdown,
+    );
+}
+
 test "rename refuses notation tokens, invalid names and names in use" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
@@ -544,7 +619,8 @@ fn applyEdits(arena: std.mem.Allocator, text: []const u8, edits: []Edit) ![]cons
 test "proof cases still compile with every name renamed" {
     // Between them: `@relation`, `@acui` on a proof-local definition,
     // `@view`/`@abstract`/`@recover`, `@fresh`/`@freshen`/`@alpha`/`@vars`,
-    // `@fallback`, coercions, lemmas, named hypotheses and an import.
+    // `@fallback`, coercions, lemmas, named hypotheses, an import, and
+    // named unknowns, in bindings and under overlapping prefixes.
     for ([_][]const u8{
         "pass_chained_normalize",
         "pass_local_def_acui",
@@ -554,6 +630,8 @@ test "proof cases still compile with every name renamed" {
         "pass_fresh_reuse",
         "pass_chained_fallback",
         "pass_named_hyp_refs",
+        "pass_unknown_rewrite_binder",
+        "pass_unknown_bag_same_line",
     }) |stem| {
         expectProofCaseSurvivesRenamingEverything(stem) catch |err| {
             std.debug.print("proof case {s}: {}\n", .{ stem, err });

@@ -13,6 +13,12 @@ This file records notable user-facing changes to Aufbau. The project follows
   disk. A page can open only the files being edited: opening one theory
   file deep in Lean0's library takes 191 MB this way, where opening it
   with the 77 files it imports went past 4 GB.
+- The language server treats a named unknown (`?b`) as a name local to
+  its proof: highlighting it marks its occurrences there, renaming it
+  renames them all, and find-references and go-to-definition (its first
+  occurrence) work on it. A rename keeps it one token with the same prefix,
+  and refuses a name the proof already uses. Hovering one that the check
+  has not fixed says so.
 - The language server gives each compiler diagnostic a code: the name of
   its error, as `compileFiles` reports it in `error`. An editor can tell
   an open goal (`OpenGoal`) from other warnings, to count the goals left

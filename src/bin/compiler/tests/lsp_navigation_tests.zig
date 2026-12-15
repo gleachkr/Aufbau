@@ -761,3 +761,81 @@ test "LSP highlights a name's uses in the requested file only" {
     try std.testing.expectEqual(types.DocumentHighlight.Kind.Write, in_lib[0].kind.?);
     try std.testing.expectEqual(types.DocumentHighlight.Kind.Read, in_lib[1].kind.?);
 }
+
+test "LSP finds a named unknown's occurrences in its proof, and renames them" {
+    const mm0_uri = "file:///tmp/lsp-unknowns/eq.mm0";
+    const proof_uri = "file:///tmp/lsp-unknowns/eq.auf";
+    const mm0_text =
+        \\delimiter $ ( ) $;
+        \\provable sort wff;
+        \\--| @unknown ?
+        \\sort nat;
+        \\term z: nat; prefix z: $0$ prec max;
+        \\term s (a: nat): nat;
+        \\term eq (a b: nat): wff; infixl eq: $=$ prec 50;
+        \\axiom trans (a b c: nat): $ a = b $ > $ b = c $ > $ a = c $;
+        \\theorem one: $ s 0 = s 0 $;
+        \\theorem zero: $ 0 = 0 $;
+    ;
+    const proof_text =
+        \\one
+        \\---
+        \\l1: $ s 0 = ?b $ by ?
+        \\l2: $ ?b = s 0 $ by ?
+        \\l3: $ s 0 = s 0 $ by trans [l1, l2]
+        \\
+        \\zero
+        \\----
+        \\l1: $ 0 = ?b $ by ?
+        \\l2: $ ?b = 0 $ by ?
+        \\l3: $ 0 = 0 $ by trans [l1, l2]
+    ;
+
+    var session: Session = undefined;
+    session.init();
+    defer session.deinit();
+    try session.handler.putDocument(mm0_uri, mm0_text, 1);
+    try session.handler.putDocument(proof_uri, proof_text, 1);
+    const arena = session.arena();
+    const at_b = try testPosition(proof_text, "?b");
+
+    // Its proof's two occurrences, the other proof's `?b` left out.
+    const highlights = (try session.handler.@"textDocument/documentHighlight"(arena, .{
+        .textDocument = .{ .uri = proof_uri },
+        .position = at_b,
+    })) orelse return error.ExpectedHighlights;
+    try std.testing.expectEqual(@as(usize, 2), highlights.len);
+    for (highlights) |highlight| {
+        try expectRangeText(proof_text, highlight.range, "?b");
+        try std.testing.expect(highlight.range.start.line < 4);
+        try std.testing.expectEqual(types.DocumentHighlight.Kind.Read, highlight.kind.?);
+    }
+
+    const hover = (try session.handler.@"textDocument/hover"(arena, .{
+        .textDocument = .{ .uri = proof_uri },
+        .position = at_b,
+    })) orelse return error.ExpectedHover;
+    try std.testing.expectEqualStrings(
+        "`?b` is a named unknown of sort `nat`, not yet fixed.",
+        hover.contents.markup_content.value,
+    );
+
+    const prepared = (try session.handler.@"textDocument/prepareRename"(arena, .{
+        .textDocument = .{ .uri = proof_uri },
+        .position = at_b,
+    })) orelse return error.ExpectedPrepareRename;
+    try std.testing.expectEqualStrings("?b", prepared.prepare_rename_placeholder.placeholder);
+
+    const edit = (try session.handler.@"textDocument/rename"(arena, .{
+        .textDocument = .{ .uri = proof_uri },
+        .position = at_b,
+        .newName = "?mid",
+    })) orelse return error.ExpectedRename;
+    const edits = renameEditsFor(edit, proof_uri);
+    try std.testing.expectEqual(@as(usize, 2), edits.len);
+    for (edits) |text_edit| {
+        try expectRangeText(proof_text, text_edit.range, "?b");
+        try std.testing.expect(text_edit.range.start.line < 4);
+        try std.testing.expectEqualStrings("?mid", text_edit.newText);
+    }
+}

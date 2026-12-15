@@ -41,6 +41,13 @@ pub const SourceRange = struct {
     }
 };
 
+/// A sort's `@unknown` prefix: a math token that starts with it, and is
+/// longer, is a named unknown of the sort.
+pub const UnknownPrefix = struct {
+    prefix: []const u8,
+    sort: []const u8,
+};
+
 pub const HoverResult = struct {
     range: SourceRange,
     markdown: []const u8,

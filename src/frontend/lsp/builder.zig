@@ -66,7 +66,7 @@ pub const Builder = struct {
     /// The `@hole` tokens of the sorts: math tokens no name may take.
     hole_tokens: std.ArrayListUnmanaged([]const u8) = .empty,
     /// The sorts' `@unknown` prefixes.
-    unknown_prefixes: std.ArrayListUnmanaged([]const u8) = .empty,
+    unknown_prefixes: std.ArrayListUnmanaged(Types.UnknownPrefix) = .empty,
     notation_by_token: NameTable = .{},
     sort_var_by_token: std.StringHashMapUnmanaged(usize) = .empty,
     sort_names: std.ArrayListUnmanaged([]const u8) = .empty,
@@ -385,7 +385,10 @@ pub const Builder = struct {
             }
             if (std.mem.eql(u8, directive.text, "@unknown")) {
                 const token = nextAnnotationToken(annotation, &pos) orelse continue;
-                try self.unknown_prefixes.append(self.allocator, token.text);
+                try self.unknown_prefixes.append(self.allocator, .{
+                    .prefix = token.text,
+                    .sort = sort.name,
+                });
                 continue;
             }
             if (!std.mem.eql(u8, directive.text, "@vars")) continue;

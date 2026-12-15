@@ -1,6 +1,7 @@
 //! Rename and document highlights over the index. A rename edits every
-//! symbol whose target is the renamed declaration, binder, hypothesis or
-//! proof line, except notation tokens, which use a term without naming it.
+//! symbol whose target is the renamed declaration, binder, hypothesis,
+//! proof line or named unknown, except notation tokens, which use a term
+//! without naming it.
 const std = @import("std");
 
 const Snapshot = @import("index.zig").Snapshot;
@@ -32,10 +33,13 @@ pub const Scope = union(enum) {
     declaration: usize,
     /// A line of this proof block.
     block: usize,
+    /// A named unknown of this proof block.
+    unknown: usize,
 };
 
 pub const RenameError = error{
-    /// Not an identifier, `_`, or a keyword.
+    /// Not an identifier, `_`, or a keyword; for a named unknown, not one
+    /// math token with the same prefix.
     InvalidName,
     /// The name is already in use where it would clash.
     NameInUse,
@@ -63,11 +67,14 @@ pub fn renameTargetAt(
     if (symbol.via_notation) return null;
     const declaration = symbol.target_range orelse return null;
     const name = textAt(snapshot, declaration) orelse return null;
+    const scope: Scope = if (symbol.unknown) .{
+        .unknown = snapshot.blockWithBodyAt(declaration.document, declaration.start) orelse return null,
+    } else try scopeOf(snapshot, declaration) orelse return null;
     return .{
         .range = nameRange(snapshot, symbol.source_range, name) orelse return null,
         .name = name,
         .declaration = declaration,
-        .scope = try scopeOf(snapshot, declaration) orelse return null,
+        .scope = scope,
     };
 }
 
@@ -79,7 +86,11 @@ pub fn renameEdits(
     new_name: []const u8,
 ) (RenameError || std.mem.Allocator.Error)![]const SourceRange {
     if (!snapshot.complete) return error.SyntaxError;
-    if (!isValidName(new_name)) return error.InvalidName;
+    const valid = switch (target.scope) {
+        .unknown => isValidUnknownName(snapshot, target.name, new_name),
+        else => isValidName(new_name),
+    };
+    if (!valid) return error.InvalidName;
     if (std.mem.eql(u8, new_name, target.name)) return &.{};
     if (try declarationCount(snapshot, target.scope, target.name) > 1) return error.DuplicateName;
     if (try nameInUse(snapshot, allocator, target.scope, new_name)) return error.NameInUse;
@@ -113,7 +124,10 @@ pub fn highlightsAt(
     defer allocator.free(ranges);
     const highlights = try allocator.alloc(Highlight, ranges.len);
     for (ranges, highlights) |range, *highlight| {
-        highlight.* = .{ .range = range, .declaration = range.eql(declaration) };
+        highlight.* = .{
+            .range = range,
+            .declaration = !symbol.unknown and range.eql(declaration),
+        };
     }
     return highlights;
 }
@@ -158,9 +172,9 @@ fn scopeOf(
 
 /// Whether `name` is taken where the renamed thing lives. Deliberately
 /// broad: a global name may not repeat any name in the unit, so that it can
-/// never be captured by a binder or shadow a line; a binder, hypothesis or
-/// line may not repeat a global name or one from its own declaration or
-/// block.
+/// never be captured by a binder or shadow a line; a binder, hypothesis,
+/// line or named unknown may not repeat a global name or one from its own
+/// declaration or block.
 fn nameInUse(
     snapshot: *Snapshot,
     allocator: std.mem.Allocator,
@@ -187,8 +201,10 @@ fn nameInUse(
             return false;
         },
         .declaration => |index| return countDeclared(snapshot.declarations[index], name) > 0,
-        .block => |block_index| {
-            if (countLines(try snapshot.bodyOf(block_index), name) > 0) return true;
+        .block, .unknown => |block_index| {
+            const body = try snapshot.bodyOf(block_index);
+            if (countLines(body, name) > 0) return true;
+            if (unknownInBody(snapshot, body, name)) return true;
             const decl_index = snapshot.proof_blocks[block_index].decl_index orelse return false;
             return countDeclared(snapshot.declarations[decl_index], name) > 0;
         },
@@ -211,6 +227,8 @@ fn declarationCount(
         },
         .declaration => |index| countDeclared(snapshot.declarations[index], name),
         .block => |block_index| countLines(try snapshot.bodyOf(block_index), name),
+        // The body's occurrences of a name are one unknown.
+        .unknown => 1,
     };
 }
 
@@ -236,6 +254,28 @@ fn countLines(body: ProofBody, name: []const u8) usize {
         if (std.mem.eql(u8, line.name, name)) count += 1;
     }
     return count;
+}
+
+/// Whether the body has a named unknown called `name`.
+fn unknownInBody(snapshot: *const Snapshot, body: ProofBody, name: []const u8) bool {
+    for (body.symbols) |symbol| {
+        if (!symbol.unknown) continue;
+        const text = textAt(snapshot, symbol.source_range) orelse continue;
+        if (std.mem.eql(u8, text, name)) return true;
+    }
+    return false;
+}
+
+/// Whether `new_name` can stand for the named unknown `old_name`: one math
+/// token, inside `$ ... $`, that the parser reads with the same prefix.
+fn isValidUnknownName(snapshot: *const Snapshot, old_name: []const u8, new_name: []const u8) bool {
+    if (std.mem.indexOfScalar(u8, new_name, '$') != null) return false;
+    var tokens = snapshot.mathTokens(new_name);
+    const token = tokens.next() orelse return false;
+    if (token.start != 0 or token.end != new_name.len) return false;
+    const old_prefix = snapshot.unknownPrefixOf(old_name) orelse return false;
+    const new_prefix = snapshot.unknownPrefixOf(new_name) orelse return false;
+    return std.mem.eql(u8, old_prefix.prefix, new_prefix.prefix);
 }
 
 /// The words of `.mm0` and `.auf` syntax a name may not be.
