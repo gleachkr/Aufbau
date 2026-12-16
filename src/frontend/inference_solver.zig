@@ -79,9 +79,17 @@ pub const Undetermined = struct {
     /// The bindings every reading agrees on; null where a reading left
     /// the binder unsolved or two readings disagree.
     bindings: []?ExprId,
+    /// The reading the solver prefers, chosen as among complete readings,
+    /// null where it left a binder unsolved.
+    reading: []?ExprId,
     /// The first binder no reading solved; failing that, the first null
     /// in `bindings`.
     missing: usize,
+
+    pub fn deinit(self: Undetermined, allocator: std.mem.Allocator) void {
+        allocator.free(self.bindings);
+        allocator.free(self.reading);
+    }
 };
 
 pub const Solver = struct {
@@ -279,9 +287,7 @@ pub const Solver = struct {
     }
 
     pub fn clearUndetermined(self: *Solver) void {
-        if (self.undetermined) |undetermined| {
-            self.real_allocator.free(undetermined.bindings);
-        }
+        if (self.undetermined) |undetermined| undetermined.deinit(self.real_allocator);
         self.undetermined = null;
     }
 
@@ -341,7 +347,7 @@ pub const Solver = struct {
             const failure = self.failure;
             var undetermined = self.undetermined;
             self.undetermined = null;
-            defer if (undetermined) |first| self.real_allocator.free(first.bindings);
+            defer if (undetermined) |first| first.deinit(self.real_allocator);
             self.open_def_members = true;
             defer self.open_def_members = false;
             return self.solveOnce(partial_bindings, ref_exprs, conclusion) catch |retry_err| {

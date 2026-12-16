@@ -545,6 +545,36 @@ test "a rule with a cut variable and a context split is offered" {
     try expectAnalyzes(mm0, try applied(arena.allocator(), proof_src, action));
 }
 
+test "a rule with a cut variable and a context split the goal leaves open is offered" {
+    // `not_elim` joins its premises' contexts and has a variable, `p`, only
+    // its premises mention. No reading of `~ q , q` fixes `p`, and the
+    // goal leaves the split open: both shares are named, as is `p`.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const rules_src = "delimiter $ ( ) , $;\n" ++ sequent_rules ++
+        \\term not (p: wff): wff; prefix not: $~$ prec 41;
+        \\term bot: wff;
+        \\axiom not_elim (G H: ctx) (p: wff): $ G |- ~ p $ > $ H |- p $ > $ G , H |- bot $;
+        \\theorem t (q: wff): $ ~ q , q |- bot $;
+        \\
+    ;
+    const with_ctx = try std.mem.replaceOwned(u8, arena.allocator(), rules_src, "sort ctx;", "--| @unknown ?Γ\nsort ctx;");
+    const mm0 = try std.mem.replaceOwned(u8, arena.allocator(), with_ctx, "strict provable sort wff;", "--| @unknown ?\nstrict provable sort wff;");
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ ~ q , q |- bot $ by ?
+    ;
+    const suggestions = try actionsAt(&arena, mm0, proof_src, "by ?");
+    try expectTitles(suggestions.items, &.{ "Apply not_elim [l1_1, l1_2]", "Admit with sorry!" });
+    try std.testing.expectEqualStrings(
+        \\l1_1: $ ?ΓG |- ~ ?p $ by ?
+        \\l1_2: $ ?ΓH |- ?p $ by ?
+        \\l1: $ ~ q , q |- bot $ by not_elim [l1_1, l1_2]
+    , suggestions.items[0].replacement);
+    try expectAnalyzes(mm0, try applied(arena.allocator(), proof_src, suggestions.items[0]));
+}
+
 test "a premise writes the open parts of a context's forced shape as one hole" {
     // `l2` forces `?ΓA = G , H , K`: `G` is `#1`'s context and `H`, `K`
     // are open. Written out, each open part would be a hole of its own,

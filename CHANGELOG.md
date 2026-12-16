@@ -68,8 +68,9 @@ This file records notable user-facing changes to Aufbau. The project follows
 - The rules offered on an open goal `?` include those that both split
   the goal's context and have a variable only their premises mention,
   such as transitivity `g ⊢ a = b > h ⊢ b = c > g , h ⊢ a = c`. The
-  middle term is written as a named unknown (`?b`). Such a rule was left
-  out, and the checker reads the context split modulo order now, so an
+  middle term is written as a named unknown (`?b`). This holds whether
+  the goal fixes the split or leaves it open, as `not_elim` on
+  `¬ b , b ⊢ ⊥` does. Such a rule was left out, and the checker reads the context split modulo order now, so an
   inline step under one can also leave out more of its bindings.
 - Text after the statement in an `@view` annotation, other than a
   comment, is an error in the annotation. It used to be parsed as a

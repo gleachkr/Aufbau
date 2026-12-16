@@ -65,7 +65,7 @@ pub fn pickUniqueSolution(
     }
 
     if (distinct_idxs.items.len == 0) {
-        try recordUndetermined(self, states);
+        try recordUndetermined(self, states, preference);
         return error.MissingBinderAssignment;
     }
 
@@ -104,9 +104,20 @@ pub fn pickUniqueSolution(
     return result;
 }
 
-/// Every reading left a rule binder unsolved: keep what they agree on and
-/// the binder none of them solved (`Solver.undetermined`).
-fn recordUndetermined(self: anytype, states: []const BranchState) !void {
+/// Every reading left a rule binder unsolved: keep what they agree on, the
+/// binder none of them solved, and the reading `preference` picks
+/// (`Solver.undetermined`).
+fn recordUndetermined(
+    self: anytype,
+    states: []const BranchState,
+    preference: SolutionPreference,
+) !void {
+    const all = try self.allocator.alloc(usize, states.len);
+    defer self.allocator.free(all);
+    for (all, 0..) |*idx, state_idx| idx.* = state_idx;
+    const chosen = all[try chooseDistinctSolution(self, states, all, preference)];
+    const reading = try self.real_allocator.dupe(?ExprId, states[chosen].rule_bindings);
+    errdefer self.real_allocator.free(reading);
     const bindings = try self.real_allocator.dupe(?ExprId, states[0].rule_bindings);
     errdefer self.real_allocator.free(bindings);
     var missing: ?usize = null;
@@ -129,6 +140,7 @@ fn recordUndetermined(self: anytype, states: []const BranchState) !void {
     self.clearUndetermined();
     self.undetermined = .{
         .bindings = bindings,
+        .reading = reading,
         .missing = missing orelse first_null.?,
     };
 }
