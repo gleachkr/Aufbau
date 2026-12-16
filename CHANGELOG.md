@@ -13,6 +13,14 @@ This file records notable user-facing changes to Aufbau. The project follows
   disk. A page can open only the files being edited: opening one theory
   file deep in Lean0's library takes 191 MB this way, where opening it
   with the 77 files it imports went past 4 GB.
+- A named unknown may stand where a term takes a bound variable
+  (`∃ ?x ?p`); the proof fixes it as a variable, like any other name. The
+  open-goal actions write one for a bound variable only a rule's premises
+  mention, instead of leaving the rule out or picking a name from
+  `@vars`: on `∃ x ¬ P x , ∀ x P x ⊢ ⊥`, `ex_elim` now offers
+  `?Γg ⊢ ∃ ?x ?φp`, and closing that line with `ax` fixes `?x` and `?φp`.
+  Named unknowns are also solved through rules with `@freshen`, which
+  used to contribute nothing.
 - The language server treats a named unknown (`?b`) as a name local to
   its proof: highlighting it marks its occurrences there, renaming it
   renames them all, and find-references and go-to-definition (its first

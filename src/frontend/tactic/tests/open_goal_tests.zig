@@ -575,6 +575,89 @@ test "a rule with a cut variable and a context split the goal leaves open is off
     try expectAnalyzes(mm0, try applied(arena.allocator(), proof_src, suggestions.items[0]));
 }
 
+test "a bound variable only the premises mention is a named unknown" {
+    // `ex_elim`'s `x` and `p` appear in its premises only, so the goal
+    // fixes neither: the major premise is `∃ ?x ?φp`, and a later line
+    // that cites an assumption solves them.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const rules_src = "delimiter $ ( ) , $;\n" ++ sequent_rules ++
+        \\--| @unknown ?
+        \\sort obj;
+        \\term ex {x: obj} (p: wff x): wff; prefix ex: $E.$ prec 41;
+        \\term P (a: obj): wff;
+        \\term q: wff;
+        \\axiom ax (G: ctx) (p: wff): $ G , p |- p $;
+        \\--| @freshen c x
+        \\axiom ex_elim {x: obj} (G H: ctx x) (p: wff x) (c: wff):
+        \\  $ G |- E. x p $ > $ H , p |- c $ > $ G , H |- c $;
+        \\theorem t {x: obj}: $ E. x (P x) , q |- q $;
+        \\
+    ;
+    const with_ctx = try std.mem.replaceOwned(u8, arena.allocator(), rules_src, "sort ctx;", "--| @unknown ?Γ\nsort ctx;");
+    const mm0 = try std.mem.replaceOwned(u8, arena.allocator(), with_ctx, "strict provable sort wff;", "--| @unknown ?φ\nstrict provable sort wff;");
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ E. x (P x) , q |- q $ by ?
+    ;
+    const suggestions = try actionsAt(&arena, mm0, proof_src, "by ?");
+    const action = for (suggestions.items) |item| {
+        if (std.mem.startsWith(u8, item.title, "Apply ex_elim")) break item;
+    } else {
+        for (suggestions.items) |item| std.debug.print("  offered: {s}\n", .{item.title});
+        return error.MissingExElim;
+    };
+    try std.testing.expectEqualStrings(
+        \\l1_1: $ ?ΓG |- E. ?x ?φp $ by ?
+        \\l1_2: $ ?ΓH , ?φp |- q $ by ?
+        \\l1: $ E. x (P x) , q |- q $ by ex_elim [l1_1, l1_2]
+    , action.replacement);
+    try expectAnalyzes(mm0, try applied(arena.allocator(), proof_src, action));
+}
+
+test "a bound variable the probe names from the @vars pool is a named unknown" {
+    // The probe gives `x`, which its `@recover` cannot read, a variable
+    // from the `@vars` pool; the goal fixes no name, so the premise names
+    // the variable instead of guessing `k`.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const rules_src = "delimiter $ ( ) , $;\n" ++ sequent_rules ++
+        \\--| @vars k
+        \\--| @unknown ?
+        \\sort obj;
+        \\term ex {x: obj} (p: wff x): wff; prefix ex: $E.$ prec 41;
+        \\term sb {x: obj} (t: obj x) (p: wff x): wff;
+        \\term P (a: obj): wff;
+        \\term q: wff;
+        \\--| @view {x u: obj} (G: ctx x u) (H: ctx x) (p: wff x) (r c: wff): $ G |- E. x p $ > $ H , r |- c $ > $ G , H |- c $
+        \\--| @recover u r p x
+        \\axiom ex_elim_sub {x u: obj} (G: ctx x u) (H: ctx x) (p: wff x) (c: wff):
+        \\  $ G |- E. x p $ > $ H , sb x u p |- c $ > $ G , H |- c $;
+        \\theorem t {x: obj}: $ E. x (P x) , q |- q $;
+        \\
+    ;
+    const with_ctx = try std.mem.replaceOwned(u8, arena.allocator(), rules_src, "sort ctx;", "--| @unknown ?Γ\nsort ctx;");
+    const mm0 = try std.mem.replaceOwned(u8, arena.allocator(), with_ctx, "strict provable sort wff;", "--| @unknown ?φ\nstrict provable sort wff;");
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ E. x (P x) , q |- q $ by ?
+    ;
+    const suggestions = try actionsAt(&arena, mm0, proof_src, "by ?");
+    const action = for (suggestions.items) |item| {
+        if (std.mem.startsWith(u8, item.title, "Apply ex_elim_sub")) break item;
+    } else {
+        for (suggestions.items) |item| std.debug.print("  offered: {s}\n", .{item.title});
+        return error.MissingExElimSub;
+    };
+    try std.testing.expectEqualStrings(
+        \\l1_1: $ ?ΓG |- E. ?x ?φp $ by ?
+        \\l1_2: $ ?ΓH , sb ?x ?u ?φp |- q $ by ?
+        \\l1: $ E. x (P x) , q |- q $ by ex_elim_sub [l1_1, l1_2]
+    , action.replacement);
+}
+
 test "a premise writes the open parts of a context's forced shape as one hole" {
     // `l2` forces `?ΓA = G , H , K`: `G` is `#1`'s context and `H`, `K`
     // are open. Written out, each open part would be a hole of its own,

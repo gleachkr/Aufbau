@@ -567,6 +567,68 @@ test "compiler checks named unknowns whose values double per line" {
     try mm0.verifyPair(std.testing.allocator, mm0_src, mmb);
 }
 
+/// `ex_elim` may rename the variables bound inside its conclusion `c`.
+const bound_unknown_mm0_src =
+    \\delimiter $ ( ) $;
+    \\--| @unknown ?
+    \\provable sort wff;
+    \\--| @hole _o
+    \\--| @unknown ?o
+    \\sort obj;
+    \\term imp (a b: wff): wff; infixr imp: $->$ prec 25;
+    \\term all {x: obj} (p: wff x): wff; prefix all: $A.$ prec 41;
+    \\term ex {x: obj} (p: wff x): wff; prefix ex: $E.$ prec 41;
+    \\term P (a: obj): wff;
+    \\term q: wff;
+    \\axiom keep (a: wff): $ a $ > $ a $;
+    \\--| @freshen c x
+    \\axiom ex_elim {x: obj} (p: wff x) (c: wff): $ E. x p $ > $ A. x (p -> c) $ > $ c $;
+    \\theorem t {x: obj}: $ E. x (P x) $ > $ A. x (P x -> q) $ > $ q $;
+;
+
+test "compiler checks a named unknown standing for a bound variable" {
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ E. ?oy ?f $ by keep [#1]
+        \\l2: $ q $ by ex_elim [l1, #2]
+    ;
+    var compiler = Compiler.initWithProof(std.testing.allocator, bound_unknown_mm0_src, proof_src);
+    const mmb = try compiler.compileMmb(std.testing.allocator);
+    defer std.testing.allocator.free(mmb);
+    try mm0.verifyPair(std.testing.allocator, bound_unknown_mm0_src, mmb);
+}
+
+test "compiler solves named unknowns through a rule with @freshen" {
+    // Only `ex_elim`'s premises fix `?oy` and `?f`. `@freshen c x` lets
+    // the walk rename inside `c`, which leaves its other arguments exact.
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ E. ?oy ?f $ by ?
+        \\l2: $ q $ by ex_elim [l1, #2]
+    ;
+    var compiler = Compiler.initWithProof(std.testing.allocator, bound_unknown_mm0_src, proof_src);
+    compiler.allow_search_placeholders = true;
+    try compiler.analyze();
+    try std.testing.expectEqual(@as(usize, 0), compiler.primaryDiagnostics().len);
+    const warnings = compiler.warningDiagnostics();
+    try std.testing.expectEqual(@as(usize, 1), warnings.len);
+    try std.testing.expectEqual(error.OpenGoal, warnings[0].err);
+    try std.testing.expectEqualStrings("E. x P x", warnings[0].detail.open_goal.goal.?);
+}
+
+test "compiler rejects an anonymous hole where a term takes a bound variable" {
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ E. _o (P x) $ by keep [#1]
+        \\l2: $ q $ by ex_elim [l1, #2]
+    ;
+    var compiler = Compiler.initWithProof(std.testing.allocator, bound_unknown_mm0_src, proof_src);
+    try std.testing.expectError(error.BoundnessMismatch, compiler.compileMmb(std.testing.allocator));
+}
+
 test "compiler stops inline proofs nested past its stack guard" {
     // The deepest nesting the parser accepts is deeper than the checker's
     // stack allows in any build mode.

@@ -1673,7 +1673,7 @@ pub const MM0Parser = struct {
         const coerced = try self.coerceExpr(expr, sort);
         // Match verifier semantics: bound params require bound exprs,
         // but regular params accept any expression (including bound vars).
-        if (arg.bound and !coerced.bound()) return error.BoundnessMismatch;
+        if (arg.bound and !fillsBoundSlot(coerced)) return error.BoundnessMismatch;
         // Note: dep checking is deferred to the verifier which checks deps
         // relative to the theorem's own bound variables. The expression's deps
         // here are relative to the calling theorem's context, not the callee's.
@@ -2044,6 +2044,17 @@ pub const MM0Parser = struct {
         return try self.applyTerm(prefix.term_id, filled_args);
     }
 
+    /// What may stand where a term takes a bound variable: a bound
+    /// variable, or in a proof a named unknown (`?x`), which the proof must
+    /// solve as one. An anonymous hole may not: nothing else could name
+    /// the variable it stands for.
+    fn fillsBoundSlot(expr: *const Expr) bool {
+        return switch (expr.*) {
+            .hole => |hole| hole.name != null,
+            else => expr.bound(),
+        };
+    }
+
     fn applyTerm(
         self: *MM0Parser,
         term_id: u32,
@@ -2056,7 +2067,7 @@ pub const MM0Parser = struct {
         var deps: u55 = 0;
         for (raw_args, term.args, 0..) |expr, arg, idx| {
             const coerced = try self.coerceExpr(expr, arg.sort);
-            if (arg.bound and !coerced.bound()) {
+            if (arg.bound and !fillsBoundSlot(coerced)) {
                 return error.BoundnessMismatch;
             }
             args[idx] = coerced;

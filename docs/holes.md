@@ -143,6 +143,11 @@ l2: $ G ⊢ p → p $ by imp_intro [l1]
 Nothing on `l1` fixes `?h`; `imp_intro` on `l2` does, so `l1` checks as
 `G , p ⊢ p`.
 
+A named unknown may also stand where a term takes a bound variable
+(`∃ ?x ?p`), and the proof must fix it as a variable: one of the
+theorem's, or a name from the sort's `@vars`. An anonymous hole may not
+stand there, since nothing else could name the variable it stands for.
+
 ### Validity rules
 
 - exactly one token follows `@unknown`, at most one per sort
@@ -212,16 +217,17 @@ successful check must agree with:
   own conclusion and premises are equated (a substitution in them is a
   `@rewrite` head, solved as above). With `ex_elim` read this way, a line
   `$ Γ ⊢ ?c $` cited as its minor premise takes the goal's conclusion. A
-  line whose rule has `@freshen` contributes nothing: the rule renames
-  bound variables before it matches;
+  rule with `@freshen` may rename the bound variables inside the arguments
+  it names, so each of its statements takes those arguments as unknowns of
+  their own, and only its other arguments tie the statements together:
+  `ex_elim`'s `@freshen c x` leaves `x`, `p` and the contexts forced;
 - a line whose rule has `@fallback` checks by one rule of the chain. Each
   rule is tried against everything else the pre-pass solved; a rule that
   clashes, or takes another number of premises, cannot be the one that
   checks. When one rule is left, its equations are committed; when several
   are, a name takes a value only if every one of them gives it that value.
   A `↔E` pair with an open conclusion is decided by its minor premise; a
-  `∧E` pair whose side is open still fixes the context both rules share.
-  A chain holding a `@freshen` rule forces nothing;
+  `∧E` pair whose side is open still fixes the context both rules share;
 - when the equations clash, the first line by which they do (found by
   solving ever longer runs of lines from the first) gives none of its own:
   its statement still stands for the lines that cite it. The block is
@@ -326,8 +332,9 @@ line fixed.
 ### Rejected
 
 - inside `.mm0` source — holes are a proof-side feature only;
-- in bound-variable positions of a binder (e.g. `sb a _wff x` where
-  the second argument is a bound variable);
+- anonymous holes in bound-variable positions of a binder (e.g.
+  `sb a _wff x` where the second argument is a bound variable); a named
+  unknown may stand there (below);
 - in refs (only the assertion may contain holes);
 - in a binding for a bound binder (a hole is not a bound variable).
 
@@ -701,9 +708,13 @@ idempotent bag in the conclusion, beside a member that is not empty, is
 named too, whatever the probe bound it to, unless a premise the `?` cites
 or another part of the conclusion mentions it: it may take its siblings'
 members as well as the rest of the goal's, so the goal does not fix it
-(`openShares`). A rule whose premise would need a hole
-where a term takes a bound variable (`∃ _obj ?p`) is not offered: no hole
-token can stand there. The edit ends with the cursor on the
+(`openShares`). A bound variable only the premises mention is named as
+well, whatever the probe bound it to, unless a premise the `?` cites
+mentions it: on `∃ x ¬ P x , ∀ x P x ⊢ ⊥`, `ex_elim`'s major premise is
+`?Γg ⊢ ∃ ?x ?φp`, and closing it with `ax` fixes `?x` as `x` and `?φp` as
+`¬ P x`. Without an `@unknown` prefix for the variable's sort, a rule
+whose premise would need a hole where a term takes a bound variable
+(`∃ _obj ?p`) is not offered: no hole token can stand there. The edit ends with the cursor on the
 first `?` it added: a command (`aufbau.showOpenGoal`) that the server runs
 as `window/showDocument` for clients that support it, and that the web
 editors run themselves.
@@ -745,7 +756,7 @@ This is the v1 surface. The following are deliberately out of scope:
 
 - holes in `.mm0` source;
 - a generic untyped `_`;
-- holes in bound-variable positions;
+- anonymous holes in bound-variable positions;
 - proof search during elaboration beyond existing inference, view,
   normalization, and fallback machinery (`auto?` searches, but only
   when asked, and its suggestion then elaborates like any other line);

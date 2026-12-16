@@ -17,12 +17,14 @@
 //! when its sort has an `@unknown` prefix, so the premises that mention it
 //! share it by name; a named unknown in the goal keeps its name. A share of
 //! an idempotent context split counts as open unless the split is forced
-//! (`openShares`), so a premise holding it cites no fact. Any other
-//! part still unknown is written with its sort's `@hole` token; a rule that
-//! would need a hole in a sort without one, or where a term takes a bound
-//! variable, is not offered. A
-//! `@fresh` variable a stated premise mentions is written as a binding
-//! (`freshPins`).
+//! (`openShares`), so a premise holding it cites no fact. A bound variable
+//! only the premises mention counts as open too, whatever variable the
+//! probe picked for it, unless a fact the `?` cites mentions it
+//! (`∃ ?x ?p` for `ex_elim`'s major premise). Any other part still unknown
+//! is written with its sort's `@hole` token; a rule that would need a hole
+//! in a sort without one, or an unnamed one where a term takes a bound
+//! variable, is not offered. A `@fresh` variable a stated premise mentions
+//! is written as a binding (`freshPins`).
 
 const std = @import("std");
 const types = @import("../types.zig");
@@ -291,7 +293,10 @@ fn plan(
 /// read back as an unknown of its sort stays open. One that stands where the goal has
 /// a part with a hole in it is that part, which the probe bound it to, names
 /// included; a bare anonymous hole says nothing a new name would not, so a
-/// variable bound to one is named too.
+/// variable bound to one is named too. A bound variable is named when the
+/// probe left it a stand-in, or when only premises the `?` does not cite
+/// mention it: the goal cannot fix it, so what the probe bound it to was a
+/// choice.
 fn nameOpenBinders(
     allocator: std.mem.Allocator,
     site: Site,
@@ -306,9 +311,14 @@ fn nameOpenBinders(
     if (parser.sort_unknown_prefixes.count() == 0) return bindings;
     var minted = std.ArrayListUnmanaged([]const u8).empty;
     for (rule.args, rule.arg_names, 0..) |arg, arg_name, idx| {
-        if (idx >= bindings.len or arg.bound) continue;
+        if (idx >= bindings.len) continue;
         if (bindings[idx]) |bound| {
-            if (!shares[idx] and !isAnonymousHole(&candidate.theorem, bound)) continue;
+            const open = if (arg.bound)
+                isUnnamedPlaceholder(&candidate.theorem, bound) or
+                    (!Rules.templateMentionsBinder(rule.concl, idx) and !cited(site, rule, idx))
+            else
+                shares[idx] or isAnonymousHole(&candidate.theorem, bound);
+            if (!open) continue;
         }
         const prefix = parser.sort_unknown_prefixes.get(arg.sort_name) orelse continue;
         const base = arg_name orelse continue;
@@ -378,17 +388,8 @@ fn openShares(
                 .binder => |binder| binder,
                 .app => return null,
             };
-            if (self.cited(binder) or self.elsewhere(binder, members)) return null;
+            if (cited(self.site, self.rule, binder) or self.elsewhere(binder, members)) return null;
             return binder;
-        }
-
-        /// Whether a premise the `?` cites mentions `binder`.
-        fn cited(self: *const @This(), binder: usize) bool {
-            const written = self.site.marker.refs;
-            for (written, self.rule.hyps[0..written.len]) |ref, premise| {
-                if (!isOpenRef(ref) and Rules.templateMentionsBinder(premise, binder)) return true;
-            }
-            return false;
         }
 
         /// Whether the conclusion mentions `binder` outside `members`, where
@@ -419,6 +420,15 @@ fn openShares(
     return open;
 }
 
+/// Whether a premise the `?` cites mentions `binder`.
+fn cited(site: Site, rule: *const RuleDecl, binder: usize) bool {
+    const written = site.marker.refs;
+    for (written, rule.hyps[0..written.len]) |ref, premise| {
+        if (!isOpenRef(ref) and Rules.templateMentionsBinder(premise, binder)) return true;
+    }
+    return false;
+}
+
 /// How often `template` mentions binder `idx`.
 fn mentionCount(template: TemplateExpr, idx: usize) usize {
     return switch (template) {
@@ -445,7 +455,8 @@ fn isOpenRef(ref: Ref) bool {
 }
 
 /// Whether `expr` has a hole where its term takes a bound variable, which
-/// no hole token can fill (`∃ _obj p` does not parse).
+/// no hole token can fill (`∃ _obj p` does not parse); a named unknown
+/// may stand there (`∃ ?x p`).
 fn holeInBoundSlot(theorem: *const TheoremContext, env: *const GlobalEnv, expr: ExprId) bool {
     return theorem.exprAny(expr, env, struct {
         fn pred(globals: *const GlobalEnv, self: *const TheoremContext, id: ExprId) bool {
@@ -455,11 +466,21 @@ fn holeInBoundSlot(theorem: *const TheoremContext, env: *const GlobalEnv, expr: 
             };
             const args = globals.terms.items[app.term_id].args;
             for (app.args, args) |arg, info| {
-                if (info.bound and self.isPlaceholder(arg)) return true;
+                if (info.bound and isUnnamedPlaceholder(self, arg)) return true;
             }
             return false;
         }
     }.pred);
+}
+
+/// Whether `expr` is a placeholder no name stands for.
+fn isUnnamedPlaceholder(theorem: *const TheoremContext, expr: ExprId) bool {
+    const pid = switch (theorem.interner.node(expr).*) {
+        .placeholder => |pid| pid,
+        .app, .variable => return false,
+    };
+    const info = theorem.placeholderInfo(pid) orelse return true;
+    return info.name == null;
 }
 
 fn isAnonymousHole(theorem: *const TheoremContext, expr: ExprId) bool {

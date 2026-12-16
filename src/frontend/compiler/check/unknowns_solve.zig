@@ -21,12 +21,13 @@
 //!
 //! A `@view`, `@recover`, `@abstract` or `@fresh` rule is checked through
 //! its view, but the proof applies the rule itself, so its literal
-//! statement gives the equations. A `@freshen` rule renames bound variables
-//! before it matches and contributes nothing; the walk fills names there.
-//! A line citing a `@fallback` chain checks by one of the
-//! chain's rules: each rule is tried on a trail, and when only one can
-//! check, its equations are committed; otherwise only the values every
-//! rule that can check agrees on are.
+//! statement gives the equations. A `@freshen` rule may rename the bound
+//! variables inside the arguments it names, so each of its statements takes
+//! those arguments as unknowns of its own (`statementBinders`). A line
+//! citing a `@fallback` chain checks by one of the chain's rules: each rule
+//! is tried on a trail, and when only one can check, its equations are
+//! committed; otherwise only the values every rule that can check agrees
+//! on are.
 
 const std = @import("std");
 const ExprModule = @import("../../../trusted/expressions.zig");
@@ -51,6 +52,7 @@ const CompilerVars = @import("../vars.zig");
 const AcuiBag = @import("../../acui_bag.zig");
 const HeadClass = @import("../../head_class.zig");
 const Canonicalizer = @import("../../normalizer.zig").Canonicalizer;
+const FreshenDecl = @import("../fresh_select.zig").FreshenDecl;
 
 pub const Inputs = struct {
     allocator: std.mem.Allocator,
@@ -340,6 +342,8 @@ const Solver = struct {
     clash_terms: ?[2]ExprId = null,
     /// Equations a rewrite step was committed for, so it is not again.
     steps_done: std.ArrayListUnmanaged([2]ExprId) = .empty,
+    /// Scratch of `statementBinders`.
+    renamed_binders: std.ArrayListUnmanaged(ExprId) = .empty,
 
     const Slot = struct {
         binding: ?ExprId = null,
@@ -413,6 +417,7 @@ const Solver = struct {
         for (self.choices.items) |choice| allocator.free(choice.rules);
         self.choices.deinit(allocator);
         self.steps_done.deinit(allocator);
+        self.renamed_binders.deinit(allocator);
         if (self.canonicalizer) |*canonicalizer| canonicalizer.deinit();
     }
 
@@ -582,7 +587,6 @@ const Solver = struct {
         if (!isOrdinaryRuleName(app.rule_name)) return;
         const rule_id = theory.env.rule_names.get(app.rule_name) orelse return;
         if (theory.registry.getFallbackRule(rule_id) == null) {
-            if (!self.literalRule(rule_id)) return;
             const rule: *const RuleDecl = &theory.env.rules.items[rule_id];
             if (app.refs.len != rule.hyps.len) return;
             return self.ruleApplication(app, rule_id, goal);
@@ -595,9 +599,6 @@ const Solver = struct {
         while (next) |candidate| : (next = theory.registry.getFallbackRule(candidate)) {
             // A cycle is the walk's error to report.
             if (std.mem.indexOfScalar(u32, rules.items, candidate) != null) return;
-            // A rule the pass cannot read could always be the one that
-            // checks, so the chain forces nothing.
-            if (!self.literalRule(candidate)) return;
             try rules.append(allocator, candidate);
         }
         const owned = try rules.toOwnedSlice(allocator);
@@ -618,10 +619,13 @@ const Solver = struct {
         for (rule.args, binders) |arg, *binder| {
             binder.* = try self.mint(arg.sort_name);
         }
+        const renamed = theory.freshen_bindings.get(rule_id) orelse &.{};
         for (app.arg_bindings) |binding| {
             const idx = for (rule.arg_names, 0..) |name, i| {
                 if (name != null and std.mem.eql(u8, name.?, binding.name)) break i;
             } else continue;
+            // The walk may rename inside it (`statementBinders`).
+            if (freshens(renamed, idx)) continue;
             // As the walk does: an `@vars` token the text names becomes
             // its theorem-local dummy.
             const value = blk: {
@@ -644,9 +648,9 @@ const Solver = struct {
             try self.equate(binders[idx], (try self.internSurface(value)) orelse continue);
         }
 
-        try self.equate(try theorem.instantiateTemplate(rule.concl, binders), goal);
+        try self.equate(try theorem.instantiateTemplate(rule.concl, try self.statementBinders(rule, renamed, binders)), goal);
         for (app.refs, rule.hyps) |ref, hyp| {
-            const premise = try theorem.instantiateTemplate(hyp, binders);
+            const premise = try theorem.instantiateTemplate(hyp, try self.statementBinders(rule, renamed, binders));
             switch (ref) {
                 .hyp => |hyp_ref| {
                     const resolved = ProofScript.resolveHypRef(
@@ -667,15 +671,26 @@ const Solver = struct {
         }
     }
 
-    /// Whether `rule_id`'s literal conclusion and premises hold of every
-    /// line that applies it. A `@view`, `@recover`, `@abstract` or `@fresh`
-    /// rule is checked through its view, but the proof still applies the
-    /// rule itself, so its literal statement is forced; a substitution in
-    /// it is a rewrite head and waits like any other. A `@freshen` rule
-    /// renames bound variables before it matches, so its literal statement
-    /// would clash with a line that is only alpha-equivalent to it.
-    fn literalRule(self: *const Solver, rule_id: u32) bool {
-        return !self.inputs.theory.freshen_bindings.contains(rule_id);
+    /// `binders` for one statement of `rule`, with a new unknown for each
+    /// argument its `@freshen` annotations (`renamed`) name. Where a
+    /// dependency check asks it to, the walk renames the bound variables
+    /// inside such an argument, so the rule's statements agree on it only
+    /// up to that renaming and none of them fixes it for another; the
+    /// other arguments are the same in every statement. The slice is the
+    /// solver's scratch, valid until the next call.
+    fn statementBinders(
+        self: *Solver,
+        rule: *const RuleDecl,
+        renamed: []const FreshenDecl,
+        binders: []const ExprId,
+    ) ![]const ExprId {
+        if (renamed.len == 0) return binders;
+        self.renamed_binders.clearRetainingCapacity();
+        try self.renamed_binders.appendSlice(self.inputs.allocator, binders);
+        for (self.renamed_binders.items, rule.args, 0..) |*slot, arg, idx| {
+            if (freshens(renamed, idx)) slot.* = try self.mint(arg.sort_name);
+        }
+        return self.renamed_binders.items;
     }
 
     // ---------------------------------------------------------------
@@ -2207,6 +2222,14 @@ fn textMayHold(parser: *const MM0Parser, text: []const u8) bool {
         if (std.mem.indexOf(u8, text, token.*) != null) return true;
     }
     return textMayName(parser, text);
+}
+
+/// Whether a `@freshen` annotation of `renamed` names argument `idx`.
+fn freshens(renamed: []const FreshenDecl, idx: usize) bool {
+    for (renamed) |decl| {
+        if (decl.target_arg_idx == idx) return true;
+    }
+    return false;
 }
 
 fn isOrdinaryRuleName(name: []const u8) bool {
