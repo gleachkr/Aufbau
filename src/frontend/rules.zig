@@ -115,6 +115,18 @@ pub fn templateMentionsBinder(template: TemplateExpr, idx: usize) bool {
     };
 }
 
+/// How many times `template` mentions binder `idx`.
+pub fn templateMentionCount(template: TemplateExpr, idx: usize) usize {
+    return switch (template) {
+        .binder => |b| @intFromBool(b == idx),
+        .app => |app| blk: {
+            var count: usize = 0;
+            for (app.args) |arg| count += templateMentionCount(arg, idx);
+            break :blk count;
+        },
+    };
+}
+
 /// True when `template` references a binder that `bindings` leaves unbound.
 /// Indices past `bindings` count as bound.
 pub fn templateHasUnboundBinder(

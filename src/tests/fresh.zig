@@ -341,7 +341,8 @@ test "recover-hole seeding allocates distinct vars per omitted hole" {
             .{ .sort_name = "wff", .bound = false, .deps = 0 },
             .{ .sort_name = "obj", .bound = true, .deps = 2 },
         },
-        .{ .app = .{ .term_id = 0, .args = &.{} } },
+        // The conclusion fixes the pattern, which has neither hole.
+        .{ .binder = 2 },
         &[_]TemplateExpr{},
         &[_]DerivedBinding{
             .{ .recover = .{

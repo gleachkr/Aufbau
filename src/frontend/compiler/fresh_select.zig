@@ -10,7 +10,8 @@ const SortVarRegistry = CompilerVars.SortVarRegistry;
 const DefOps = @import("../def_ops.zig");
 const DerivedBindings = @import("../derived_bindings.zig");
 const DerivedBinding = DerivedBindings.DerivedBinding;
-const TemplateExpr = @import("../rules.zig").TemplateExpr;
+const Rules = @import("../rules.zig");
+const TemplateExpr = Rules.TemplateExpr;
 const ArgInfo = @import("../parse_recovery.zig").ArgInfo;
 const AssertionStmt = @import("../parse_recovery.zig").AssertionStmt;
 const MM0Parser = @import("../parse_recovery.zig").MM0Parser;
@@ -443,6 +444,9 @@ pub fn seedRecoverHolesFromVarsPool(
         if (visible_conclusion_binders[hole_view_idx]) continue;
         const rule_idx = binder_map[hole_view_idx] orelse continue;
         if (partial_bindings[rule_idx] != null) continue;
+        // Whether the hole is erased can only be read off a pattern
+        // something fixes: with the pattern still open, so is the hole.
+        if (!patternFixed(recover.pattern_view_idx, binder_map, partial_bindings, conclusion, hyps[0..paired_hyps])) continue;
         if (!arg_infos[hole_view_idx].bound) continue;
 
         const selection = chooseFreshBinding(
@@ -462,6 +466,25 @@ pub fn seedRecoverHolesFromVarsPool(
         seeded_holes[hole_view_idx] = true;
     }
     return seeds;
+}
+
+/// Whether something fixes view binder `idx`: an explicit binding, the
+/// conclusion, or a premise a fact is cited for.
+fn patternFixed(
+    idx: usize,
+    binder_map: []const ?usize,
+    partial_bindings: []const ?ExprId,
+    conclusion: TemplateExpr,
+    cited_hyps: []const TemplateExpr,
+) bool {
+    if (binder_map[idx]) |rule_idx| {
+        if (partial_bindings[rule_idx] != null) return true;
+    }
+    if (Rules.templateMentionsBinder(conclusion, idx)) return true;
+    for (cited_hyps) |hyp| {
+        if (Rules.templateMentionsBinder(hyp, idx)) return true;
+    }
+    return false;
 }
 
 // Marks each conclusion binder that is *positionally reachable* in `expr_id`

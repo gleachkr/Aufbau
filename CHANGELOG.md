@@ -80,6 +80,19 @@ This file records notable user-facing changes to Aufbau. The project follows
   the goal fixes the split or leaves it open, as `not_elim` on
   `¬ b , b ⊢ ⊥` does. Such a rule was left out, and the checker reads the context split modulo order now, so an
   inline step under one can also leave out more of its bindings.
+- The rules offered on an open goal `?` include those with a `@view`
+  whose own conclusion waits on their premises, such as ∀E (`all_elim`,
+  concluding `[x := t] p`): on `∀ x P x , Q a ⊢ P a` it offers
+  `∀ x P x , Q a ⊢ ∀ ?x ?φp`, and closing that line with `ax` lets the
+  check read `t` as `a`. Rules whose `@view` splits the context
+  (`g , h ⊢ c`, as `ex_elim`'s does) are offered on a goal with a single
+  assumption or a bare context variable too (`∀ x P x ⊢ ⊥`, `g ⊢ c`),
+  with both shares named; their view used to meet only a context of the
+  same shape.
+- With no fact cited, a `@view` whose context splits into shares nothing
+  else fixes (`weak`: `g , h ⊢ p`) no longer splits the goal's context by
+  position: on `A , B ⊢ p` an inline step under `weak` used to be
+  expected to prove `A ⊢ p`, and now gets no context from the view.
 - Text after the statement in an `@view` annotation, other than a
   comment, is an error in the annotation. It used to be parsed as a
   further declaration, which corrupted the theory's own tables: the next

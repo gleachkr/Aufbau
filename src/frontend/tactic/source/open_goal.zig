@@ -18,9 +18,8 @@
 //! share it by name; a named unknown in the goal keeps its name. A share of
 //! an idempotent context split counts as open unless the split is forced
 //! (`openShares`), so a premise holding it cites no fact. A bound variable
-//! only the premises mention counts as open too, whatever variable the
-//! probe picked for it, unless a fact the `?` cites mentions it
-//! (`∃ ?x ?p` for `ex_elim`'s major premise). Any other part still unknown
+//! nothing fixes yet is open too (`∃ ?x ?p` for `ex_elim`'s major premise,
+//! `∀ ?x ?p` for `all_elim`'s). Any other part still unknown
 //! is written with its sort's `@hole` token; a rule that would need a hole
 //! in a sort without one, or an unnamed one where a term takes a bound
 //! variable, is not offered. A `@fresh` variable a stated premise mentions
@@ -294,9 +293,7 @@ fn plan(
 /// a part with a hole in it is that part, which the probe bound it to, names
 /// included; a bare anonymous hole says nothing a new name would not, so a
 /// variable bound to one is named too. A bound variable is named when the
-/// probe left it a stand-in, or when only premises the `?` does not cite
-/// mention it: the goal cannot fix it, so what the probe bound it to was a
-/// choice.
+/// probe left it a stand-in: neither the goal nor a cited fact fixed it.
 fn nameOpenBinders(
     allocator: std.mem.Allocator,
     site: Site,
@@ -314,8 +311,7 @@ fn nameOpenBinders(
         if (idx >= bindings.len) continue;
         if (bindings[idx]) |bound| {
             const open = if (arg.bound)
-                isUnnamedPlaceholder(&candidate.theorem, bound) or
-                    (!Rules.templateMentionsBinder(rule.concl, idx) and !cited(site, rule, idx))
+                isUnnamedPlaceholder(&candidate.theorem, bound)
             else
                 shares[idx] or isAnonymousHole(&candidate.theorem, bound);
             if (!open) continue;
@@ -396,8 +392,8 @@ fn openShares(
         /// the goal fixes it.
         fn elsewhere(self: *const @This(), binder: usize, members: []const TemplateExpr) bool {
             var in_bag: usize = 0;
-            for (members) |member| in_bag += mentionCount(member, binder);
-            return mentionCount(self.rule.concl, binder) > in_bag;
+            for (members) |member| in_bag += Rules.templateMentionCount(member, binder);
+            return Rules.templateMentionCount(self.rule.concl, binder) > in_bag;
         }
 
         /// Whether `member` adds no member: the unit, or a variable bound
@@ -430,17 +426,6 @@ fn cited(site: Site, rule: *const RuleDecl, binder: usize) bool {
 }
 
 /// How often `template` mentions binder `idx`.
-fn mentionCount(template: TemplateExpr, idx: usize) usize {
-    return switch (template) {
-        .binder => |b| @intFromBool(b == idx),
-        .app => |app| blk: {
-            var count: usize = 0;
-            for (app.args) |arg| count += mentionCount(arg, idx);
-            break :blk count;
-        },
-    };
-}
-
 /// Whether `template` mentions a binder `binders` marks.
 fn mentionsAny(template: TemplateExpr, binders: []const bool) bool {
     for (binders, 0..) |marked, idx| {

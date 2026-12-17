@@ -708,11 +708,24 @@ idempotent bag in the conclusion, beside a member that is not empty, is
 named too, whatever the probe bound it to, unless a premise the `?` cites
 or another part of the conclusion mentions it: it may take its siblings'
 members as well as the rest of the goal's, so the goal does not fix it
-(`openShares`). A bound variable only the premises mention is named as
-well, whatever the probe bound it to, unless a premise the `?` cites
-mentions it: on `∃ x ¬ P x , ∀ x P x ⊢ ⊥`, `ex_elim`'s major premise is
-`?Γg ⊢ ∃ ?x ?φp`, and closing it with `ax` fixes `?x` as `x` and `?φp` as
-`¬ P x`. Without an `@unknown` prefix for the variable's sort, a rule
+(`openShares`). A bound variable neither the goal nor a premise the `?`
+cites fixes is named as well: on `∃ x ¬ P x , ∀ x P x ⊢ ⊥`, `ex_elim`'s
+major premise is `?Γg ⊢ ∃ ?x ?φp`, and closing it with `ax` fixes `?x` as
+`x` and `?φp` as `¬ P x`. The `@vars` pool names a `@recover` hole only
+once something fixes the pattern it is read from, so it names none here.
+A rule with a `@view` is offered when the view's conclusion meets the
+goal, even where the rule's own conclusion waits on its premises:
+`all_elim`'s `[x := t] p` gives `?Γ ⊢ ∀ ?x ?φp` on any goal, and the line
+check reads `t` off the goal once a fact states the premise. The parts
+of the rule's conclusion its variables fix are still compared with the
+goal. With no fact cited, a view conclusion whose context is made of
+shares that nothing else fixes (`g , h ⊢ c`, where `g` and `h` are
+unbound and appear nowhere else in it) leaves the split open when a unit
+law lets any context split: it meets any context, one member or a bare
+context variable as well, and the shares stay unbound, except on the
+empty context, which splits only one way. Apply names them (`?Γg`, `?Γh`), whether the context
+is a set or a multiset, and an inline step under such a rule gets no
+context from it. Without an `@unknown` prefix for the variable's sort, a rule
 whose premise would need a hole where a term takes a bound variable
 (`∃ _obj ?p`) is not offered: no hole token can stand there. The edit ends with the cursor on the
 first `?` it added: a command (`aufbau.showOpenGoal`) that the server runs

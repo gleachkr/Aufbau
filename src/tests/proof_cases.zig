@@ -824,6 +824,7 @@ const proof_cases = [_]ProofCase{
     // non-idempotent (ACU) residual subtracts as a multiset.
     .{ .stem = "pass_acui_residual_noncomm", .outcome = .pass },
     .{ .stem = "pass_acui_residual_multiset", .outcome = .pass },
+    .{ .stem = "pass_view_open_shares_hint", .outcome = .pass },
     // The ∃E eigencondition must refuse an INFERRED eigenvariable exactly
     // as it refuses an explicit one.
     .{

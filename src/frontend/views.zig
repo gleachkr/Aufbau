@@ -2,7 +2,8 @@ const std = @import("std");
 const GlobalEnv = @import("./env.zig").GlobalEnv;
 const ExprId = @import("./expr.zig").ExprId;
 const TheoremContext = @import("./expr.zig").TheoremContext;
-const TemplateExpr = @import("./rules.zig").TemplateExpr;
+const Rules = @import("./rules.zig");
+const TemplateExpr = Rules.TemplateExpr;
 const RewriteRegistry = @import("./rewrite_registry.zig").RewriteRegistry;
 const ResolvedStructuralCombiner =
     @import("./rewrite_registry.zig").ResolvedStructuralCombiner;
@@ -660,10 +661,12 @@ fn matchViewAgainstConclusion(
 
     if (conclusion) |actual_conclusion| {
         const matched = try matchViewConclusion(
+            env,
             session,
             view,
             actual_conclusion,
             holey_bindings,
+            ref_exprs,
         );
         if (!matched) {
             const state = initial_state orelse {
@@ -700,6 +703,188 @@ fn matchViewAgainstConclusion(
         return err;
     };
 }
+
+/// What `Wildcards` replaces.
+const WildParts = enum {
+    /// A bag of open shares (`matchViewConclusion`).
+    open_share_bags,
+    /// A bag or a @rewrite redex mentioning an open binder: the split it
+    /// stands for, or what it rewrites to, is not fixed yet
+    /// (`templateMeetsLeavingOpen`).
+    open_parts,
+};
+
+/// A template with some of its parts replaced by wildcards: binders past
+/// the rule's own, each occurring once. A wildcard matches whatever it
+/// faces, through definitions, rewrites and bags as any binder does, and
+/// leaves the binders of the part it replaced open.
+const Wildcards = struct {
+    arena: std.heap.ArenaAllocator,
+    template: TemplateExpr,
+    /// The rule's args, then one per wildcard.
+    args: []const ArgInfo,
+    base_len: usize,
+    /// With `.open_share_bags`, the bag each wildcard replaced.
+    bags: std.ArrayListUnmanaged(ShareBag) = .empty,
+
+    const ShareBag = struct {
+        unit_term_id: u32,
+        shares: []const usize,
+    };
+
+    fn init(
+        allocator: std.mem.Allocator,
+        env: *const GlobalEnv,
+        registry: *RewriteRegistry,
+        rule_args: []const ArgInfo,
+        template: TemplateExpr,
+        bindings: []const ?ExprId,
+        parts: WildParts,
+    ) !Wildcards {
+        var self: Wildcards = .{
+            .arena = .init(allocator),
+            .template = template,
+            .args = rule_args,
+            .base_len = rule_args.len,
+        };
+        errdefer self.arena.deinit();
+        var build: Build = .{
+            .wildcards = &self,
+            .env = env,
+            .registry = registry,
+            .root = template,
+            .bindings = bindings,
+            .parts = parts,
+        };
+        // A wildcard may depend on every bound variable of the rule.
+        for (rule_args) |arg| {
+            if (arg.bound) build.deps |= arg.deps;
+        }
+        if (try build.visit(template)) |replaced| {
+            self.template = replaced;
+            self.args = try std.mem.concat(
+                self.arena.allocator(),
+                ArgInfo,
+                &.{ rule_args, build.wild_args.items },
+            );
+        }
+        return self;
+    }
+
+    fn deinit(self: *Wildcards) void {
+        self.arena.deinit();
+    }
+
+    fn count(self: *const Wildcards) usize {
+        return self.args.len - self.base_len;
+    }
+
+    /// Hand what a match over `args` left in `state` back to the rule's
+    /// own binders. The empty bag splits only one way, so a wildcard that
+    /// met it makes each of its shares empty.
+    fn narrow(
+        self: *const Wildcards,
+        allocator: std.mem.Allocator,
+        theorem: *TheoremContext,
+        state: *DefOps.MatchSeedState,
+    ) !void {
+        for (self.bags.items, self.base_len..) |bag, idx| {
+            const value = switch (state.bindings[idx]) {
+                .exact => |expr| expr,
+                else => continue,
+            };
+            const unit = try theorem.interner.internApp(bag.unit_term_id, &.{});
+            if (value != unit) continue;
+            for (bag.shares) |share| state.replaceSeed(allocator, share, .{ .exact = unit });
+        }
+        try state.resizeBindings(allocator, self.base_len);
+    }
+
+    const Build = struct {
+        wildcards: *Wildcards,
+        env: *const GlobalEnv,
+        registry: *RewriteRegistry,
+        root: TemplateExpr,
+        bindings: []const ?ExprId,
+        parts: WildParts,
+        deps: u55 = 0,
+        wild_args: std.ArrayListUnmanaged(ArgInfo) = .empty,
+
+        /// `template` with its parts replaced, or null when none is.
+        fn visit(self: *Build, template: TemplateExpr) anyerror!?TemplateExpr {
+            const app = switch (template) {
+                .binder => return null,
+                .app => |app| app,
+            };
+            if (try self.wildcard(template, app)) |wild| return wild;
+            var args: ?[]TemplateExpr = null;
+            for (app.args, 0..) |arg, idx| {
+                const part = try self.visit(arg) orelse continue;
+                if (args == null) {
+                    args = try self.wildcards.arena.allocator().dupe(TemplateExpr, app.args);
+                }
+                args.?[idx] = part;
+            }
+            return .{ .app = .{
+                .term_id = app.term_id,
+                .args = args orelse return null,
+            } };
+        }
+
+        fn wildcard(
+            self: *Build,
+            template: TemplateExpr,
+            app: TemplateExpr.App,
+        ) !?TemplateExpr {
+            const arena = self.wildcards.arena.allocator();
+            const bag = try self.registry.resolveStructuralCombiner(self.env, app.term_id);
+            switch (self.parts) {
+                .open_share_bags => {
+                    const acui = bag orelse return null;
+                    const shares = try self.openShares(acui, template) orelse return null;
+                    try self.wildcards.bags.append(arena, .{
+                        .unit_term_id = acui.unit_term_id,
+                        .shares = shares,
+                    });
+                },
+                .open_parts => {
+                    const opens = bag != null or self.registry.getRewriteRules(app.term_id).len != 0;
+                    if (!opens or !Rules.templateHasUnboundBinder(template, self.bindings)) return null;
+                },
+            }
+            try self.wild_args.append(arena, .{
+                .sort_name = self.env.terms.items[app.term_id].ret_sort_name,
+                .bound = false,
+                .deps = self.deps,
+            });
+            return .{ .binder = self.wildcards.base_len + self.wild_args.items.len - 1 };
+        }
+
+        /// The members of the bag `template` when each is a binder still
+        /// unbound that the root mentions only there, and a unit law lets
+        /// any part of the goal split among them.
+        fn openShares(
+            self: *Build,
+            acui: ResolvedStructuralCombiner,
+            template: TemplateExpr,
+        ) !?[]const usize {
+            if (!acui.supportsLeftUnit() and !acui.supportsRightUnit()) return null;
+            const arena = self.wildcards.arena.allocator();
+            var leaves: std.ArrayListUnmanaged(TemplateExpr) = .empty;
+            try AcuiBag.Spine.raw(acui.head_term_id).collectTemplate(arena, template, &leaves);
+            const shares = try arena.alloc(usize, leaves.items.len);
+            for (leaves.items, shares) |leaf, *share| {
+                share.* = switch (leaf) {
+                    .binder => |idx| idx,
+                    .app => return null,
+                };
+                if (self.bindings[share.*] != null) return null;
+                if (Rules.templateMentionCount(self.root, share.*) != 1) return null;
+            }
+            return shares;
+        }
+    };
+};
 
 fn matchViewHypsBeforeConclusion(
     env: *const GlobalEnv,
@@ -773,7 +958,7 @@ fn matchHypsThenConclusion(
             return false;
         }
     }
-    return try matchConclusionAfterHyps(env, session, view, conclusion, trace);
+    return try matchConclusionAfterHyps(env, session, view, conclusion, ref_exprs, trace);
 }
 
 fn matchConclusionAfterHyps(
@@ -781,6 +966,7 @@ fn matchConclusionAfterHyps(
     session: *DefOps.RuleMatchSession,
     view: *const ViewDecl,
     conclusion: ViewConclusion,
+    ref_exprs: []const ExprId,
     trace: bool,
 ) !bool {
     if (trace) {
@@ -804,6 +990,7 @@ fn matchConclusionAfterHyps(
         session,
         view,
         conclusion,
+        ref_exprs,
         trace,
     )) {
         return true;
@@ -828,6 +1015,7 @@ fn matchConclusionAfterHyps(
             session,
             view,
             conclusion,
+            ref_exprs,
             trace,
         );
     }
@@ -839,6 +1027,7 @@ fn matchConclusionMaybeTraced(
     session: *DefOps.RuleMatchSession,
     view: *const ViewDecl,
     conclusion: ViewConclusion,
+    ref_exprs: []const ExprId,
     trace: bool,
 ) !bool {
     if (trace) {
@@ -850,9 +1039,10 @@ fn matchConclusionMaybeTraced(
             view,
             conclusion,
             null,
+            ref_exprs,
         );
     }
-    return try matchViewConclusion(session, view, conclusion, null);
+    return try matchViewConclusion(env, session, view, conclusion, null, ref_exprs);
 }
 
 fn matchHypRef(
@@ -1113,12 +1303,36 @@ fn assignAcuiResidualBag(
     }
 }
 
+/// Match a view's conclusion. With no fact cited, the goal is all there is
+/// to meet, and a context the view splits into shares (`G , H ⊢ c`) that
+/// nothing else in its conclusion mentions says nothing about the split:
+/// every split fits. Such shares stay open, a wildcard standing for their
+/// bag. With facts cited, the facts fix the shares
+/// (`matchViewHypsBeforeConclusion`).
 fn matchViewConclusion(
+    env: *const GlobalEnv,
     session: *DefOps.RuleMatchSession,
     view: *const ViewDecl,
     conclusion: ViewConclusion,
     holey_bindings: ?[]?ExprId,
+    ref_exprs: []const ExprId,
 ) !bool {
+    if (ref_exprs.len == 0) if (session.shared.registry) |registry| {
+        const allocator = session.shared.allocator;
+        const bindings = try session.materializeOptionalBindings();
+        defer allocator.free(bindings);
+        var wildcards = try Wildcards.init(
+            allocator,
+            env,
+            registry,
+            view.arg_infos,
+            view.concl,
+            bindings,
+            .open_share_bags,
+        );
+        defer wildcards.deinit();
+        if (wildcards.count() != 0) return try matchWithWildcards(session, &wildcards, conclusion);
+    };
     return switch (conclusion) {
         .concrete => |line_expr| try matchConcreteViewConclusion(
             session,
@@ -1132,6 +1346,35 @@ fn matchViewConclusion(
             holey_bindings,
         ),
     };
+}
+
+/// Match `wildcards.template` in a session that has the wildcards too,
+/// then hand the bindings back to `session`.
+fn matchWithWildcards(
+    session: *DefOps.RuleMatchSession,
+    wildcards: *const Wildcards,
+    conclusion: ViewConclusion,
+) !bool {
+    const allocator = session.shared.allocator;
+    var state = try session.saveSeedState();
+    defer state.deinit(allocator);
+    try state.resizeBindings(allocator, wildcards.args.len);
+    var wide = try DefOps.RuleMatchSession.initFromSeedState(
+        session.shared,
+        wildcards.args,
+        &state,
+    );
+    defer wide.deinit();
+    const matched = switch (conclusion) {
+        .concrete => |expr| try wide.matchModuloRewrites(wildcards.template, expr),
+        .holey => |expr| try matchHoley(&wide, wildcards.template, expr),
+    };
+    if (!matched) return false;
+    var out = try wide.saveSeedState();
+    defer out.deinit(allocator);
+    try wildcards.narrow(allocator, session.shared.theorem, &out);
+    try session.restoreFromSeedState(&out);
+    return true;
 }
 
 fn matchViewAgainstConclusionDebug(
@@ -1161,6 +1404,7 @@ fn matchViewAgainstConclusionDebug(
             view,
             actual_conclusion,
             holey_bindings,
+            ref_exprs,
         )) {
             const state = initial_state orelse {
                 return error.ViewConclusionMismatch;
@@ -1240,49 +1484,26 @@ fn matchViewConclusionDebug(
     view: *const ViewDecl,
     conclusion: ViewConclusion,
     holey_bindings: ?[]?ExprId,
+    ref_exprs: []const ExprId,
 ) !bool {
+    const matched = try matchViewConclusion(env, session, view, conclusion, holey_bindings, ref_exprs);
     switch (conclusion) {
         .concrete => |line_expr| {
-            const concl_text = try ViewTrace.formatExpr(
-                allocator,
-                theorem,
-                env,
-                line_expr,
-            );
+            const concl_text = try ViewTrace.formatExpr(allocator, theorem, env, line_expr);
             defer allocator.free(concl_text);
-            if (try matchConcreteViewConclusion(session, view, line_expr)) {
-                ViewTrace.printMessage(
-                    "view conclusion matched: {s}",
-                    .{concl_text},
-                );
-                return true;
+            if (matched) {
+                ViewTrace.printMessage("view conclusion matched: {s}", .{concl_text});
+            } else {
+                ViewTrace.printMessage("view conclusion mismatch: {s}", .{concl_text});
             }
-            ViewTrace.printMessage(
-                "view conclusion mismatch: {s}",
-                .{concl_text},
-            );
-            return false;
         },
-        .holey => |holey| {
-            if (try matchHoleyViewConclusion(
-                session,
-                view,
-                holey,
-                holey_bindings,
-            )) {
-                ViewTrace.printMessage(
-                    "view conclusion matched holey assertion",
-                    .{},
-                );
-                return true;
-            }
-            ViewTrace.printMessage(
-                "view conclusion mismatch with holey assertion",
-                .{},
-            );
-            return false;
+        .holey => if (matched) {
+            ViewTrace.printMessage("view conclusion matched holey assertion", .{});
+        } else {
+            ViewTrace.printMessage("view conclusion mismatch with holey assertion", .{});
         },
     }
+    return matched;
 }
 
 fn matchConcreteViewConclusion(
@@ -1309,15 +1530,54 @@ fn matchHoleyViewConclusion(
         return true;
     }
 
+    return try matchHoley(session, view.concl, holey);
+}
+
+/// Match `template` against `holey`, its line holes matching anything.
+fn matchHoley(
+    session: *DefOps.RuleMatchSession,
+    template: TemplateExpr,
+    holey: ExprId,
+) !bool {
     const saved = session.shared.holes_match_anything;
     session.shared.holes_match_anything = true;
     defer session.shared.holes_match_anything = saved;
-    var comparison = try session.beginNormalizedComparison(view.concl, holey);
+    var comparison = try session.beginNormalizedComparison(template, holey);
     defer comparison.deinit();
     return try comparison.finish(
         comparison.expected_expr,
         comparison.actual_expr,
     );
+}
+
+/// Whether `template` can meet `goal` with the binders `bindings` fixes
+/// taking those values. An open binder matches whatever it faces, the same
+/// thing at each occurrence, and a bag or @rewrite redex mentioning one
+/// matches any part of the goal: only what is fixed is compared.
+pub fn templateMeetsLeavingOpen(
+    allocator: std.mem.Allocator,
+    theorem: *TheoremContext,
+    env: *const GlobalEnv,
+    registry: *RewriteRegistry,
+    arg_infos: []const ArgInfo,
+    template: TemplateExpr,
+    bindings: []const ?ExprId,
+    goal: ExprId,
+) !bool {
+    var wildcards = try Wildcards.init(allocator, env, registry, arg_infos, template, bindings, .open_parts);
+    defer wildcards.deinit();
+    const seeds = try allocator.alloc(DefOps.BindingSeed, wildcards.args.len);
+    defer allocator.free(seeds);
+    @memset(seeds, .none);
+    for (bindings, seeds[0..bindings.len]) |binding, *seed| {
+        if (binding) |expr| seed.* = .{ .exact = expr };
+    }
+    var def_ops = DefOps.Context.initWithRegistry(allocator, theorem, env, registry);
+    defer def_ops.deinit();
+    var session = try def_ops.beginRuleMatch(wildcards.args, seeds);
+    defer session.deinit();
+    if (theorem.containsLineHole(goal)) return try matchHoley(&session, wildcards.template, goal);
+    return try session.matchModuloRewrites(wildcards.template, goal);
 }
 
 fn applyHoleyDerivedBindings(

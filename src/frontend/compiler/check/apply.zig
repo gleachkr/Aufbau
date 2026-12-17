@@ -878,37 +878,59 @@ noinline fn finishCandidate(
             );
         }
 
-        const conclusion_mark = checked.items.len;
         // A probe may be abandoned, so it must not allocate theorem-local
         // hidden witnesses. The full application below gets the provider.
         var probe_conversion = conversion;
         probe_conversion.fresh = null;
-        const line_idx = (Matching.tryBuildConclusionLine(
-            probe_conversion,
-            candidate.displayed_conclusion,
-            candidate.raw_conclusion,
-            rule_id,
-            filled_bindings,
-            refs,
-        ) catch |err| {
-            if (checkedRangeOwnsRefs(checked.items[conclusion_mark..], refs)) {
-                refs_owned.* = false;
-            }
-            if (checkedRangeOwnsBindings(
-                checked.items[conclusion_mark..],
+        // The rule's conclusion must meet the goal. A view may have met the
+        // goal for it and left variables of it to the premises
+        // (`all_elim`'s `[x := t] p` waits on `∀ x p`): those match whatever
+        // they face, and the line check compares the rest once facts fix
+        // them, so no checked line is built here.
+        const concl_left_open = setup.maybe_view != null and
+            OpenTerms.templateHasUnresolvedBinder(rule.concl, optional_bindings);
+        // No checked line takes the bindings then: the probe frees them.
+        defer if (concl_left_open and !filled_bindings_owned) allocator.free(filled_bindings);
+        if (concl_left_open) {
+            if (!try CompilerViews.templateMeetsLeavingOpen(
+                allocator,
+                theorem,
+                env,
+                registry,
+                rule.args,
+                rule.concl,
+                optional_bindings,
+                candidate.displayed_conclusion,
+            )) return error.ConclusionMismatch;
+            filled_bindings_owned = false;
+        } else {
+            const conclusion_mark = checked.items.len;
+            _ = (Matching.tryBuildConclusionLine(
+                probe_conversion,
+                candidate.displayed_conclusion,
+                candidate.raw_conclusion,
+                rule_id,
                 filled_bindings,
-            )) {
-                filled_bindings_owned = false;
-            }
-            CheckedIr.rollbackToMark(allocator, checked, conclusion_mark);
-            return err;
-        }) orelse {
-            CheckedIr.rollbackToMark(allocator, checked, conclusion_mark);
-            return error.ConclusionMismatch;
-        };
-        _ = line_idx;
-        refs_owned.* = false;
-        filled_bindings_owned = false;
+                refs,
+            ) catch |err| {
+                if (checkedRangeOwnsRefs(checked.items[conclusion_mark..], refs)) {
+                    refs_owned.* = false;
+                }
+                if (checkedRangeOwnsBindings(
+                    checked.items[conclusion_mark..],
+                    filled_bindings,
+                )) {
+                    filled_bindings_owned = false;
+                }
+                CheckedIr.rollbackToMark(allocator, checked, conclusion_mark);
+                return err;
+            }) orelse {
+                CheckedIr.rollbackToMark(allocator, checked, conclusion_mark);
+                return error.ConclusionMismatch;
+            };
+            refs_owned.* = false;
+            filled_bindings_owned = false;
+        }
 
         // Each cited fact must prove its premise, as a ref of the full
         // application must.

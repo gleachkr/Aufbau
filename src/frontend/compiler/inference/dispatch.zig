@@ -381,21 +381,6 @@ fn concreteBindingsToOptional(
     return optional;
 }
 
-fn templateHasMissingBinding(
-    template: TemplateExpr,
-    bindings: []const ?ExprId,
-) bool {
-    return switch (template) {
-        .binder => |idx| idx >= bindings.len or bindings[idx] == null,
-        .app => |app| blk: {
-            for (app.args) |arg| {
-                if (templateHasMissingBinding(arg, bindings)) break :blk true;
-            }
-            break :blk false;
-        },
-    };
-}
-
 fn inferOptionalBindingsFromViewSeed(
     self: *CompilerContext,
     context: *const RuleInferenceContext,
@@ -456,7 +441,6 @@ fn inferOptionalBindingsFromViewSeed(
     defer seed_setup.deinit(allocator);
 
     const seeded = seed_setup.seeded_bindings orelse return null;
-    if (templateHasMissingBinding(context.rule.concl, seeded)) return null;
     return try allocator.dupe(?ExprId, seeded);
 }
 

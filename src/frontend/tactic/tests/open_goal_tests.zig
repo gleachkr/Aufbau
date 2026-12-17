@@ -617,9 +617,10 @@ test "a bound variable only the premises mention is a named unknown" {
 }
 
 test "a bound variable the probe names from the @vars pool is a named unknown" {
-    // The probe gives `x`, which its `@recover` cannot read, a variable
-    // from the `@vars` pool; the goal fixes no name, so the premise names
-    // the variable instead of guessing `k`.
+    // `x` is the hole of the `@recover` that reads `u`. The `@vars` pool
+    // names a hole only when something fixes the pattern (`p`), which no
+    // fact on the bare `?` does, so the premise names `x` instead of
+    // guessing `k`.
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const rules_src = "delimiter $ ( ) , $;\n" ++ sequent_rules ++
@@ -656,6 +657,135 @@ test "a bound variable the probe names from the @vars pool is a named unknown" {
         \\l1_2: $ ?ΓH , sb ?x ?u ?φp |- q $ by ?
         \\l1: $ E. x (P x) , q |- q $ by ex_elim_sub [l1_1, l1_2]
     , action.replacement);
+}
+
+test "a view that splits the context meets a goal with one assumption" {
+    // `ex_elim`'s view concludes `G , H |- c`. With no fact cited, the goal
+    // fixes no split of its context between `G` and `H`, so both stay open
+    // and are named, whether the context is a set or a multiset.
+    try expectExElimSplitOffer("emp ctx_idem");
+    try expectExElimSplitOffer("emp _");
+}
+
+fn expectExElimSplitOffer(unit_and_idem: []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const set_rules = "delimiter $ ( ) , $;\n" ++ sequent_rules ++
+        \\--| @unknown ?
+        \\sort obj;
+        \\term ex {x: obj} (p: wff x): wff; prefix ex: $E.$ prec 41;
+        \\term P (a: obj): wff;
+        \\term q: wff;
+        \\--| @view {x: obj} (G H: ctx x) (p: wff x) (c: wff): $ G |- E. x p $ > $ H , p |- c $ > $ G , H |- c $
+        \\--| @freshen c x
+        \\axiom ex_elim {x: obj} (G H: ctx x) (p: wff x) (c: wff):
+        \\  $ G |- E. x p $ > $ H , p |- c $ > $ G , H |- c $;
+        \\theorem t {x: obj}: $ E. x (P x) |- q $;
+        \\
+    ;
+    const rules_src = try std.mem.replaceOwned(u8, arena.allocator(), set_rules, "emp ctx_idem", unit_and_idem);
+    const with_ctx = try std.mem.replaceOwned(u8, arena.allocator(), rules_src, "sort ctx;", "--| @unknown ?Γ\nsort ctx;");
+    const mm0 = try std.mem.replaceOwned(u8, arena.allocator(), with_ctx, "strict provable sort wff;", "--| @unknown ?φ\nstrict provable sort wff;");
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ E. x (P x) |- q $ by ?
+    ;
+    const suggestions = try actionsAt(&arena, mm0, proof_src, "by ?");
+    const action = for (suggestions.items) |item| {
+        if (std.mem.startsWith(u8, item.title, "Apply ex_elim")) break item;
+    } else {
+        for (suggestions.items) |item| std.debug.print("  offered: {s}\n", .{item.title});
+        return error.MissingExElim;
+    };
+    try std.testing.expectEqualStrings(
+        \\l1_1: $ ?ΓG |- E. ?x ?φp $ by ?
+        \\l1_2: $ ?ΓH , ?φp |- q $ by ?
+        \\l1: $ E. x (P x) |- q $ by ex_elim [l1_1, l1_2]
+    , action.replacement);
+    try expectAnalyzes(mm0, try applied(arena.allocator(), proof_src, action));
+}
+
+test "a rule whose conclusion only its premise fixes is offered" {
+    // `all_elim` concludes `[x := t] p`, read through its view: `@recover`
+    // reads `t` off the goal once the premise fixes `x` and `p`. On a bare
+    // `?` nothing does yet, so they are named, and `ax` later solves them.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const rules_src = "delimiter $ ( ) , $;\n" ++ sequent_rules ++
+        \\--| @unknown ?
+        \\sort obj;
+        \\term all {x: obj} (p: wff x): wff; prefix all: $A.$ prec 41;
+        \\term sb {x: obj} (t: obj x) (p: wff x): wff;
+        \\term P (a: obj): wff;
+        \\term q: wff;
+        \\--| @rewrite
+        \\axiom sb_P {x: obj} (t: obj x): $ sb x t (P x) <-> P t $;
+        \\axiom ax (G: ctx) (p: wff): $ G , p |- p $;
+        \\--| @view {x: obj} (G: ctx x) (t: obj x) (p: wff x) (r: wff): $ G |- A. x p $ > $ G |- r $
+        \\--| @recover t r p x
+        \\axiom all_elim {x: obj} (G: ctx x) (t: obj x) (p: wff x):
+        \\  $ G |- A. x p $ > $ G |- sb x t p $;
+        \\theorem t {x: obj} (a: obj): $ A. x (P x) , q |- P a $;
+        \\
+    ;
+    const with_ctx = try std.mem.replaceOwned(u8, arena.allocator(), rules_src, "sort ctx;", "--| @unknown ?Γ\nsort ctx;");
+    const mm0 = try std.mem.replaceOwned(u8, arena.allocator(), with_ctx, "strict provable sort wff;", "--| @unknown ?φ\nstrict provable sort wff;");
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ A. x (P x) , q |- P a $ by ?
+    ;
+    const suggestions = try actionsAt(&arena, mm0, proof_src, "by ?");
+    const action = for (suggestions.items) |item| {
+        if (std.mem.startsWith(u8, item.title, "Apply all_elim")) break item;
+    } else {
+        for (suggestions.items) |item| std.debug.print("  offered: {s}\n", .{item.title});
+        return error.MissingAllElim;
+    };
+    try std.testing.expectEqualStrings(
+        \\l1_1: $ A. x P x , q |- A. ?x ?φp $ by ?
+        \\l1: $ A. x (P x) , q |- P a $ by all_elim [l1_1]
+    , action.replacement);
+    const applied_src = try applied(arena.allocator(), proof_src, action);
+    try expectAnalyzes(mm0, applied_src);
+    try expectAnalyzes(mm0, try std.mem.replaceOwned(u8, arena.allocator(), applied_src, "?φp $ by ?", "?φp $ by ax"));
+}
+
+test "a view does not offer a rule whose conclusion the goal contradicts" {
+    // `bad`'s view meets the goal, but the rule itself concludes in the
+    // context `G , q`, which the goal's `G` does not have. The parts of the
+    // conclusion the view leaves open (`[x := t] p`) match anything; the
+    // fixed context is still compared.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const rules_src = "delimiter $ ( ) , $;\n" ++ sequent_rules ++
+        \\--| @unknown ?
+        \\sort obj;
+        \\term all {x: obj} (p: wff x): wff; prefix all: $A.$ prec 41;
+        \\term sb {x: obj} (t: obj x) (p: wff x): wff;
+        \\term P (a: obj): wff;
+        \\term q: wff;
+        \\--| @rewrite
+        \\axiom sb_P {x: obj} (t: obj x): $ sb x t (P x) <-> P t $;
+        \\--| @view {x: obj} (G: ctx x) (t: obj x) (p: wff x) (r: wff): $ G |- A. x p $ > $ G |- r $
+        \\--| @recover t r p x
+        \\axiom bad {x: obj} (G: ctx x) (t: obj x) (p: wff x):
+        \\  $ G |- A. x p $ > $ G , q |- sb x t p $;
+        \\theorem t {x: obj} (a: obj): $ A. x (P x) |- P a $;
+        \\
+    ;
+    const with_ctx = try std.mem.replaceOwned(u8, arena.allocator(), rules_src, "sort ctx;", "--| @unknown ?Γ\nsort ctx;");
+    const mm0 = try std.mem.replaceOwned(u8, arena.allocator(), with_ctx, "strict provable sort wff;", "--| @unknown ?φ\nstrict provable sort wff;");
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ A. x (P x) |- P a $ by ?
+    ;
+    const suggestions = try actionsAt(&arena, mm0, proof_src, "by ?");
+    for (suggestions.items) |item| {
+        try std.testing.expect(!std.mem.startsWith(u8, item.title, "Apply bad"));
+    }
 }
 
 test "a premise writes the open parts of a context's forced shape as one hole" {

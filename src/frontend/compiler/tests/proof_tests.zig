@@ -771,6 +771,114 @@ test "compiler infers nested transparent view binders" {
     try mm0.verifyPair(std.testing.allocator, mm0_src, mmb);
 }
 
+test "a view leaves only shares nothing else fixes open" {
+    // With no fact cited, a context the view's conclusion splits into shares
+    // meets any part of the goal, but only when the shares are all open and
+    // mentioned nowhere else, and a unit law lets any context split: a share
+    // fixed by a binding or by another place in the conclusion is still
+    // compared. The empty context splits only one way.
+    const allocator = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const mm0_src =
+        \\delimiter $ ( ) $;
+        \\provable sort wff;
+        \\sort ctx;
+        \\term PA: wff;
+        \\term PB: wff;
+        \\term PP: wff;
+        \\term ctx_eq (g h: ctx): wff;
+        \\term emp: ctx;
+        \\notation emp: ctx = ($_$:max);
+        \\--| @acui bag_assoc bag_comm emp _
+        \\term join (g h: ctx): ctx;
+        \\infixl join: $,$ prec 5;
+        \\term hyp (p: wff): ctx;
+        \\coercion hyp: wff > ctx;
+        \\term nd (g: ctx) (p: wff): wff;
+        \\infixl nd: $|-$ prec 0;
+        \\term nd2 (g d: ctx) (p: wff): wff;
+        \\--| @relation ctx ctx_eq bag_refl bag_trans bag_sym _
+        \\axiom bag_refl (g: ctx): $ ctx_eq g g $;
+        \\axiom bag_trans (g h i: ctx): $ ctx_eq g h $ > $ ctx_eq h i $ > $ ctx_eq g i $;
+        \\axiom bag_sym (g h: ctx): $ ctx_eq g h $ > $ ctx_eq h g $;
+        \\axiom bag_assoc (g h i: ctx): $ ctx_eq ((g , h) , i) (g , (h , i)) $;
+        \\axiom bag_comm (g h: ctx): $ ctx_eq (g , h) (h , g) $;
+        \\axiom bag_unit (g: ctx): $ ctx_eq (emp , g) g $;
+        \\--| @view (g h: ctx) (p: wff): $ g |- p $ > $ g , h |- p $
+        \\axiom wk (g h: ctx) (p: wff): $ g |- p $ > $ g , h |- p $;
+        \\--| @view (g h: ctx) (p: wff): $ g |- p $ > $ nd2 (g , h) g p $
+        \\axiom wk2 (g h: ctx) (p: wff): $ g |- p $ > $ nd2 (g , h) g p $;
+        \\term emp2: ctx;
+        \\--| @acui bag2_assoc bag2_comm emp2 _
+        \\term join2 (g h: ctx): ctx;
+        \\axiom bag2_assoc (g h i: ctx): $ ctx_eq (join2 (join2 g h) i) (join2 g (join2 h i)) $;
+        \\axiom bag2_comm (g h: ctx): $ ctx_eq (join2 g h) (join2 h g) $;
+        \\--| @view (g h: ctx) (p: wff): $ g |- p $ > $ join2 g h |- p $
+        \\axiom wk3 (g h: ctx) (p: wff): $ g |- p $ > $ join2 g h |- p $;
+        \\theorem t: $ PP $;
+        \\
+    ;
+    var metadata = try processAnnotatedMetadata(arena.allocator(), mm0_src);
+    var parser = MM0Parser.init(mm0_src, arena.allocator());
+    var theorem = FrontendExpr.TheoremContext.init(allocator);
+    defer theorem.deinit();
+    var theorem_vars = std.StringHashMap(*const Expr).init(allocator);
+    defer theorem_vars.deinit();
+    while (try parser.next()) |stmt| switch (stmt) {
+        .assertion => |value| if (std.mem.eql(u8, value.name, "t")) try theorem.seedAssertion(value),
+        else => {},
+    };
+
+    const Case = struct { rule: []const u8, goal: []const u8, g: ?[]const u8, meets: bool, empty: bool = false };
+    const cases = [_]Case{
+        .{ .rule = "wk", .goal = " PA |- PP ", .g = null, .meets = true },
+        .{ .rule = "wk", .goal = " emp |- PP ", .g = null, .meets = true, .empty = true },
+        // `join2` has no unit law: `PA` has no split into two shares.
+        .{ .rule = "wk3", .goal = " PA |- PP ", .g = null, .meets = false },
+        // `g` is bound, so the bag is matched as before, and `PB , h`
+        // has no reading as `PA`.
+        .{ .rule = "wk", .goal = " PA |- PP ", .g = " PB |- PP ", .meets = false },
+        // `g` is also the second context, which fixes it to `PB`.
+        .{ .rule = "wk2", .goal = " nd2 PA PB PP ", .g = null, .meets = false },
+    };
+    for (cases, 0..) |case, case_idx| {
+        errdefer std.debug.print("case {d} ({s} on{s})\n", .{ case_idx, case.rule, case.goal });
+        const rule_id = metadata.env.getRuleId(case.rule) orelse return error.MissingRule;
+        // No fact is cited, so the view has no premise to match.
+        var view = metadata.views.get(rule_id) orelse return error.MissingView;
+        view.hyps = &.{};
+        const goal = try theorem.internParsedExpr(try parser.parseFormulaText(case.goal, &theorem_vars));
+        var bindings = [_]?FrontendExpr.ExprId{ null, null, null };
+        // `g`'s value is the context of the sequent `text`.
+        if (case.g) |text| {
+            const sequent = try theorem.internParsedExpr(try parser.parseFormulaText(text, &theorem_vars));
+            bindings[0] = theorem.interner.node(sequent).app.args[0];
+        }
+        const result = CompilerViews.applyViewBindings(
+            allocator,
+            &theorem,
+            &metadata.env,
+            &metadata.registry,
+            &view,
+            goal,
+            &.{},
+            &bindings,
+            null,
+            null,
+            null,
+            false,
+        );
+        if (case.meets) {
+            try result;
+            const empty = theorem.interner.node(goal).app.args[0];
+            try std.testing.expectEqual(if (case.empty) empty else null, bindings[1]);
+        } else {
+            try std.testing.expectError(error.ViewConclusionMismatch, result);
+        }
+    }
+}
+
 fn expectNestedView(
     allocator: std.mem.Allocator,
     with_semantic: bool,

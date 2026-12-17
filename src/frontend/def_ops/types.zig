@@ -280,6 +280,22 @@ pub const MatchSeedState = struct {
         self.bindings[idx] = seed;
     }
 
+    /// Give the state `len` binders: binders past the old count start
+    /// unbound, and binders past `len` are dropped.
+    pub fn resizeBindings(
+        self: *MatchSeedState,
+        allocator: std.mem.Allocator,
+        len: usize,
+    ) !void {
+        const old_len = self.bindings.len;
+        if (len < old_len) for (self.bindings[len..]) |*seed| {
+            freeBindingSeedOwned(allocator, seed.*);
+            seed.* = .none;
+        };
+        self.bindings = try allocator.realloc(self.bindings, len);
+        if (len > old_len) @memset(self.bindings[old_len..], .none);
+    }
+
     pub fn deinit(self: *MatchSeedState, allocator: std.mem.Allocator) void {
         for (self.bindings) |seed| freeBindingSeedOwned(allocator, seed);
         allocator.free(self.bindings);
