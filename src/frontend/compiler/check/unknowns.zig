@@ -19,6 +19,7 @@ const TheoremContext = @import("../../expr.zig").TheoremContext;
 const GlobalEnv = @import("../../env.zig").GlobalEnv;
 const MM0Parser = @import("../../parse_recovery.zig").MM0Parser;
 const RewriteRegistry = @import("../../rewrite_registry.zig").RewriteRegistry;
+const AcuiBag = @import("../../acui_bag.zig");
 const Canonicalizer = @import("../../normalizer.zig").Canonicalizer;
 const Holes = @import("../holes.zig");
 const SurfaceExpr = @import("../../surface_expr.zig");
@@ -139,18 +140,25 @@ pub const Unknowns = struct {
         }
     }
 
+    /// Which names `writeKnown` writes in: every name something is known
+    /// of, or only those whose value is complete.
+    pub const Which = enum { any, fixed };
+
     /// `surface` with what is known of each name written in: a solved name
-    /// as its value, a partly solved one as its shape. Every other hole is
-    /// a fresh placeholder, one per name; `names` maps each placeholder
-    /// that stands for a name (these, and the open parts of the shapes) to
-    /// it. Null when nothing is known of any name in `surface`, or a hole's
-    /// sort is unknown.
+    /// as its value, a partly solved one as its shape (unless `which` is
+    /// `.fixed`). Every other hole is a fresh placeholder, one per name;
+    /// `names` maps each placeholder that stands for a name (these, and the
+    /// open parts of the shapes) to it. A value is written without the units
+    /// its bags carry (`AcuiBag.withoutUnits`). Null when nothing is written
+    /// in, or a hole's sort is unknown.
     pub fn writeKnown(
         self: *const Unknowns,
         allocator: std.mem.Allocator,
         theorem: *TheoremContext,
         env: *const GlobalEnv,
+        registry: *const RewriteRegistry,
         surface: *const Expr,
+        which: Which,
         names: *std.AutoHashMapUnmanaged(PlaceholderId, []const u8),
     ) !?ExprId {
         var minted: std.StringHashMapUnmanaged(ExprId) = .empty;
@@ -160,7 +168,9 @@ pub const Unknowns = struct {
             allocator,
             theorem,
             env,
+            registry,
             surface,
+            which,
             names,
             &minted,
             &any_known,
@@ -179,7 +189,9 @@ pub const Unknowns = struct {
         allocator: std.mem.Allocator,
         theorem: *TheoremContext,
         env: *const GlobalEnv,
+        registry: *const RewriteRegistry,
         expr: *const Expr,
+        which: Which,
         names: *std.AutoHashMapUnmanaged(PlaceholderId, []const u8),
         minted: *std.StringHashMapUnmanaged(ExprId),
         any_known: *bool,
@@ -190,8 +202,13 @@ pub const Unknowns = struct {
             .hole => |hole| {
                 if (hole.name) |name| {
                     if (try self.known(theorem, name)) |known_value| {
-                        any_known.* = true;
-                        return known_value.value;
+                        // A bound value can hold a placeholder (`substitute`).
+                        const fixed = known_value.complete and
+                            !theorem.containsPlaceholder(known_value.value);
+                        if (which == .any or fixed) {
+                            any_known.* = true;
+                            return try AcuiBag.withoutUnits(allocator, theorem, registry, env, known_value.value);
+                        }
                     }
                     if (minted.get(name)) |id| return id;
                 }
@@ -211,7 +228,9 @@ pub const Unknowns = struct {
                         allocator,
                         theorem,
                         env,
+                        registry,
                         arg,
+                        which,
                         names,
                         minted,
                         any_known,

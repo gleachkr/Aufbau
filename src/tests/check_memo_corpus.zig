@@ -704,7 +704,7 @@ test "a proof checked alone has the holes an analysis finds in it" {
                 pair.mm0.text,
                 proof_text,
                 block,
-                true,
+                .{ .lines = true },
                 snapshot.knownBodies(),
             );
             try std.testing.expectEqualDeep(items[0..item_count], alone.items.items);

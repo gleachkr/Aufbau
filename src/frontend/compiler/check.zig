@@ -8,6 +8,7 @@ const ExprId = @import("../expr.zig").ExprId;
 const PlaceholderId = @import("../expr.zig").PlaceholderId;
 const TheoremContext = @import("../expr.zig").TheoremContext;
 const GlobalEnv = @import("../env.zig").GlobalEnv;
+const RewriteRegistry = @import("../rewrite_registry.zig").RewriteRegistry;
 const AssertionStmt = @import("../parse_recovery.zig").AssertionStmt;
 const MM0Parser = @import("../parse_recovery.zig").MM0Parser;
 const ExprModule = @import("../../trusted/expressions.zig");
@@ -52,6 +53,7 @@ pub const cloneNameExprMap = @import("./check/types.zig").cloneNameExprMap;
 const ensureConcreteCheckedIrRange = @import("./check/checked_range.zig").ensureConcreteCheckedIrRange;
 const findSearchPlaceholder = @import("./check/suggest.zig").findSearchPlaceholder;
 const OpenGoals = @import("./check/open_goals.zig");
+const AcuiBag = @import("../acui_bag.zig");
 const NamedUnknowns = @import("./check/unknowns.zig");
 const UnknownsSolve = @import("./check/unknowns_solve.zig");
 const Apply = @import("./check/apply.zig");
@@ -76,6 +78,7 @@ pub fn checkTheoremBlock(
         if (try walk.step(line) == .stop) break true;
     } else false;
     try walk.hoverUnknowns();
+    try walk.writeFixedUnknowns();
     try walk.recordUnknownValues();
     try walk.reportHeldGoals(true);
     // The block ends on an unfinished line: there is no final statement to
@@ -470,7 +473,9 @@ pub const LineWalk = struct {
             self.allocator,
             self.theorem,
             &self.theory.env,
+            &self.theory.registry,
             surface,
+            .any,
             &names,
         )) orelse return null;
         return try OpenGoals.formatGoalNamed(
@@ -768,6 +773,87 @@ pub const LineWalk = struct {
         }
     }
 
+    /// Once the lines are walked, each math string of the block that names
+    /// a fixed unknown (a line's assertion, an explicit binding's value),
+    /// written with every fixed name as its value and the others kept. A
+    /// value goes in as the walk wrote it into the line it checked
+    /// (`writeBoundUnknowns`), so the written proof checks as this one did.
+    pub fn writeFixedUnknowns(self: *LineWalk) !void {
+        const sink = self.compiler.hole_inference_sink orelse return;
+        if (!sink.fixed_unknowns) return;
+        if (self.unknowns.bound.count() == 0 and self.unknowns.partial.count() == 0) return;
+        for (self.block_lines) |line| {
+            const parsed = Holes.parseAssertion(
+                &self.theory.parser,
+                self.theorem,
+                &self.theorem_vars,
+                &self.theory.sort_vars,
+                line.assertion.text,
+            ) catch |err| switch (err) {
+                error.OutOfMemory => return err,
+                else => continue,
+            };
+            switch (parsed) {
+                .concrete => {},
+                .holey => |surface| try self.writeFixedIn(sink, line.assertion.span, surface),
+            }
+            try self.writeFixedInBindings(sink, line.application);
+        }
+    }
+
+    /// `writeFixedUnknowns` for `app`'s explicit bindings and its inline
+    /// sub-proofs'.
+    fn writeFixedInBindings(
+        self: *LineWalk,
+        sink: *HoleInferenceSink,
+        app: ProofScript.RuleApplication,
+    ) !void {
+        for (app.refs) |ref| switch (ref) {
+            .application => |child| try self.writeFixedInBindings(sink, child),
+            else => {},
+        };
+        if (app.arg_bindings.len == 0) return;
+        const rule_id = self.theory.env.rule_names.get(app.rule_name) orelse return;
+        const rule = &self.theory.env.rules.items[rule_id];
+        for (app.arg_bindings) |binding| {
+            const surface = (try self.bindingSurface(rule, binding)) orelse continue;
+            try self.writeFixedIn(sink, binding.formula.span, surface.expr);
+        }
+    }
+
+    /// The math string at `math`, read as `surface`, with its fixed names
+    /// written in, when it names one.
+    fn writeFixedIn(
+        self: *LineWalk,
+        sink: *HoleInferenceSink,
+        math: Span,
+        surface: *const Expr,
+    ) !void {
+        if (!NamedUnknowns.hasNamed(surface)) return;
+        var names: std.AutoHashMapUnmanaged(PlaceholderId, []const u8) = .empty;
+        defer names.deinit(self.allocator);
+        const written = (try self.unknowns.writeKnown(
+            self.allocator,
+            self.theorem,
+            &self.theory.env,
+            &self.theory.registry,
+            surface,
+            .fixed,
+            &names,
+        )) orelse return;
+        const text = (try OpenGoals.formatGoalNamed(
+            sink.allocator,
+            self.theorem,
+            &self.theory.env,
+            &self.theory.parser,
+            &self.theorem_vars,
+            written,
+            &names,
+        )) orelse return;
+        errdefer sink.allocator.free(text);
+        try sink.fixed.append(sink.allocator, .{ .math = math, .text = text });
+    }
+
     /// Once the lines are walked, hand the run's value sink what is known of
     /// each name, by name: its value, or the shape the pre-pass forced on it,
     /// printed as an open-goal report prints it.
@@ -804,7 +890,7 @@ pub const LineWalk = struct {
                 &self.theory.env,
                 &self.theory.parser,
                 &self.theorem_vars,
-                known.value,
+                try self.shown(known.value),
                 &self.unknowns.open,
             )) orelse continue;
             try sink.add(.{
@@ -814,6 +900,13 @@ pub const LineWalk = struct {
                 .partial = !known.complete,
             });
         }
+    }
+
+    /// A name's value as hover and the value sink show it: without the
+    /// units its bags carry (`_ , a` reads `a`), as the fill writes it
+    /// (`Unknowns.writeKnown`).
+    fn shown(self: *LineWalk, value: ExprId) !ExprId {
+        return AcuiBag.withoutUnits(self.allocator, self.theorem, &self.theory.registry, &self.theory.env, value);
     }
 
     /// The hovers of the names in `app`'s explicit bindings and in its
@@ -875,13 +968,14 @@ pub const LineWalk = struct {
                 };
                 if (sink.covers(self.hover_from, span)) return;
                 const known = (try self.unknowns.told(self.theorem, name)) orelse return;
+                const value = try self.shown(known.value);
                 const text = if (known.complete)
                     try ViewTrace.formatExprNamed(
                         sink.allocator,
                         self.theorem,
                         &self.theory.env,
                         names,
-                        known.value,
+                        value,
                     )
                 else
                     (try OpenGoals.formatGoalNamed(
@@ -890,7 +984,7 @@ pub const LineWalk = struct {
                         &self.theory.env,
                         &self.theory.parser,
                         &self.theorem_vars,
-                        known.value,
+                        value,
                         &self.unknowns.open,
                     )) orelse return;
                 try sink.addItemOwned(.{
@@ -1366,6 +1460,7 @@ fn collectHoleInferences(
         sink,
         theorem,
         env,
+        apply_context.registry,
         &names,
         line.assertion.span.start + 1,
         surface,
@@ -1467,8 +1562,9 @@ fn filledLineChecks(
 
 fn collectHoleInferencesRecursive(
     sink: *HoleInferenceSink,
-    theorem: *const TheoremContext,
+    theorem: *TheoremContext,
     env: *const GlobalEnv,
+    registry: *const RewriteRegistry,
     names: *const ViewTrace.DiagNames,
     math_start: usize,
     surface: *const Expr,
@@ -1477,12 +1573,13 @@ fn collectHoleInferencesRecursive(
     switch (surface.*) {
         .hole => |hole| {
             const token_span = hole.token_span orelse return;
+            // Shown as a named unknown's value is (`LineWalk.shown`).
             const expression = try ViewTrace.formatExprNamed(
                 sink.allocator,
                 theorem,
                 env,
                 names,
-                concrete,
+                try AcuiBag.withoutUnits(sink.allocator, theorem, registry, env, concrete),
             );
             try sink.addOwned(
                 .{
@@ -1512,6 +1609,7 @@ fn collectHoleInferencesRecursive(
                     sink,
                     theorem,
                     env,
+                    registry,
                     names,
                     math_start,
                     surface_arg,

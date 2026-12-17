@@ -524,7 +524,7 @@ pub const Handler = struct {
         const found = analysed orelse checked: {
             if (!nav.snapshot.isHoleAt(offset)) return null;
             const block = try nav.snapshot.blockTouching(arena, offset) orelse return null;
-            break :checked try blockHoles(arena, nav, block, false);
+            break :checked try blockHoles(arena, nav, block, .{});
         };
         return try LspIndex.holes.hoverAt(arena, found, offset);
     }
@@ -609,8 +609,19 @@ pub const Handler = struct {
         if (try self.unpackCodeAction(arena, nav, block, offset)) |action| {
             try actions.append(arena, .{ .code_action = action });
         }
-        if (try self.fillHolesCodeAction(arena, nav, block, offset)) |action| {
-            try actions.append(arena, .{ .code_action = action });
+        const holey = nav.snapshot.holeyLineAt(block, offset);
+        const named = nav.snapshot.namesUnknown(block);
+        if (holey or named) {
+            const found = try blockHoles(arena, nav, block, .{
+                .lines = holey,
+                .fixed_unknowns = named,
+            });
+            if (holey) if (try self.fillHolesCodeAction(arena, nav, found, offset)) |action| {
+                try actions.append(arena, .{ .code_action = action });
+            };
+            if (named) if (try self.fixedUnknownsCodeAction(arena, nav, found)) |action| {
+                try actions.append(arena, .{ .code_action = action });
+            };
         }
         if (actions.items.len == 0) return null;
         return try actions.toOwnedSlice(arena);
@@ -649,16 +660,15 @@ pub const Handler = struct {
 
     /// Offer to write a checked holey line's conclusion over its assertion,
     /// filling in every hole on the line. The analysis does not fill lines
-    /// in (`HoleInferenceSink.fills`), so the proof is checked here.
+    /// in (`HoleInferenceSink.fills`), so `found` comes from a check of the
+    /// proof here.
     fn fillHolesCodeAction(
         self: *Handler,
         arena: std.mem.Allocator,
         nav: NavigationSnapshot,
-        block: ProofBlock,
+        found: *const HoleInferenceSink,
         offset: usize,
     ) !?types.CodeAction {
-        if (!nav.snapshot.holeyLineAt(block, offset)) return null;
-        const found = try blockHoles(arena, nav, block, true);
         const fill = try LspIndex.holes.fillAt(
             arena,
             found,
@@ -674,6 +684,41 @@ pub const Handler = struct {
             fill.replacement,
             null,
         );
+    }
+
+    /// Offer to write every fixed named unknown of the proof as its value,
+    /// wherever the proof names it, in one edit (`found.fixed`).
+    fn fixedUnknownsCodeAction(
+        self: *Handler,
+        arena: std.mem.Allocator,
+        nav: NavigationSnapshot,
+        found: *const HoleInferenceSink,
+    ) !?types.CodeAction {
+        if (found.fixed.items.len == 0) return null;
+        const proof_side = nav.side();
+        var uri: ?[]const u8 = null;
+        const edits = try arena.alloc(types.TextEdit, found.fixed.items.len);
+        for (found.fixed.items, edits) |fixed, *edit| {
+            const hit = proof_side.locate(fixed.math) orelse return null;
+            // A proof block lies in one file.
+            if (uri) |first| std.debug.assert(std.mem.eql(u8, first, hit.file.uri));
+            uri = hit.file.uri;
+            edit.* = .{
+                .range = protocol.offsets.locToRange(
+                    hit.file.text,
+                    .{ .start = hit.span.start, .end = hit.span.end },
+                    self.offset_encoding,
+                ),
+                .newText = try std.fmt.allocPrint(arena, "$ {s} $", .{fixed.text}),
+            };
+        }
+        var changes: std.json.ArrayHashMap([]const types.TextEdit) = .{};
+        try changes.map.put(arena, uri.?, edits);
+        return .{
+            .title = "Fill in the fixed unknowns",
+            .kind = .@"refactor.rewrite",
+            .edit = .{ .changes = changes },
+        };
     }
 
     /// A code action replacing `span` of the joined proof text with
@@ -1155,7 +1200,7 @@ pub const Handler = struct {
         arena: std.mem.Allocator,
         nav: NavigationSnapshot,
         block: ProofBlock,
-        fills: bool,
+        writes: LspIndex.holes.Writes,
     ) !*const HoleInferenceSink {
         const found = try arena.create(HoleInferenceSink);
         found.* = try LspIndex.holes.ofBlock(
@@ -1163,7 +1208,7 @@ pub const Handler = struct {
             nav.unit.mm0.joined.text,
             nav.side().joined.text,
             block,
-            fills,
+            writes,
             nav.snapshot.knownBodies(),
         );
         return found;

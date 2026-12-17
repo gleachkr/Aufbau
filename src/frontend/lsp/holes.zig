@@ -22,22 +22,34 @@ pub const HoleFill = struct {
     replacement: []const u8,
 };
 
+/// What `ofBlock` writes out beyond the holes' values.
+pub const Writes = struct {
+    /// Each holey line filled in (`HoleInferenceSink.fills`).
+    lines: bool = false,
+    /// The fixed named unknowns (`HoleInferenceSink.fixed_unknowns`).
+    fixed_unknowns: bool = false,
+};
+
 /// The holes of `block`, a block of `proof_src`, as an analysis finds them,
-/// and with `fills` its holey lines filled in (`HoleInferenceSink.fills`).
-/// Only its own proof is checked: no check depends on another proof. The
-/// walk to it passes over the bodies `known_bodies` knows.
+/// with what `writes` asks for written out. Only its own proof is checked:
+/// no check depends on another proof. The walk to it passes over the
+/// bodies `known_bodies` knows.
 pub fn ofBlock(
     allocator: std.mem.Allocator,
     mm0_src: []const u8,
     proof_src: []const u8,
     block: ProofBlock,
-    fills: bool,
+    writes: Writes,
     known_bodies: ?KnownBodies,
 ) std.mem.Allocator.Error!HoleInferenceSink {
     var work_arena = ArenaAllocator.init(allocator);
     defer work_arena.deinit();
     const work = work_arena.allocator();
-    var found: HoleInferenceSink = .{ .allocator = allocator, .fills = fills };
+    var found: HoleInferenceSink = .{
+        .allocator = allocator,
+        .fills = writes.lines,
+        .fixed_unknowns = writes.fixed_unknowns,
+    };
     errdefer found.deinit();
 
     const point = Analyze.blockPoint(work, mm0_src, proof_src, block, known_bodies, null) catch |err| switch (err) {

@@ -687,6 +687,21 @@ source name, such as an anonymous dummy, since no text would parse back
 to it. Both come from `HoleInferenceSink`, which the check memo records
 and replays with the block.
 
+Anywhere in a proof that names an unknown, the **Fill in the fixed
+unknowns** action writes every name the proof has fixed as its value,
+wherever the proof names it, in one edit: each assertion and explicit
+binding that names one is reprinted with the fixed names written in and
+the open ones kept, so `?Γh , ?φp ⊢ ⊥` becomes `?Γh , ¬ P x ⊢ ⊥` once
+another line fixes `?φp`. A name whose value the pre-pass only shaped is
+left as written. The values are the ones the walk wrote into the lines it
+checked (`writeBoundUnknowns`), less the units of their `@acui` bags where
+the unit laws remove them (`AcuiBag.withoutUnits`): `ax`'s `g , a` with `g`
+left to the empty context `_` fixes a name as `_ , p`, written and shown
+as `p`, the same context up to those laws. So the proof checks the same
+after the edit. Hovers on holes and named unknowns show values the same
+way, and the **Apply** action writes them so into an open goal. The check behind it is the action's own, run with
+`HoleInferenceSink.fixed_unknowns`; the check memo does not record it.
+
 On an open goal (`by ?`), the **Apply** action writes the goal with the
 names earlier lines bound already written as their values. A rule variable
 that stands where the goal has a part with a hole takes that part, names

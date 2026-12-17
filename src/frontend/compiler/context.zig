@@ -46,6 +46,15 @@ pub const FilledAssertion = struct {
     }
 };
 
+/// A math string of a proof, a line's assertion or an explicit binding's
+/// value, with every fixed named unknown in it written as its value.
+pub const FixedUnknowns = struct {
+    /// The math string, `$` delimiters included.
+    math: Span,
+    /// The written math text, without delimiters.
+    text: []const u8,
+};
+
 pub const HoleInferenceSink = struct {
     allocator: std.mem.Allocator,
     items: std.ArrayListUnmanaged(HoleInference) = .empty,
@@ -56,6 +65,10 @@ pub const HoleInferenceSink = struct {
     fills: bool = false,
     /// Only for lines whose conclusion prints with source names.
     assertions: std.ArrayListUnmanaged(FilledAssertion) = .empty,
+    /// Whether to write the fixed named unknowns into the math strings
+    /// that name them (`fixed`). Only a request for that edit reads it.
+    fixed_unknowns: bool = false,
+    fixed: std.ArrayListUnmanaged(FixedUnknowns) = .empty,
 
     pub fn deinit(self: *HoleInferenceSink) void {
         for (self.items.items) |item| {
@@ -66,6 +79,10 @@ pub const HoleInferenceSink = struct {
             self.allocator.free(item.text);
         }
         self.assertions.deinit(self.allocator);
+        for (self.fixed.items) |item| {
+            self.allocator.free(item.text);
+        }
+        self.fixed.deinit(self.allocator);
         self.* = undefined;
     }
 

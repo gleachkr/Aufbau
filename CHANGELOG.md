@@ -7,6 +7,17 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Added
 
+- The language server offers a **Fill in the fixed unknowns** code action
+  anywhere in a proof that names an unknown. It writes every named unknown
+  the proof has fixed as its value, on every line and explicit binding that
+  names it, in one edit, and leaves the open ones as they are: after `ax`
+  fixes `?φp` on one line, `$ ?Γh , ?φp ⊢ ⊥ $` on another becomes
+  `$ ?Γh , ¬ P x ⊢ ⊥ $`. Before, **Fill in the holes** wrote a value only
+  into the line under the cursor, and only once that line checked. Values
+  are written, by this action and by **Apply** on an open goal, and shown
+  on hover, without empty-context members their
+  theory's unit laws remove: a context fixed by `ax` as `_ , ∃ x ¬ P x`
+  reads `∃ x ¬ P x`.
 - The browser language server reads imports and includes that no open
   document answers from files the page gives it (`setFiles` on
   `LspServer` and `WorkerLspServer`), as the native server reads them from

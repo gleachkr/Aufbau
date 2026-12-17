@@ -92,6 +92,19 @@ fn fillHolesAction(
     proof_text: []const u8,
     offset: usize,
 ) !?types.CodeAction {
+    return codeActionTitled(handler, arena, proof_uri, proof_text, offset, "Fill in the holes");
+}
+
+/// The code action called `title` offered at `offset` of the proof text,
+/// or null when there is none.
+fn codeActionTitled(
+    handler: *Handler,
+    arena: std.mem.Allocator,
+    proof_uri: []const u8,
+    proof_text: []const u8,
+    offset: usize,
+    title: []const u8,
+) !?types.CodeAction {
     const position = lsp.offsets.indexToPosition(proof_text, offset, .@"utf-16");
     const result = try handler.@"textDocument/codeAction"(arena, .{
         .textDocument = .{ .uri = proof_uri },
@@ -101,7 +114,7 @@ fn fillHolesAction(
     const items = result orelse return null;
     for (items) |item| switch (item) {
         .code_action => |action| {
-            if (std.mem.eql(u8, action.title, "Fill in the holes")) return action;
+            if (std.mem.eql(u8, action.title, title)) return action;
         },
         .command => {},
     };
@@ -378,4 +391,139 @@ test "LSP fill-holes code action keeps a definition the rule unfolds" {
         "$ c e. B -> c e. img f B $",
         edit.newText,
     );
+}
+
+test "LSP code action writes the fixed named unknowns throughout the proof" {
+    const mm0_uri = "file:///tmp/lsp-fixed-unknowns.mm0";
+    const proof_uri = "file:///tmp/lsp-fixed-unknowns.auf";
+    const mm0_text =
+        \\delimiter $ ( ) $;
+        \\--| @unknown ?
+        \\provable sort wff;
+        \\term pair (a b: wff): wff;
+        \\term imp (a b: wff): wff;
+        \\infixr imp: $->$ prec 25;
+        \\term and (a b: wff): wff;
+        \\infixr and: $/\$ prec 30;
+        \\axiom select_left (a b: wff): $ pair a b $ > $ a $;
+        \\axiom select_right (a b: wff): $ pair a b $ > $ b $;
+        \\axiom and_i (a b: wff): $ a $ > $ b $ > $ a /\ b $;
+        \\theorem main (p r s: wff):
+        \\  $ pair p (r -> s) $ > $ (r -> s) /\ p $;
+    ;
+    // `?a` is fixed by l1, `?c` by the theorem's conclusion; nothing fixes
+    // `?d`, so l0 is left as written.
+    const proof_text =
+        \\main
+        \\----
+        \\l0: $ ?d $ by ?
+        \\l1: $ ?a $ by select_right [#1]
+        \\l2: $ p $ by select_left (b := $ ?a $) [#1]
+        \\l3: $ ?a /\ ?c $ by ?
+    ;
+
+    var session: Session = undefined;
+    session.init();
+    defer session.deinit();
+    const arena = session.arena();
+    try session.handler.putDocument(mm0_uri, mm0_text, 1);
+    try session.open(proof_uri, proof_text);
+    const title = "Fill in the fixed unknowns";
+
+    // Offered on any line of the proof, the one naming no fixed unknown too.
+    const l0 = std.mem.indexOf(u8, proof_text, "l0:").?;
+    const l3 = std.mem.indexOf(u8, proof_text, "l3:").?;
+    _ = (try codeActionTitled(&session.handler, arena, proof_uri, proof_text, l0, title)) orelse
+        return error.ExpectedFixedUnknownsAction;
+    const action = (try codeActionTitled(&session.handler, arena, proof_uri, proof_text, l3, title)) orelse
+        return error.ExpectedFixedUnknownsAction;
+    try std.testing.expectEqual(types.CodeActionKind.@"refactor.rewrite", action.kind.?);
+    const edits = action.edit.?.changes.?.map.get(proof_uri) orelse return error.ExpectedCodeActionEdit;
+    try std.testing.expectEqual(@as(usize, 3), edits.len);
+    try expectRangeText(proof_text, edits[0].range, "$ ?a $");
+    try std.testing.expectEqualStrings("$ r -> s $", edits[0].newText);
+    try expectRangeText(proof_text, edits[1].range, "$ ?a $");
+    try std.testing.expect(edits[1].range.start.line == 4);
+    try std.testing.expectEqualStrings("$ r -> s $", edits[1].newText);
+    // The looser `->` gets parentheses under `/\`.
+    try expectRangeText(proof_text, edits[2].range, "$ ?a /\\ ?c $");
+    try std.testing.expectEqualStrings("$ (r -> s) /\\ p $", edits[2].newText);
+}
+
+test "LSP offers no fixed-unknowns fill in a proof without named unknowns" {
+    const mm0_uri = "file:///tmp/lsp-fixed-unknowns-none.mm0";
+    const proof_uri = "file:///tmp/lsp-fixed-unknowns-none.auf";
+    const mm0_text =
+        \\delimiter $ ( ) $;
+        \\--| @hole _wff
+        \\provable sort wff;
+        \\term pair (a b: wff): wff;
+        \\axiom select_right (a b: wff): $ pair a b $ > $ b $;
+        \\theorem main (p r: wff): $ pair p r $ > $ r $;
+    ;
+    const proof_text =
+        \\main
+        \\----
+        \\l1: $ _wff $ by select_right [#1]
+    ;
+    var session: Session = undefined;
+    session.init();
+    defer session.deinit();
+    const arena = session.arena();
+    try session.handler.putDocument(mm0_uri, mm0_text, 1);
+    try session.handler.putDocument(proof_uri, proof_text, 1);
+    const l1 = std.mem.indexOf(u8, proof_text, "l1:").?;
+    try std.testing.expect((try codeActionTitled(&session.handler, arena, proof_uri, proof_text, l1, "Fill in the fixed unknowns")) == null);
+    // The line's own fill is still offered.
+    _ = (try fillHolesAction(&session.handler, arena, proof_uri, proof_text, l1)) orelse
+        return error.ExpectedFillAction;
+}
+
+test "LSP writes and shows a fixed context without its empty members" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const mm0_uri = "file:///tmp/lsp-fixed-unknowns-unit.mm0";
+    const proof_uri = "file:///tmp/lsp-fixed-unknowns-unit.auf";
+    const mm0_text = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "tests/proof_cases/pass_unknown_binding_discharge.mm0", arena, .unlimited);
+    // `ax` (`g , a ⊢ a`) leaves its `g` to the line's choice, the empty
+    // context `_`: `?Γa` is fixed as `_ , p`, the same as `p` up to its
+    // unit law, and shown and written as `p`. A context with no unit in it
+    // is written as it was grouped: `?Γb` stays `p , q , p → q`.
+    const proof_text =
+        \\ipm
+        \\---
+        \\
+        \\m1: $ ?Γb ⊢ p → q $ by ax
+        \\m2: $ p , q , p → q ⊢ p → q $ by same [m1]
+        \\l1: $ ?Γa ⊢ p $ by ax
+        \\l2: $ ?Γa , q ⊢ p $ by wk [l1]
+        \\l3: $ ?Γa ⊢ q → p $ by imp_intro [l2]
+        \\l4: $ _ ⊢ p → q → p $ by imp_intro [l3]
+    ;
+    var session: Session = undefined;
+    session.init();
+    defer session.deinit();
+    try session.handler.putDocument(mm0_uri, mm0_text, 1);
+    try session.handler.putDocument(proof_uri, proof_text, 1);
+
+    const l2 = std.mem.indexOf(u8, proof_text, "l2:").?;
+    const action = (try codeActionTitled(&session.handler, arena, proof_uri, proof_text, l2, "Fill in the fixed unknowns")) orelse
+        return error.ExpectedFixedUnknownsAction;
+    const edits = action.edit.?.changes.?.map.get(proof_uri) orelse return error.ExpectedCodeActionEdit;
+    try std.testing.expectEqual(@as(usize, 4), edits.len);
+    try std.testing.expectEqualStrings("$ p , q , p → q ⊢ p → q $", edits[0].newText);
+    try std.testing.expectEqualStrings("$ p ⊢ p $", edits[1].newText);
+    try std.testing.expectEqualStrings("$ p , q ⊢ p $", edits[2].newText);
+    try std.testing.expectEqualStrings("$ p ⊢ q → p $", edits[3].newText);
+
+    const hover = (try session.handler.@"textDocument/hover"(arena, .{
+        .textDocument = .{ .uri = proof_uri },
+        .position = try testPosition(proof_text, "?Γa , q"),
+    })) orelse return error.ExpectedHover;
+    const rendered = switch (hover.contents) {
+        .markup_content => |content| content.value,
+        else => return error.ExpectedMarkdownHover,
+    };
+    try std.testing.expect(std.mem.indexOf(u8, rendered, "$ p $") != null);
 }

@@ -362,6 +362,52 @@ pub const Combiner = struct {
     }
 };
 
+/// `expr` without the units of its `@acui` bags that a proof may remove
+/// (`Combiner.provable`), grouped as written: `_ , a` reads `a`, and a bag
+/// of units alone the unit. For writing a value out.
+pub fn withoutUnits(
+    allocator: std.mem.Allocator,
+    theorem: *TheoremContext,
+    registry: *const RewriteRegistry,
+    env: *const GlobalEnv,
+    expr: ExprId,
+) error{ OutOfMemory, TooManyTheoremExprs }!ExprId {
+    var memo: std.AutoHashMapUnmanaged(ExprId, ExprId) = .empty;
+    defer memo.deinit(allocator);
+    return withoutUnitsIn(allocator, theorem, registry, env, expr, &memo);
+}
+
+fn withoutUnitsIn(
+    allocator: std.mem.Allocator,
+    theorem: *TheoremContext,
+    registry: *const RewriteRegistry,
+    env: *const GlobalEnv,
+    expr: ExprId,
+    memo: *std.AutoHashMapUnmanaged(ExprId, ExprId),
+) error{ OutOfMemory, TooManyTheoremExprs }!ExprId {
+    if (memo.get(expr)) |done| return done;
+    const app = switch (theorem.interner.node(expr).*) {
+        .app => |app| app,
+        else => return expr,
+    };
+    const args = try allocator.alloc(ExprId, app.args.len);
+    defer allocator.free(args);
+    var changed = false;
+    for (app.args, args) |arg, *out| {
+        out.* = try withoutUnitsIn(allocator, theorem, registry, env, arg, memo);
+        if (out.* != arg) changed = true;
+    }
+    const result = result: {
+        if (Combiner.provable(registry, env, app.term_id)) |combiner| if (args.len == 2) {
+            if (combiner.isUnit(theorem, args[0])) break :result args[1];
+            if (combiner.isUnit(theorem, args[1])) break :result args[0];
+        };
+        break :result if (changed) try theorem.interner.internApp(app.term_id, args) else expr;
+    };
+    try memo.put(allocator, expr, result);
+    return result;
+}
+
 pub fn Members(comptime T: type) type {
     return struct {
         items: [capacity]T = undefined,

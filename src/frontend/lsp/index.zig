@@ -37,6 +37,7 @@ const ProofBody = model.ProofBody;
 const NameTable = model.NameTable;
 const NotationCompletionDecl = notation.NotationCompletionDecl;
 const ProofBlock = @import("../proof_script.zig").ProofBlock;
+const RuleApplication = @import("../proof_script.zig").RuleApplication;
 const KnownBodies = @import("../proof_script.zig").KnownBodies;
 const Span = @import("../proof_script.zig").Span;
 const proofSpanRange = @import("builder_support.zig").proofSpanRange;
@@ -200,6 +201,35 @@ pub const Snapshot = struct {
             while (tokens.next()) |token| {
                 if (self.isHole(token.text)) return true;
             }
+        }
+        return false;
+    }
+
+    /// Whether a math string of `block`, an assertion or an explicit
+    /// binding's value, has a named unknown in it.
+    pub fn namesUnknown(self: *const Snapshot, block: ProofBlock) bool {
+        for (block.lines) |line| {
+            if (self.mathNamesUnknown(line.assertion.text)) return true;
+            if (self.bindingsNameUnknown(line.application)) return true;
+        }
+        return false;
+    }
+
+    fn bindingsNameUnknown(self: *const Snapshot, app: RuleApplication) bool {
+        for (app.refs) |ref| switch (ref) {
+            .application => |child| if (self.bindingsNameUnknown(child)) return true,
+            else => {},
+        };
+        for (app.arg_bindings) |binding| {
+            if (self.mathNamesUnknown(binding.formula.text)) return true;
+        }
+        return false;
+    }
+
+    fn mathNamesUnknown(self: *const Snapshot, math: []const u8) bool {
+        var tokens = self.mathTokens(math);
+        while (tokens.next()) |token| {
+            if (self.unknownPrefixOf(token.text) != null) return true;
         }
         return false;
     }

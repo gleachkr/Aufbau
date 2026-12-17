@@ -27,8 +27,9 @@
 //! it added (all of them, also those past the sink's per-run limits:
 //! `noteDiagnostic`), the holes' inferred values, and the `last_diagnostic`
 //! it left behind. So a memo-backed run collects those holes, and only
-//! them: a run without the hole sink, one that fills holey lines in
-//! (`HoleInferenceSink.fills`), or one with the unknown-value or stats sink
+//! them: a run without the hole sink, one that fills holey lines in or
+//! writes fixed unknowns out (`HoleInferenceSink.fills`,
+//! `HoleInferenceSink.fixed_unknowns`), or one with the unknown-value or stats sink
 //! checks every block (`beginRun`).
 //!
 //! The memo keeps what each root's latest run used (`root`): an entry no
@@ -248,9 +249,9 @@ pub const CheckMemo = struct {
             if (@field(collectors, name) == .unrecorded and
                 @field(ctx, name) != null) return false;
         }
-        // Filled lines are hole inferences an entry leaves out.
+        // Filled lines and fixed unknowns are what an entry leaves out.
         const holes = ctx.hole_inference_sink orelse return false;
-        return !holes.fills;
+        return !holes.fills and !holes.fixed_unknowns;
     }
 
     /// Start a run over `ctx`'s sources. The memo stays inactive, and every
