@@ -148,6 +148,16 @@ A named unknown may also stand where a term takes a bound variable
 theorem's, or a name from the sort's `@vars`. An anonymous hole may not
 stand there, since nothing else could name the variable it stands for.
 
+A rule's bound variable can face only holes on the line that applies it:
+with `le_unfold (g: ctx) (a b: nat) {k: nat}: $ g ⊢ a ≤ b $ > $ g ⊢ ∃ k
+(a + k = b) $`, the line `$ g ⊢ ∃ ?x ?φp $ by le_unfold [#1]` has `?x`
+where `k` is and `?φp` around its other place, and no premise mentions
+`k`. Nothing then fixes `k`, and any variable the line doesn't use does as
+well as another, so the checker names it as for `@fresh`, from its sort's
+`@vars` pool (`hiddenBoundBinders`): `?x` becomes `k` and `?φp` becomes
+`a + k = b`. A sort with no pool leaves the variable to be named, by an
+explicit binding or another line.
+
 ### Validity rules
 
 - exactly one token follows `@unknown`, at most one per sort

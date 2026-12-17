@@ -94,6 +94,7 @@ const parseBindings = @import("./bindings.zig").parseBindings;
 const lineAssertionKnownDeps = @import("./bindings.zig").lineAssertionKnownDeps;
 const validateFreshBindingsAgainstLine = @import("./bindings.zig").validateFreshBindingsAgainstLine;
 const applyFreshBindings = @import("./bindings.zig").applyFreshBindings;
+const hiddenBoundBinders = @import("./bindings.zig").hiddenBoundBinders;
 
 /// Elaborate one rule application (with `@fallback` candidates and ambiguous
 /// ACUI principal retries) and return the index of the checked line it
@@ -1657,32 +1658,24 @@ const NodeInference = struct {
         prefer_structural_solver: bool,
     };
 
-    /// Fill the rule's fresh binders into `given`, then pick the solvers.
+    /// Fill the rule's fresh binders into `given`, and the bound ones the
+    /// line's holes hide (`hiddenBoundBinders`), then pick the solvers.
     fn prepare(n: NodeInference, given: []?ExprId) !Setup {
         const env = n.context.env;
         const registry = n.context.registry;
         if (n.context.fresh_bindings.get(n.rule_id)) |rule_fresh| {
-            try applyFreshBindings(
-                n.self,
-                n.context.parser,
-                n.theorem,
-                n.theorem_vars,
-                n.context.sort_vars,
-                n.context.assertion.name,
+            try n.applyFresh(given, rule_fresh);
+        }
+        if (n.line_assertion == .holey) {
+            const hidden = try hiddenBoundBinders(
+                n.context.allocator,
                 n.rule,
-                n.line,
-                try lineAssertionKnownDeps(
-                    env,
-                    n.theorem,
-                    n.rule,
-                    n.line_assertion,
-                    n.expected_conclusion_hint,
-                    given,
-                ),
-                n.ref_exprs,
+                n.context.sort_vars,
+                n.line_assertion.holey.surface,
                 given,
-                rule_fresh,
             );
+            defer n.context.allocator.free(hidden);
+            if (hidden.len != 0) try n.applyFresh(given, hidden);
         }
         var maybe_view = n.context.views.get(n.rule_id);
         if (n.kind == .conclusion_probe) {
@@ -1720,6 +1713,32 @@ const NodeInference = struct {
             .has_omitted_structural = has_omitted_structural,
             .prefer_structural_solver = prefer_structural_solver,
         };
+    }
+
+    /// Name `fresh`'s binders that `given` leaves open from their sorts'
+    /// `@vars` pools (`applyFreshBindings`).
+    fn applyFresh(n: NodeInference, given: []?ExprId, fresh: []const FreshDecl) !void {
+        try applyFreshBindings(
+            n.self,
+            n.context.parser,
+            n.theorem,
+            n.theorem_vars,
+            n.context.sort_vars,
+            n.context.assertion.name,
+            n.rule,
+            n.line,
+            try lineAssertionKnownDeps(
+                n.context.env,
+                n.theorem,
+                n.rule,
+                n.line_assertion,
+                n.expected_conclusion_hint,
+                given,
+            ),
+            n.ref_exprs,
+            given,
+            fresh,
+        );
     }
 
     /// Every binder of the rule, from `given` and inference.

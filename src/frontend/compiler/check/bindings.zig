@@ -16,7 +16,8 @@ const ProofLine = ProofScript.ProofLine;
 const Ref = ProofScript.Ref;
 const RuleApplication = ProofScript.RuleApplication;
 const Span = ProofScript.Span;
-const TemplateExpr = @import("../../rules.zig").TemplateExpr;
+const Rules = @import("../../rules.zig");
+const TemplateExpr = Rules.TemplateExpr;
 const TheoremBlock = @import("../../proof_script.zig").TheoremBlock;
 const RewriteRegistry = @import("../../rewrite_registry.zig").RewriteRegistry;
 const CompilerViews = @import("../../views.zig");
@@ -1404,4 +1405,51 @@ pub fn applyFreshBindings(
         bindings[fresh.target_arg_idx] = selection.expr_id;
         reserved_deps |= selection.deps;
     }
+}
+
+/// The bound variables of `rule` nothing can fix, as `@fresh` binders for
+/// `applyFreshBindings`: `given` leaves each open, no premise mentions it,
+/// and the line `surface` has a hole wherever the conclusion has it (`∃ ?x
+/// ?φ` against `∃ k (a + k = b)`). Any variable the line doesn't use names
+/// such a one, up to renaming, so one comes from its sort's `@vars` pool. A
+/// sort without a pool keeps its variables open.
+pub fn hiddenBoundBinders(
+    allocator: std.mem.Allocator,
+    rule: *const RuleDecl,
+    sort_vars: *const SortVarRegistry,
+    surface: *const Expr,
+    given: []const ?ExprId,
+) ![]const FreshDecl {
+    var hidden: std.ArrayListUnmanaged(FreshDecl) = .empty;
+    errdefer hidden.deinit(allocator);
+    for (rule.args, given, 0..) |arg, binding, idx| {
+        if (!arg.bound or binding != null) continue;
+        if (sort_vars.getPool(arg.sort_name) == null) continue;
+        const in_premise = for (rule.hyps) |hyp| {
+            if (Rules.templateMentionsBinder(hyp, idx)) break true;
+        } else false;
+        if (in_premise or !onlyUnderHoles(rule.concl, surface, idx)) continue;
+        try hidden.append(allocator, .{ .target_arg_idx = idx });
+    }
+    return try hidden.toOwnedSlice(allocator);
+}
+
+/// Whether `surface` has a hole wherever `template` has binder `idx`.
+fn onlyUnderHoles(template: TemplateExpr, surface: *const Expr, idx: usize) bool {
+    if (surface.* == .hole) return true;
+    return switch (template) {
+        .binder => |binder| binder != idx,
+        .app => |app| {
+            if (!Rules.templateMentionsBinder(template, idx)) return true;
+            const term = switch (surface.*) {
+                .term => |term| term,
+                else => return false,
+            };
+            if (term.id != app.term_id or term.args.len != app.args.len) return false;
+            for (app.args, term.args) |arg, part| {
+                if (!onlyUnderHoles(arg, part, idx)) return false;
+            }
+            return true;
+        },
+    };
 }

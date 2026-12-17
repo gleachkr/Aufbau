@@ -629,6 +629,55 @@ test "compiler rejects an anonymous hole where a term takes a bound variable" {
     try std.testing.expectError(error.BoundnessMismatch, compiler.compileMmb(std.testing.allocator));
 }
 
+const hidden_bound_mm0_head =
+    \\delimiter $ ( ) $;
+    \\--| @unknown ?
+    \\provable sort wff;
+    \\
+;
+
+const hidden_bound_mm0_tail =
+    \\--| @unknown ?o
+    \\sort obj;
+    \\term imp (a b: wff): wff; infixr imp: $->$ prec 25;
+    \\term ex {x: obj} (p: wff x): wff; prefix ex: $E.$ prec 41;
+    \\term R (a b: obj): wff;
+    \\term q: wff;
+    \\def D {.k: obj} (a: obj): wff = $ E. k (R a k) $;
+    \\axiom unf (a: obj) {k: obj}: $ D a $ > $ E. k (R a k) $;
+    \\axiom use (a b: obj): $ R a b -> q $;
+    \\axiom ex_elim {x: obj} (p: wff x) (c: wff): $ E. x p $ > $ p -> c $ > $ c $;
+    \\theorem t (a: obj): $ D a $ > $ q $;
+;
+
+/// `unf`'s bound `k` faces only named unknowns in `E. ?ox ?f`, and no
+/// premise mentions it. `vars` is the `obj` sort's `@vars` line, if any.
+fn hiddenBoundMm0(comptime vars: []const u8) []const u8 {
+    return hidden_bound_mm0_head ++ vars ++ hidden_bound_mm0_tail;
+}
+
+const hidden_bound_proof_src =
+    \\t
+    \\---
+    \\l1: $ E. ?ox ?f $ by unf [#1]
+    \\l2: $ ?f -> q $ by use
+    \\l3: $ q $ by ex_elim [l1, l2]
+;
+
+test "compiler names a bound rule variable only named unknowns face from the @vars pool" {
+    const mm0_src = comptime hiddenBoundMm0("--| @vars k m\n");
+    var compiler = Compiler.initWithProof(std.testing.allocator, mm0_src, hidden_bound_proof_src);
+    const mmb = try compiler.compileMmb(std.testing.allocator);
+    defer std.testing.allocator.free(mmb);
+    try mm0.verifyPair(std.testing.allocator, mm0_src, mmb);
+}
+
+test "compiler leaves a hidden bound rule variable open without an @vars pool" {
+    const mm0_src = comptime hiddenBoundMm0("");
+    var compiler = Compiler.initWithProof(std.testing.allocator, mm0_src, hidden_bound_proof_src);
+    try std.testing.expectError(error.MissingBinderAssignment, compiler.compileMmb(std.testing.allocator));
+}
+
 test "compiler stops inline proofs nested past its stack guard" {
     // The deepest nesting the parser accepts is deeper than the checker's
     // stack allows in any build mode.

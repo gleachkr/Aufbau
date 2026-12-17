@@ -18,6 +18,11 @@ This file records notable user-facing changes to Aufbau. The project follows
   on hover, without empty-context members their
   theory's unit laws remove: a context fixed by `ax` as `_ , ∃ x ¬ P x`
   reads `∃ x ¬ P x`.
+- A rule's bound variable that only named unknowns face on a line, and no
+  premise mentions, is named from its sort's `@vars` pool, as for `@fresh`.
+  `$ g ⊢ ∃ ?x ?φp $ by le_unfold [#1]` used to fail with "missing binder:
+  k" until `k` was given by hand; it now checks, fixing `?x` as `k` and
+  `?φp` as `a + k = b`.
 - The browser language server reads imports and includes that no open
   document answers from files the page gives it (`setFiles` on
   `LspServer` and `WorkerLspServer`), as the native server reads them from
