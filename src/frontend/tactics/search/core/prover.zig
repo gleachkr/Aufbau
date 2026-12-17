@@ -661,6 +661,8 @@ const Expansion = struct {
     records: ArenaAllocator.Mark = undefined,
     /// The next of the step's `Attempt.firsts` to put first.
     first: usize = 0,
+    /// The path of the match in force (`Tally`).
+    route: std.ArrayListUnmanaged(u32) = .empty,
     /// The goal took a case split, and is tried no other way.
     committed: bool = false,
 };
@@ -715,8 +717,9 @@ const Unifier = struct {
     of: Of,
     /// The agenda after it.
     next: ?*const Agenda,
-    /// The unifiers tried so far.
+    /// The unifiers tried so far, and the path of the last (`Tally`).
     tried: usize = 0,
+    route: std.ArrayListUnmanaged(u32) = .empty,
 
     const Of = union(enum) {
         /// A binder value of a step to plan with the value its line writes.
@@ -730,33 +733,53 @@ const Unifier = struct {
 };
 
 /// One enumeration by the matcher that the run can take up again where it
-/// stopped: the matcher runs again from the start, and the matches it
-/// reported before, `skip` of them, are passed over. So no match stays on
-/// the call stack while the rest of the proof runs. Matching again costs
-/// time but no ticks: the search is charged for each match once. An
-/// enumeration the matcher says stopped at its last match is not made
-/// again (`Applier.last`).
+/// stopped. So no match stays on the call stack while the rest of the proof
+/// runs, the matcher runs again, straight down the path of the match it
+/// stopped at (`terms.Choices`), and goes on from there. Coming down the
+/// path again costs time but no ticks: the search is charged for each match
+/// once. An enumeration the matcher says stopped at its last match is not
+/// made again (`Applier.last`).
 const Tally = struct {
-    /// The matches reported so far.
-    seen: usize = 0,
-    skip: usize,
+    /// The matches reported so far, the one the enumeration stopped at
+    /// before among them.
+    seen: usize,
     /// The work counters when the enumeration began.
     began: types.Ticks,
+    route: terms_mod.Choices,
 
     pub const Error = ProveError;
 
-    fn after(skip: usize) Tally {
-        return .{ .skip = skip, .began = .now() };
+    /// Take up an enumeration that has reported `tried` matches, the last
+    /// with the path `kept` (`Prover.keepPath`); the run records its path
+    /// on the prover's `trail`.
+    fn after(prover: *Prover, tried: usize, kept: *const std.ArrayListUnmanaged(u32)) Tally {
+        std.debug.assert(prover.trail.items.len == 0);
+        return .{
+            .seen = tried -| 1,
+            .began = .now(),
+            .route = .{
+                .from = if (tried == 0) &.{} else kept.items,
+                .reached = tried == 0,
+                .trail = &prover.trail,
+                .allocator = prover.allocator,
+            },
+        };
     }
 
-    /// Count a match; true for one an earlier enumeration reported.
+    /// Count a match; true for the one the enumeration stopped at before,
+    /// at the end of its path.
     fn passes(self: *Tally) bool {
-        const at = self.seen;
         self.seen += 1;
-        if (at >= self.skip) return false;
-        // The matches up to here were found, and charged, before.
-        if (at + 1 == self.skip) self.began.restore();
+        if (self.route.reached) return false;
+        // The match was found, and charged, before.
+        std.debug.assert(self.route.at == self.route.from.len);
+        self.route.reached = true;
+        self.began.restore();
         return true;
+    }
+
+    pub fn choices(self: *Tally) *terms_mod.Choices {
+        return &self.route;
     }
 
     /// The tally as a unifier's sink: it stops at the first unifier not
@@ -803,6 +826,8 @@ pub const Prover = struct {
     /// run is on recorded. What outlives that is copied: a remembered
     /// proof to `arena`, an answer to its frame's `store`.
     records: ArenaAllocator,
+    /// The path of the match an enumeration's run is on (`Tally`).
+    trail: std.ArrayListUnmanaged(u32) = .empty,
     context: *const Context,
     terms: *Terms,
     wvars: *WVars,
@@ -950,6 +975,7 @@ pub const Prover = struct {
         self.bridge_open.deinit(self.allocator);
         self.same_names.deinit(self.allocator);
         self.records.deinit();
+        self.trail.deinit(self.allocator);
         self.* = undefined;
     }
 
@@ -1116,7 +1142,8 @@ pub const Prover = struct {
         self.choices = top.below;
         const solving = switch (top.what) {
             .goal => |solving| solving,
-            .close, .unifier => return,
+            .close => return,
+            .unifier => |*unifier| return unifier.route.deinit(self.allocator),
         };
         switch (solving.stage) {
             .entered, .reused => {},
@@ -1132,6 +1159,7 @@ pub const Prover = struct {
                 frame.seen.deinit(self.allocator);
                 frame.answers.deinit(self.allocator);
                 if (frame.store) |store| self.dropStore(store);
+                expansion.route.deinit(self.allocator);
             },
         }
         self.prune_floor = @min(solving.outer_floor, self.prune_floor);
@@ -2273,6 +2301,10 @@ pub const Prover = struct {
             return self.plan == null and self.how == .rule and self.how.rule.role == .bridge;
         }
 
+        pub fn choices(self: *Applier) *terms_mod.Choices {
+            return &self.tally.route;
+        }
+
         pub fn match(self: *Applier, bindings: []const ?ExprId) ProveError!bool {
             if (self.tally.passes()) return false;
             if (self.only) |index| if (self.tally.seen - 1 != index) return false;
@@ -2365,7 +2397,7 @@ pub const Prover = struct {
         expansion.start = self.wvars.mark();
         expansion.records = self.records.mark();
         if (applier.spent) return null;
-        applier.tally = .after(applier.tried);
+        applier.tally = .after(self, applier.tried, &expansion.route);
         const stopped = switch (expansion.against) {
             .fact => |fact| try self.terms.unify(fact, applier.target, Applier, applier),
             .screened => |fact| try self.terms.unifyScreened(fact, applier.target, Applier, applier),
@@ -2384,6 +2416,7 @@ pub const Prover = struct {
             return null;
         }
         applier.tried = applier.tally.seen;
+        self.keepPath(&expansion.route);
         return applier.made.?;
     }
 
@@ -3148,6 +3181,10 @@ pub const Prover = struct {
 
         pub const Error = ProveError;
 
+        pub fn choices(self: *Verifier) *terms_mod.Choices {
+            return &self.tally.route;
+        }
+
         pub fn match(self: *Verifier, _: []const ?ExprId) ProveError!bool {
             const terms = self.prover.terms;
             const wvars = self.prover.wvars;
@@ -3830,13 +3867,18 @@ pub const Prover = struct {
             if (try self.terms.resolveGoal(member) == stray) return self.placeStrays(split, strays[1..], tally);
         }
         const open = try self.wvars.holdsWVar(stray);
-        for (bag.members) |raw| {
+        const choices = &tally.route;
+        const first = try choices.enter();
+        errdefer choices.drop();
+        for (bag.members[first..], first..) |raw, at| {
             const member = try self.terms.resolveGoal(raw);
             // Two distinct ground members never unify.
             if (!open and !try self.wvars.holdsWVar(member)) continue;
+            choices.take(at);
             var placer = Placer{ .prover = self, .split = split, .rest = strays[1..], .tally = tally };
             if (try self.terms.unify(stray, member, Placer, &placer)) return true;
         }
+        choices.leave();
         return false;
     }
 
@@ -3849,10 +3891,22 @@ pub const Prover = struct {
 
         pub const Error = ProveError;
 
+        pub fn choices(self: *Placer) *terms_mod.Choices {
+            return &self.tally.route;
+        }
+
         pub fn match(self: *Placer, _: []const ?ExprId) ProveError!bool {
             return self.prover.placeStrays(self.split, self.rest, self.tally);
         }
     };
+
+    /// The run stopped at a match: keep its path (`trail`) in `route`, for
+    /// the enumeration to be taken up again from. The old path is read no
+    /// more, and its list is the next run's trail.
+    fn keepPath(self: *Prover, route: *std.ArrayListUnmanaged(u32)) void {
+        std.mem.swap(std.ArrayListUnmanaged(u32), route, &self.trail);
+        self.trail.clearRetainingCapacity();
+    }
 
     /// Go on with the first unifier of `of`, then `next`, leaving a
     /// choice for its others.
@@ -3865,7 +3919,7 @@ pub const Prover = struct {
     /// yet (`Tally`), which stays in force.
     fn unifyNext(self: *Prover, choice: *Choice) Error!Move {
         const unifier = &choice.what.unifier;
-        var tally = Tally.after(unifier.tried);
+        var tally = Tally.after(self, unifier.tried, &unifier.route);
         const stopped = switch (unifier.of) {
             .pin => |pin| try self.terms.unify(pin.value, pin.written, Tally, &tally),
             .check => |made| try self.check(made, &tally),
@@ -3874,6 +3928,7 @@ pub const Prover = struct {
         std.debug.assert(tally.seen >= unifier.tried);
         if (!stopped) return self.fail();
         unifier.tried = tally.seen;
+        self.keepPath(&unifier.route);
         return .{ .on = unifier.next };
     }
 

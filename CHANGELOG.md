@@ -59,6 +59,10 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Fixed
 
+- `auto?` keeps to its time budget again on goals whose sums or contexts
+  have many members. Since 0.0.21 it went back over every match of a rule
+  it had already tried before reaching the next one, uncharged, so a miss
+  on Cardano's longer sums took 9 to 19 seconds instead of 2.
 - The language server no longer crashes, or garbles the file names in
   later diagnostics, after running out of memory partway through a
   message. The browser server now says when it could not handle a message

@@ -994,7 +994,7 @@ pub const Terms = struct {
         const bindings = try self.allocator.alloc(?ExprId, rule.args.len);
         defer self.allocator.free(bindings);
         @memset(bindings, null);
-        var matcher = Matcher(Sink){ .terms = self, .rule = rule, .bindings = bindings, .sink = sink };
+        var matcher = Matcher(Sink){ .terms = self, .rule = rule, .bindings = bindings, .sink = sink, .choices = choicesOf(Sink, sink) };
         try matcher.term(rule.concl, goal, null);
         return matcher.finish();
     }
@@ -1023,7 +1023,7 @@ pub const Terms = struct {
         comptime Sink: type,
         sink: *Sink,
     ) (Error || Sink.Error)!bool {
-        var matcher = Matcher(Sink){ .terms = self, .rule = null, .bindings = &.{}, .sink = sink };
+        var matcher = Matcher(Sink){ .terms = self, .rule = null, .bindings = &.{}, .sink = sink, .choices = choicesOf(Sink, sink) };
         try matcher.unify(a, b, null);
         return matcher.finish();
     }
@@ -1160,6 +1160,66 @@ pub const Postponed = struct {
 /// (`Matcher.invent`), as a list.
 pub const Invented = struct { wvar: u32, next: ?*const Invented };
 
+/// The choices of an enumeration the prover takes up again where it stopped
+/// (its `Tally`), shared by every matcher run of the enumeration through the
+/// sink's `choices`. The path of a match is the alternative each choice on
+/// the way to it took, the choices in the order the run came to them. Taken
+/// up again, the run goes straight down the path of the match it stopped at
+/// (`from`), so it meets none of the matches before it, and goes on from
+/// there; the path of the match it stops at next is `trail`.
+pub const Choices = struct {
+    /// The path of the match the enumeration stopped at; empty when it
+    /// starts.
+    from: []const u32 = &.{},
+    /// How much of `from` the run has gone down.
+    at: usize = 0,
+    /// The run has come to the match at the end of `from` again (the
+    /// prover's `Tally.passes`), or the enumeration starts.
+    reached: bool,
+    /// The alternatives taken by the choices the run is in, innermost last.
+    trail: *std.ArrayListUnmanaged(u32),
+    allocator: std.mem.Allocator,
+
+    /// The run comes to a choice: the alternative to try first, the one its
+    /// path takes while the run goes down `from`.
+    pub fn enter(self: *Choices) Error!usize {
+        var first: u32 = 0;
+        if (self.at < self.from.len) {
+            first = self.from[self.at];
+            self.at += 1;
+        }
+        try self.trail.append(self.allocator, first);
+        return first;
+    }
+
+    /// The innermost choice tries alternative `alt`. Only a run that has
+    /// come to the match it stopped at before tries another than the one
+    /// it entered with: until then it is on that match's path.
+    pub fn take(self: *Choices, alt: usize) void {
+        const last = &self.trail.items[self.trail.items.len - 1];
+        if (alt != last.*) std.debug.assert(self.reached);
+        last.* = @intCast(alt);
+    }
+
+    /// The innermost choice has no alternative left. One the sink stopped
+    /// in is not left: its alternative is on the path of the match.
+    pub fn leave(self: *Choices) void {
+        std.debug.assert(self.reached);
+        _ = self.trail.pop();
+    }
+
+    /// An error ends the run in the innermost choice.
+    pub fn drop(self: *Choices) void {
+        _ = self.trail.pop();
+    }
+};
+
+/// The choices of the enumeration `sink` belongs to, when it is one the
+/// prover takes up again (a sink with `choices`).
+fn choicesOf(comptime Sink: type, sink: *Sink) ?*Choices {
+    return if (@hasDecl(Sink, "choices")) sink.choices() else null;
+}
+
 /// What is left to match after the current step, as a stack-allocated
 /// list: the arguments of an application from position `at` on (template
 /// against goal, or two terms unified), and the next member of a bag in
@@ -1262,6 +1322,9 @@ fn Matcher(comptime Sink: type) type {
         /// The pairs unified by unfolding so far on the way to this point
         /// of the match (`Pending.proved`).
         proved: ?*const Proved = null,
+        /// The enumeration's choices, when the prover takes it up again
+        /// where it stopped (`Choices`).
+        choices: ?*Choices,
 
         const Self = @This();
         const Proved = struct { pair: Pair, next: ?*const Proved };
@@ -1275,6 +1338,27 @@ fn Matcher(comptime Sink: type) type {
             if (!self.stop) return false;
             if (left) self.more = true;
             return true;
+        }
+
+        /// Come to a choice (`Choices.enter`): the alternative to try first.
+        fn enter(self: *Self) Error!usize {
+            const choices = self.choices orelse return 0;
+            return choices.enter();
+        }
+
+        /// Try alternative `alt` of the innermost choice.
+        fn take(self: *Self, alt: usize) void {
+            if (self.choices) |choices| choices.take(alt);
+        }
+
+        /// The innermost choice has no alternative left.
+        fn leave(self: *Self) void {
+            if (self.choices) |choices| choices.leave();
+        }
+
+        /// An error ends the run in the innermost choice.
+        fn drop(self: *Self) void {
+            if (self.choices) |choices| choices.drop();
         }
 
         /// End the enumeration: tell a sink with `last` when the match it
@@ -1664,14 +1748,17 @@ fn Matcher(comptime Sink: type) type {
                         return self.pairBags(after, next);
                     }
                 }
-                for (state.b, 0..) |other, at| {
+                const first = try self.enter();
+                errdefer self.drop();
+                for (state.b[first..], first..) |other, at| {
                     const bit = @as(u64, 1) << @intCast(at);
                     if (!idempotent and state.paired & bit != 0) continue;
+                    self.take(at);
                     after.paired = state.paired | bit;
                     try self.unify(member, other, &cell);
                     if (self.cutShort(at + 1 < state.b.len)) return;
                 }
-                return;
+                return self.leave();
             }
             const at = state.index - state.a.len;
             if (at == state.b.len) {
@@ -1697,10 +1784,14 @@ fn Matcher(comptime Sink: type) type {
                 after.absorbed |= bit;
                 return self.pairBags(after, next);
             }
-            for (state.a, 0..) |other, idx| {
+            const first = try self.enter();
+            errdefer self.drop();
+            for (state.a[first..], first..) |other, idx| {
+                self.take(idx);
                 try self.unify(other, member, &cell);
                 if (self.cutShort(idx + 1 < state.a.len)) return;
             }
+            self.leave();
         }
 
         /// When `wvar` is an unbound witness variable, run `next` with it
@@ -1867,9 +1958,12 @@ fn Matcher(comptime Sink: type) type {
             // one an earlier part took (`tag_member`'s `p`, which its bound
             // `D` holds).
             const overlap = state.combiner.law.isIdempotent() and !Rules.templateHasUnboundBinder(part, self.bindings);
-            for (state.goal, 0..) |member, at| {
+            const first = try self.enter();
+            errdefer self.drop();
+            for (state.goal[first..], first..) |member, at| {
                 const bit = @as(u64, 1) << @intCast(at);
                 if (state.used & bit != 0 and !overlap) continue;
+                self.take(at);
                 var after = state;
                 after.used |= bit;
                 after.index += 1;
@@ -1877,6 +1971,7 @@ fn Matcher(comptime Sink: type) type {
                 try self.term(part, member, &cell);
                 if (self.cutShort(at + 1 < state.goal.len)) return;
             }
+            self.leave();
         }
 
         /// `state.used` with a goal member taken for each member of
@@ -1983,14 +2078,20 @@ fn Matcher(comptime Sink: type) type {
             }
             const left = state.goal.len - state.at;
             if (members > left) return;
-            var len = if (open) 0 else left - members;
+            const shortest = if (open) 0 else left - members;
+            const first = try self.enter();
+            errdefer self.drop();
+            // Alternatives count from the shortest run.
+            var len = shortest + first;
             while (len <= left - members) : (len += 1) {
                 // A run of canonical members in order is canonical.
                 const value = (try state.combiner.build(self.terms.theorem, state.goal[state.at..][0..len])) orelse continue;
+                self.take(len - shortest);
                 after.at = state.at + len;
                 try self.term(part, value, &cell);
                 if (self.cutShort(len < left - members)) return;
             }
+            self.leave();
         }
 
         /// Unify the sequences `lhs` and `rhs` member by member, in order.
