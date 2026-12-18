@@ -117,6 +117,12 @@ This file records notable user-facing changes to Aufbau. The project follows
   comment, is an error in the annotation. It used to be parsed as a
   further declaration, which corrupted the theory's own tables: the next
   theorem could fail with "out of memory".
+- A rule's premise takes what another premise's proof fixes through a
+  definition. With `#1 : good (rd a b)` and `rd a b` defined as
+  `pr kr (pr a b)`, the open goal in `args [#1, ?]` for `args`'s premise
+  `ok k` is now `ok kr`; it used to be `ok _`. `auto?` with another search
+  marker beside it on such a line (`args [auto?, conversion?]`) used to
+  miss, or offer its proof with bindings it did not need.
 
 ## [0.0.21] - 2026-12-12
 

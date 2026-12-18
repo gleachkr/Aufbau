@@ -22,6 +22,7 @@ const TemplateExpr = @import("../../rules.zig").TemplateExpr;
 const templateMentionsBinder = @import("../../rules.zig").templateMentionsBinder;
 const TheoremBlock = @import("../../proof_script.zig").TheoremBlock;
 const RewriteRegistry = @import("../../rewrite_registry.zig").RewriteRegistry;
+const DefOps = @import("../../def_ops.zig");
 const AcuiBag = @import("../../acui_bag.zig");
 const CompilerViews = @import("../../views.zig");
 const FreshSelect = @import("../fresh_select.zig");
@@ -106,6 +107,43 @@ pub fn foldTemplateOrRestore(
     if (!theorem.matchTemplate(template, expr, bindings)) {
         @memcpy(bindings, snap);
     }
+}
+
+/// `foldTemplateOrRestore` through definitions: match `expr` against
+/// `template`, unfolding definitions on either side where needed, and commit
+/// the newly bound binders into `bindings` only if the whole match succeeds;
+/// a mismatch or a match error leaves `bindings` unchanged. Binders already
+/// in `bindings` stay as they are. A known sibling's
+/// conclusion can fix a binder only through a definition: `#1 : good (rd a b)`
+/// against `args`'s premise `good (pr k (pr a b))` fixes `k := kr` because
+/// `rd a b` unfolds to `pr kr (pr a b)`.
+pub fn foldTemplateTransparent(
+    allocator: std.mem.Allocator,
+    env: *const GlobalEnv,
+    theorem: *TheoremContext,
+    rule: *const RuleDecl,
+    template: TemplateExpr,
+    expr: ExprId,
+    bindings: []?ExprId,
+) !void {
+    const seeds = try DefOps.BindingSeed.fromOptionalBindings(allocator, bindings);
+    defer allocator.free(seeds);
+    var def_ops = DefOps.Context.init(allocator, theorem, env);
+    defer def_ops.deinit();
+    var session = try def_ops.beginRuleMatch(rule.args, seeds);
+    defer session.deinit();
+    // The fold only refines a hint: a match error is no match.
+    const matched = session.matchTransparent(template, expr) catch |err| {
+        if (err == error.OutOfMemory) return err;
+        return;
+    };
+    if (!matched) return;
+    const values = session.materializeOptionalBindings() catch |err| {
+        if (err == error.OutOfMemory) return err;
+        return;
+    };
+    defer allocator.free(values);
+    @memcpy(bindings, values);
 }
 
 fn inferExpectedRefsForInlineApplicationsWithContext(

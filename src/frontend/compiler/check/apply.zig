@@ -82,6 +82,7 @@ const labelAppearsInBlock = @import("./suggest.zig").labelAppearsInBlock;
 const lookupRuleApplicationId = @import("./suggest.zig").lookupRuleApplicationId;
 const inferExpectedRefsForInlineApplications = @import("./inline_hints.zig").inferExpectedRefsForInlineApplications;
 const foldTemplateOrRestore = @import("./inline_hints.zig").foldTemplateOrRestore;
+const foldTemplateTransparent = @import("./inline_hints.zig").foldTemplateTransparent;
 const inferExpectedRefsForInlineApplicationProbe = @import("./inline_hints.zig").inferExpectedRefsForInlineApplicationProbe;
 const fillHoleyInlineHints = @import("./inline_hints.zig").fillHoleyInlineHints;
 const demoteAcuiSpineBindingsForRule = @import("./inline_hints.zig").demoteAcuiSpineBindingsForRule;
@@ -624,6 +625,7 @@ fn applyRuleCandidateCore(
             defer allocator.free(take);
             const widest = (try hintRetryBinders(
                 allocator,
+                context.env,
                 theorem,
                 rule,
                 line_assertion,
@@ -1480,6 +1482,7 @@ fn validateOrFreshen(
 /// `checkStackGuard`), so its frame is not part of every level's.
 noinline fn hintRetryBinders(
     allocator: std.mem.Allocator,
+    env: *const GlobalEnv,
     theorem: *TheoremContext,
     rule: *const RuleDecl,
     line_assertion: LineAssertion,
@@ -1495,6 +1498,8 @@ noinline fn hintRetryBinders(
     const snap = try allocator.alloc(?ExprId, partial_bindings.len);
     defer allocator.free(snap);
     try foldGoalAndSiblings(
+        allocator,
+        env,
         theorem,
         rule,
         LineGoal.of(expected_conclusion_hint, line_assertion),
@@ -2386,6 +2391,8 @@ fn partialInlineGoal(
     defer allocator.free(snap);
     const goal = LineGoal.of(slot.expected_conclusion_hint, slot.line_assertion);
     try foldGoalAndSiblings(
+        allocator,
+        context.env,
         theorem,
         rule,
         goal,
@@ -2606,9 +2613,11 @@ noinline fn recordInlineConclusion(
 /// Conservative by construction:
 ///   - only a *null or holey* existing hint is ever replaced — a concrete hint
 ///     from the strict pre-pass is authoritative and returned unchanged;
-///   - the fold accepts only *exact structural* matches (`matchTemplate`, restored
-///     on failure), so nothing speculative is committed; the conclusion is folded
-///     first, and only if that leaves the minor open are the siblings folded
+///   - each fold is all-or-nothing, so nothing speculative is committed: the
+///     conclusion's is an exact structural match (`matchTemplate`), a sibling's
+///     may unfold definitions (`foldTemplateTransparent`: `#1 : good (rd a b)`
+///     fixes `args`'s `k` through `rd a b = pr kr (pr a b)`); the conclusion is
+///     folded first, and only if that leaves the minor open are the siblings folded
 ///     first instead (a sibling that differs from the conclusion only up to ACUI
 ///     would otherwise be rolled back whole); a holey line's conclusion fold
 ///     reads only its hole-free parts, so `$ _wff $ by mp [#1, or_r [..]]`
@@ -2659,6 +2668,8 @@ noinline fn refinedInlineHint(
         &.{ true, false };
     for (orders) |conclusion_first| {
         try foldGoalAndSiblings(
+            allocator,
+            context.env,
             theorem,
             rule,
             goal,
@@ -2691,10 +2702,13 @@ fn knownSiblingCount(siblings: []const ?ExprId) usize {
 }
 
 /// `partial_bindings` plus what folding `goal` through `rule`'s conclusion
-/// and each known sibling through its premise pins, into `bindings` (`snap`
-/// is scratch of the same length). `siblings` is a slice of `ExprId`, the
-/// refs before some position, or of `?ExprId`, null where not known.
+/// and each known sibling through its premise (through definitions) pins,
+/// into `bindings` (`snap` is scratch of the same length). `siblings` is a
+/// slice of `ExprId`, the refs before some position, or of `?ExprId`, null
+/// where not known.
 fn foldGoalAndSiblings(
+    allocator: std.mem.Allocator,
+    env: *const GlobalEnv,
     theorem: *TheoremContext,
     rule: *const RuleDecl,
     goal: ?LineGoal,
@@ -2711,7 +2725,7 @@ fn foldGoalAndSiblings(
             sibling orelse continue
         else
             sibling;
-        foldTemplateOrRestore(theorem, rule.hyps[j], expr, bindings, snap);
+        try foldTemplateTransparent(allocator, env, theorem, rule, rule.hyps[j], expr, bindings);
     }
     if (!conclusion_first) if (goal) |g| try foldLineGoal(theorem, rule, g, bindings, snap);
 }

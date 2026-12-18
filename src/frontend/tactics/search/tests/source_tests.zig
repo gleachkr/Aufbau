@@ -1030,6 +1030,34 @@ test "trimming checks again with the kept bindings stated" {
     );
 }
 
+test "a sibling search marker's goal is fixed through a definition" {
+    // `#1` fixes `args`'s `k` only through `rd a b = pr kr (pr a b)`. The
+    // checker must fold `#1` through that definition to give the sibling
+    // `conversion?` the goal `ok kr`; with `k` open the found `#1` was
+    // rejected.
+    const mm0_src =
+        \\delimiter $ ( ) $;
+        \\provable sort wff;
+        \\sort obj;
+        \\term z: obj;
+        \\term s (a: obj): obj;
+        \\term pr (a b: obj): obj;
+        \\def kr: obj = $ s z $;
+        \\def rd (a b: obj): obj = $ pr kr (pr a b) $;
+        \\term good (a: obj): wff;
+        \\term ok (a: obj): wff;
+        \\term both (a b: obj): wff;
+        \\axiom args (k a b: obj): $ good (pr k (pr a b)) $ > $ ok k $ > $ both a b $;
+        \\theorem t (a b: obj): $ good (rd a b) $ > $ both a b $;
+    ;
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ both a b $ by args [auto?, conversion?]
+    ;
+    try search_helpers.expectOffers(mm0_src, proof_src, "auto?", .{}, &.{"#1"});
+}
+
 test "placeholderNotices reports a marker that names no tactic" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

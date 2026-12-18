@@ -269,6 +269,41 @@ test "each inline open goal on a line reports what its position fixes" {
     try expectOpenGoal(warnings[2], proof_src, "_ctx , q |- q \\/ p");
 }
 
+test "an inline open goal reports what a sibling fixes through a definition" {
+    // `#1` fixes `args`'s `k` only through `rd a b = pr kr (pr a b)`, as a
+    // reference and as the conclusion of an inline step.
+    const def_mm0 =
+        \\delimiter $ ( ) $;
+        \\provable sort wff;
+        \\sort obj;
+        \\term z: obj;
+        \\term s (a: obj): obj;
+        \\term pr (a b: obj): obj;
+        \\def kr: obj = $ s z $;
+        \\def rd (a b: obj): obj = $ pr kr (pr a b) $;
+        \\term good (a: obj): wff;
+        \\term ok (a: obj): wff;
+        \\term both (a b: obj): wff;
+        \\axiom id (a: wff): $ a $ > $ a $;
+        \\axiom args (k a b: obj): $ good (pr k (pr a b)) $ > $ ok k $ > $ both a b $;
+        \\theorem t (a b: obj): $ good (rd a b) $ > $ both a b $;
+    ;
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ both a b $ by args [#1, ?]
+        \\l2: $ both a b $ by args [id [#1], ?]
+    ;
+    var compiler = Compiler.initWithProof(std.testing.allocator, def_mm0, proof_src);
+    compiler.allow_search_placeholders = true;
+    try compiler.analyze();
+    try std.testing.expectEqual(@as(usize, 0), compiler.primaryDiagnostics().len);
+    const warnings = compiler.warningDiagnostics();
+    try std.testing.expectEqual(@as(usize, 2), warnings.len);
+    try expectOpenGoal(warnings[0], proof_src, "ok kr");
+    try expectOpenGoal(warnings[1], proof_src, "ok kr");
+}
+
 test "an open goal in a rule application that falls back is reported once" {
     // `bad` fails on its second premise after its first, the open goal,
     // was admitted; `good` then checks the line. Only the attempt that
