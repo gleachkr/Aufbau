@@ -1,16 +1,33 @@
+-- Tseitin's transformation: CNF without the blowup.
+--
+-- Distributing ∨ over ∧ turns any formula into conjunctive normal form, but
+-- the result can be exponentially large: n disjoined pairs a ∧ b give 2^n
+-- clauses. Tseitin instead names each subformula with a fresh variable and
+-- adds three short clauses saying "x is a ∧ b". That clause set grows
+-- linearly (3n + 1 clauses), and it is equisatisfiable with the formula
+-- rather than equivalent to it. With the three pairs below the two come out
+-- about even (8 clauses against 10); with ten pairs it is 1024 against 31.
+--
+--   gate_and          the three clauses say exactly x ↔ a ∧ b
+--   tseitin_sound     the clauses entail the formula
+--   tseitin_complete  the formula satisfies the clauses once each fresh
+--                     variable is set to the subformula it names
+--   cnf_distribute    the naive CNF, for comparison
+--
+-- The CNF laws are enrolled for `conversion?`. Replace the proof of
+-- `cnf_distribute` or `gate_and` with the goal line in the comment above it
+-- and run the search to get the proof back. `iff_subst` replaces a variable
+-- by its definition deep inside a formula without restating the context.
 delimiter $ ( [ / ] ) $;
 --| @vars X
 provable sort wff;
 
-term imp (a b: wff): wff;
-infixr imp: $->$ prec 25;
-infixr imp: $→$ prec 25;
-term and (a b: wff): wff;
-infixr and: $/\\$ prec 30;
-infixr and: $∧$ prec 30;
 term or (a b: wff): wff;
 infixr or: $\\/$ prec 30;
 infixr or: $∨$ prec 30;
+term and (a b: wff): wff;
+infixr and: $/\\$ prec 32;
+infixr and: $∧$ prec 32;
 term not (a: wff): wff;
 prefix not: $~$ prec 35;
 prefix not: $¬$ prec 35;
@@ -18,33 +35,23 @@ term iff (a b: wff): wff;
 infixr iff: $<->$ prec 20;
 infixr iff: $↔$ prec 20;
 
-term P: wff;
-term Q: wff;
-term R: wff;
-term S: wff;
-
 term sb (t: wff) {x: wff} (r: wff x): wff;
 notation sb (t: wff) {x: wff} (r: wff x): wff =
   ($[$:41) x ($/$:0) t ($]$:0) r;
 
--- Biconditional infrastructure used by normalization.
+-- Biconditional reasoning.
 --| @relation wff iff iff_refl iff_trans iff_sym iff_mp
 axiom iff_refl (a: wff): $ a ↔ a $;
 axiom iff_trans (a b c: wff): $ a ↔ b $ > $ b ↔ c $ > $ a ↔ c $;
 axiom iff_sym (a b: wff): $ a ↔ b $ > $ b ↔ a $;
 axiom iff_mp (a b: wff): $ a ↔ b $ > $ a $ > $ b $;
+axiom and_intro (a b: wff): $ a $ > $ b $ > $ a ∧ b $;
 
--- Rewrite rules for explicit substitution through propositional syntax.
+-- Substitution through propositional syntax.
 --| @rewrite
 axiom sb_var (t: wff) {x: wff}: $ [x/t] x ↔ t $;
 --| @rewrite
-axiom sb_P (t: wff) {x: wff}: $ [x/t] P ↔ P $;
---| @rewrite
-axiom sb_Q (t: wff) {x: wff}: $ [x/t] Q ↔ Q $;
---| @rewrite
-axiom sb_R (t: wff) {x: wff}: $ [x/t] R ↔ R $;
---| @rewrite
-axiom sb_S (t: wff) {x: wff}: $ [x/t] S ↔ S $;
+axiom sb_free (t: wff) {x: wff} (a: wff): $ [x/t] a ↔ a $;
 --| @rewrite
 axiom sb_not (t: wff) {x: wff} (a: wff x):
   $ [x/t] (¬ a) ↔ ¬ ([x/t] a) $;
@@ -55,7 +62,7 @@ axiom sb_and (t: wff) {x: wff} (a b: wff x):
 axiom sb_or (t: wff) {x: wff} (a b: wff x):
   $ [x/t] (a ∨ b) ↔ ([x/t] a ∨ [x/t] b) $;
 
--- Congruence rules for normalization under connectives.
+-- Congruence under the connectives.
 --| @congr
 axiom not_congr (a b: wff): $ a ↔ b $ > $ ¬ a ↔ ¬ b $;
 --| @congr
@@ -68,19 +75,43 @@ axiom or_congr (a b c d: wff):
 axiom iff_congr (a b c d: wff):
   $ a ↔ b $ > $ c ↔ d $ > $ (a ↔ c) ↔ (b ↔ d) $;
 
--- A user-facing substitution rule for biconditional reasoning.
+-- Replace equivalents anywhere inside a formula.
 --| @view {x: wff} (a b: wff) (r: wff x) (p q: wff): $ a ↔ b $ > $ p ↔ q $
 --| @abstract r p q x a b
 --| @fresh x
 axiom iff_subst {x: wff} (a b: wff) (r: wff x):
   $ a ↔ b $ > $ [x/a] r ↔ [x/b] r $;
 
--- Biconditional axioms for CNF-style rewriting.
-axiom imp_as_or (a b: wff): $ (a → b) ↔ (¬ a ∨ b) $;
-axiom demorgan_or (a b: wff): $ ¬ (a ∨ b) ↔ (¬ a ∧ ¬ b) $;
-axiom demorgan_and (a b: wff): $ ¬ (a ∧ b) ↔ (¬ a ∨ ¬ b) $;
-axiom double_neg (a: wff): $ ¬ ¬ a ↔ a $;
-axiom or_dist (a b c: wff): $ a ∨ (b ∧ c) ↔ ((a ∨ b) ∧ (a ∨ c)) $;
+-- The CNF laws.
+--| @conversion ltr
+axiom iff_as_or (a b: wff): $ (a ↔ b) ↔ (¬ a ∨ b) ∧ (a ∨ ¬ b) $;
+--| @conversion ltr
+axiom demorgan_and (a b: wff): $ ¬ (a ∧ b) ↔ ¬ a ∨ ¬ b $;
+--| @conversion ltr
+axiom or_dist (a b c: wff): $ a ∨ b ∧ c ↔ (a ∨ b) ∧ (a ∨ c) $;
+--| @conversion ltr
+axiom or_dist_r (a b c: wff): $ a ∧ b ∨ c ↔ (a ∨ c) ∧ (b ∨ c) $;
+--| @conversion assoc
+axiom and_assoc (a b c: wff): $ (a ∧ b) ∧ c ↔ a ∧ b ∧ c $;
 
-theorem cnf_demo:
-  $ S ∨ ¬ (P → (Q ∧ ¬ R)) ↔ ((S ∨ P) ∧ (S ∨ (¬ Q ∨ R))) $;
+-- The three clauses that say x is a ∧ b.
+--| @conversion unfold
+def gate (x a b: wff): wff = $ (¬ x ∨ a) ∧ (¬ x ∨ b) ∧ (x ∨ ¬ a ∨ ¬ b) $;
+
+theorem gate_and (x a b: wff): $ (x ↔ a ∧ b) ↔ gate x a b $;
+
+-- Tseitin's clauses: one for the whole formula, three per named pair.
+theorem tseitin_sound (a b c d e f x y z: wff):
+  $ x ∨ y ∨ z $ > $ gate x a b $ > $ gate y c d $ > $ gate z e f $ >
+  $ a ∧ b ∨ c ∧ d ∨ e ∧ f $;
+
+theorem tseitin_complete (a b c d e f: wff):
+  $ a ∧ b ∨ c ∧ d ∨ e ∧ f $ >
+  $ (a ∧ b ∨ c ∧ d ∨ e ∧ f) ∧
+    gate (a ∧ b) a b ∧ gate (c ∧ d) c d ∧ gate (e ∧ f) e f $;
+
+-- The naive CNF of three pairs: 2^3 clauses.
+theorem cnf_distribute (a b c d e f: wff):
+  $ a ∧ b ∨ c ∧ d ∨ e ∧ f ↔
+      (a ∨ c ∨ e) ∧ (a ∨ c ∨ f) ∧ (a ∨ d ∨ e) ∧ (a ∨ d ∨ f) ∧
+      (b ∨ c ∨ e) ∧ (b ∨ c ∨ f) ∧ (b ∨ d ∨ e) ∧ (b ∨ d ∨ f) $;

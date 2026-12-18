@@ -414,7 +414,7 @@ The goal is not to finalize a hidden witness early. It is to give the
 view / recover pipeline a stable local variable when the rule design
 already makes it clear that the missing binder has to be bound.
 
-### Example: CNF demo
+### Example: Tseitin demo
 
 A real use appears in `tests/proof_cases/tseitin.mm0`.
 
@@ -436,12 +436,11 @@ axiom iff_subst {x: wff} (a b: wff) (r: wff x):
 And the proof uses it like this:
 
 ```proof
-l1: $ (P → (Q ∧ ¬ R)) ↔ (¬ P ∨ (Q ∧ ¬ R)) $ by imp_as_or
-l2: $ S ∨ ¬ (P → (Q ∧ ¬ R)) ↔ S ∨ ¬ (¬ P ∨ (Q ∧ ¬ R)) $
-      by iff_subst [l1]
+dx: $ x ↔ a ∧ b $ by iff_mp [iff_sym [gate_and []], #2]
+sx: $ x ∨ y ∨ z ↔ a ∧ b ∨ y ∨ z $ by iff_subst [dx]
 ```
 
-The important point is that line `l2` does not mention the raw
+The important point is that line `sx` does not mention the raw
 substitution binder `x` anywhere. The user writes only the before-and-
 after formulas. The visible information is enough for `@view` and
 `@abstract` to recover:

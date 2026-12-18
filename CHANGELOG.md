@@ -72,6 +72,13 @@ This file records notable user-facing changes to Aufbau. The project follows
   A lone `auto?` now proves 138 of zermelo's theorems instead of 119, 14 of
   hoare's instead of 11 and 11 of pratt's instead of 8, and searches with
   fewer steps.
+- The `tseitin` web demo is rewritten to show Tseitin's transformation. It
+  used to convert one formula to CNF by distribution, by hand. It now
+  proves that Tseitin's clauses entail the formula and are satisfied by
+  it once each fresh variable is set to the subformula it names, beside
+  the naive CNF for comparison. The CNF laws are enrolled for
+  `conversion?`, which wrote the proofs of the gate lemma and the naive
+  CNF.
 
 ### Fixed
 
