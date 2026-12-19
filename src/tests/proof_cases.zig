@@ -772,6 +772,7 @@ const proof_cases = [_]ProofCase{
     .{ .stem = "zach", .outcome = .pass },
     .{ .stem = "knaster", .outcome = .pass },
     .{ .stem = "lawvere", .outcome = .pass },
+    .{ .stem = "pelletier", .outcome = .pass },
     // Lean0 11-09: a premise's open binder may depend on `x`, so no vacuity
     // rewrite fixes it before the conclusion does.
     .{ .stem = "pass_open_binder_vacuity", .outcome = .pass },

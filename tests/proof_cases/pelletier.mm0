@@ -1,0 +1,645 @@
+-- Pelletier's problems
+--
+-- In 1986 Francis Jeffry Pelletier published "Seventy-five problems for
+-- testing automatic theorem provers". They run from propositional warm-ups
+-- through Andrews' challenge (34) to Schubert's steamroller (47), and
+-- provers have been measured against them ever since. Fifteen of them are
+-- stated at the end of this file.
+--
+-- Every proof of a problem in pelletier.auf was found by `auto?`. To watch
+-- one found again, replace the text after `by` with `auto?`, rest the
+-- cursor on that line, and apply the search from the lightbulb. The drinker
+-- (18) or the barber (39) takes a few milliseconds; the steamroller takes
+-- about a second.
+--
+-- The calculus is classical natural deduction over sets of assumptions.
+-- Its rules are marked for the search: eliminations run forward from what
+-- a goal assumes (`@auto forward`), invertible steps are taken without
+-- backtracking (`@auto eager`), and `∨` and `∃` split a goal into cases
+-- early (`@auto cases`). The derived left rules after the primitive ones
+-- are what keeps the search analytic.
+delimiter $ ( ) [ / ] $;
+
+provable sort wff;
+sort ctx;
+
+--| @vars x y z u v w z1 z2 z3 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12
+sort obj;
+
+-- ============================================================
+-- First-order formula language
+-- ============================================================
+
+term im (a b: wff): wff;
+infixr im: $→$ prec 25;
+term an (a b: wff): wff;
+infixr an: $∧$ prec 35;
+term or (a b: wff): wff;
+infixr or: $∨$ prec 30;
+term not (a: wff): wff;
+prefix not: $¬$ prec 40;
+term bi (a b: wff): wff;
+infixl bi: $↔$ prec 20;
+term bot: wff;
+notation bot: wff = ($⊥$:max);
+
+term all {x: obj} (p: wff x): wff;
+prefix all: $∀$ prec 41;
+term ex {x: obj} (p: wff x): wff;
+prefix ex: $∃$ prec 41;
+
+-- Object-level substitution `[x/t] p` and `subst x / t a`, the machinery the
+-- quantifier rules normalize through.
+term sb_f {x: obj} (t: obj x) (p: wff x): wff;
+notation sb_f {x: obj} (t: obj x) (p: wff x): wff =
+  ($[$:41) x ($/$:0) t ($]$:0) p;
+term sb_t {x: obj} (t: obj x) (a: obj x): obj;
+notation sb_t {x: obj} (t: obj x) (a: obj x): obj =
+  ($subst$:41) x ($/$:0) t a;
+
+-- ============================================================
+-- Contexts: ACUI sets of formulas (the open assumptions).
+-- ============================================================
+
+term ctx_eq (g h: ctx): wff;
+term emp: ctx;
+notation emp: ctx = ($∅$:max);
+
+--| @acui ctx_assoc ctx_comm emp ctx_idem
+term join (g h: ctx): ctx;
+infixl join: $,$ prec 5;
+term hyp (a: wff): ctx;
+coercion hyp: wff > ctx;
+
+-- The ND judgement: formula `a` follows from the assumptions `g`.
+--| @auto judgement a
+term nd (g: ctx) (a: wff): wff;
+infixl nd: $⊢$ prec 1;
+
+term eq (a b: obj): wff;
+infixl eq: $=$ prec 50;
+
+-- ============================================================
+-- Relation / congruence batteries (for ACUI + substitution normalization)
+-- ============================================================
+
+-- The bi-conditional is the rewrite relation on wff.
+--| @relation wff bi biid bitr bisym mpbi
+axiom biid (a: wff): $ a ↔ a $;
+axiom bitr (a b c: wff):
+  $ a ↔ b $ > $ b ↔ c $ > $ a ↔ c $;
+axiom bisym (a b: wff): $ a ↔ b $ > $ b ↔ a $;
+axiom mpbi (a b: wff): $ a ↔ b $ > $ a $ > $ b $;
+
+-- ACUI equality on contexts.
+--| @relation ctx ctx_eq ctx_refl ctx_trans ctx_sym _
+axiom ctx_refl (g: ctx): $ ctx_eq g g $;
+axiom ctx_trans (g h i: ctx):
+  $ ctx_eq g h $ > $ ctx_eq h i $ > $ ctx_eq g i $;
+axiom ctx_sym (g h: ctx): $ ctx_eq g h $ > $ ctx_eq h g $;
+axiom ctx_assoc (g h i: ctx):
+  $ ctx_eq ((g , h) , i) (g , (h , i)) $;
+axiom ctx_comm (g h: ctx): $ ctx_eq (g , h) (h , g) $;
+axiom ctx_idem (g: ctx): $ ctx_eq (g , g) g $;
+axiom ctx_unit (g: ctx): $ ctx_eq (emp , g) g $;
+
+--| @relation obj eq eq_refl eq_trans eq_sym _
+axiom eq_refl (a: obj): $ a = a $;
+axiom eq_trans (a b c: obj):
+  $ a = b $ > $ b = c $ > $ a = c $;
+axiom eq_sym (a b: obj): $ a = b $ > $ b = a $;
+
+--| @congr
+axiom join_congr (g1 g2 h1 h2: ctx):
+  $ ctx_eq g1 g2 $ > $ ctx_eq h1 h2 $ >
+  $ ctx_eq (g1 , h1) (g2 , h2) $;
+--| @congr
+axiom hyp_congr (a b: wff): $ a ↔ b $ > $ ctx_eq (hyp a) (hyp b) $;
+--| @congr
+axiom nd_congr (e f: ctx) (a b: wff):
+  $ ctx_eq e f $ > $ a ↔ b $ > $ (e ⊢ a) ↔ (f ⊢ b) $;
+
+--| @congr
+axiom im_congr (a b c d: wff):
+  $ a ↔ b $ > $ c ↔ d $ > $ (a → c) ↔ (b → d) $;
+--| @congr
+axiom an_congr (a b c d: wff):
+  $ a ↔ b $ > $ c ↔ d $ > $ (a ∧ c) ↔ (b ∧ d) $;
+--| @congr
+axiom or_congr (a b c d: wff):
+  $ a ↔ b $ > $ c ↔ d $ > $ (a ∨ c) ↔ (b ∨ d) $;
+--| @congr
+axiom not_congr (a b: wff): $ a ↔ b $ > $ ¬ a ↔ ¬ b $;
+--| @congr
+axiom bi_congr (a b c d: wff):
+  $ a ↔ b $ > $ c ↔ d $ > $ (a ↔ c) ↔ (b ↔ d) $;
+--| @congr
+axiom all_congr {x: obj} (p q: wff x):
+  $ p ↔ q $ > $ ∀ x p ↔ ∀ x q $;
+--| @congr
+axiom ex_congr {x: obj} (p q: wff x):
+  $ p ↔ q $ > $ ∃ x p ↔ ∃ x q $;
+
+--| @congr
+axiom sb_f_congr {x: obj} (t1 t2: obj x) (p1 p2: wff x):
+  $ t1 = t2 $ > $ p1 ↔ p2 $ >
+  $ [x/t1] p1 ↔ [x/t2] p2 $;
+
+-- Alpha-renaming rules. The quantifier rules take a fresh eigenvariable
+-- directly, so these are not needed by search; they state the renaming
+-- principle the fresh-eigenvariable forms are admissible by.
+--| @alpha x y
+axiom all_alpha {x y: obj} (p: wff x):
+  $ ∀ x p ↔ ∀ y ([x/y] p) $;
+--| @alpha x y
+axiom ex_alpha {x y: obj} (p: wff x):
+  $ ∃ x p ↔ ∃ y ([x/y] p) $;
+
+-- Substitution pushed through the syntactic operators, so the @rewrite
+-- automation can normalize the `[x/t] p` instances the quantifier rules emit.
+--| @rewrite
+axiom sb_t_var {x: obj} (t: obj x): $ (subst x / t x) = t $;
+--| @rewrite
+axiom sb_t_other {x y: obj} (t: obj x): $ (subst x / t y) = y $;
+--| @rewrite
+axiom sb_t_irrel {x: obj} (t: obj x) (a: obj): $ (subst x / t a) = a $;
+--| @rewrite
+axiom sb_f_irrel {x: obj} (t: obj x) (p: wff): $ [x/t] p ↔ p $;
+--| @rewrite
+axiom sb_f_im {x: obj} (t: obj x) (p q: wff x):
+  $ [x/t] (p → q) ↔ ([x/t] p → [x/t] q) $;
+--| @rewrite
+axiom sb_f_bi {x: obj} (t: obj x) (p q: wff x):
+  $ [x/t] (p ↔ q) ↔ ([x/t] p ↔ [x/t] q) $;
+--| @rewrite
+axiom sb_f_an {x: obj} (t: obj x) (p q: wff x):
+  $ [x/t] (p ∧ q) ↔ ([x/t] p ∧ [x/t] q) $;
+--| @rewrite
+axiom sb_f_or {x: obj} (t: obj x) (p q: wff x):
+  $ [x/t] (p ∨ q) ↔ ([x/t] p ∨ [x/t] q) $;
+--| @rewrite
+axiom sb_f_not {x: obj} (t: obj x) (p: wff x):
+  $ [x/t] (¬ p) ↔ ¬ [x/t] p $;
+--| @rewrite
+axiom sb_f_all {x y: obj} (t: obj x) (p: wff x y):
+  $ [x/t] (∀ y p) ↔ ∀ y ([x/t] p) $;
+--| @rewrite
+axiom sb_f_ex {x y: obj} (t: obj x) (p: wff x y):
+  $ [x/t] (∃ y p) ↔ ∃ y ([x/t] p) $;
+--| @rewrite
+axiom sb_f_bot {x: obj} (t: obj x): $ [x/t] ⊥ ↔ ⊥ $;
+-- ============================================================
+-- Primitive rules: textbook classical natural deduction
+-- ============================================================
+--
+-- Judgements `g ⊢ a` over an ACUI assumption set `g`. The introduction rules
+-- are enrolled for backward search. The elimination rules are NOT: applied
+-- backward, an elimination must invent its major premise (`all_elim` has to
+-- guess a `∀ x ?p` whose instance is the goal), which is exactly the non-analytic
+-- step normal-form ND never needs. Search reaches the eliminations through the
+-- derived left rules below instead, and runs them forward from what a goal
+-- assumes.
+
+--| @auto trigger (hyp a)
+axiom ax (g: ctx) (a: wff): $ g , a ⊢ a $;
+
+-- Weakening. Admissible (it is built into `ax`), but not derivable as a single
+-- rule without it, and the derived left rules below need it.
+--| @auto bridge
+axiom weak (g h: ctx) (a: wff): $ g ⊢ a $ > $ g , h ⊢ a $;
+
+--| @auto eager
+axiom imp_intro (g: ctx) (a b: wff):
+  $ g , a ⊢ b $ > $ g ⊢ a → b $;
+--| @auto forward
+axiom imp_elim (g: ctx) (a b: wff):
+  $ g ⊢ a → b $ > $ g ⊢ a $ > $ g ⊢ b $;
+
+--| @auto eager 2
+axiom and_intro (g: ctx) (a b: wff):
+  $ g ⊢ a $ > $ g ⊢ b $ > $ g ⊢ a ∧ b $;
+--| @auto forward
+axiom and_elim_l (g: ctx) (a b: wff): $ g ⊢ a ∧ b $ > $ g ⊢ a $;
+--| @auto forward
+axiom and_elim_r (g: ctx) (a b: wff): $ g ⊢ a ∧ b $ > $ g ⊢ b $;
+
+axiom or_intro_l (g: ctx) (a b: wff): $ g ⊢ a $ > $ g ⊢ a ∨ b $;
+axiom or_intro_r (g: ctx) (a b: wff): $ g ⊢ b $ > $ g ⊢ a ∨ b $;
+--| @auto cases
+axiom or_elim (g: ctx) (a b c: wff):
+  $ g ⊢ a ∨ b $ > $ g , a ⊢ c $ > $ g , b ⊢ c $ > $ g ⊢ c $;
+
+--| @auto eager
+axiom not_intro (g: ctx) (a: wff): $ g , a ⊢ ⊥ $ > $ g ⊢ ¬ a $;
+axiom not_elim (g: ctx) (a: wff): $ g ⊢ ¬ a $ > $ g ⊢ a $ > $ g ⊢ ⊥ $;
+
+--| @auto eager 2
+axiom bi_intro (g: ctx) (a b: wff):
+  $ g , a ⊢ b $ > $ g , b ⊢ a $ > $ g ⊢ a ↔ b $;
+axiom bi_elim_l (g: ctx) (a b: wff): $ g ⊢ a ↔ b $ > $ g ⊢ a $ > $ g ⊢ b $;
+axiom bi_elim_r (g: ctx) (a b: wff): $ g ⊢ a ↔ b $ > $ g ⊢ b $ > $ g ⊢ a $;
+
+-- Classical reductio, the only classical principle.
+axiom raa (g: ctx) (a: wff): $ g , ¬ a ⊢ ⊥ $ > $ g ⊢ a $;
+
+-- Eigenvariable `y`: any variable fresh for the instance (`g` and `p` may
+-- mention `x`; nothing may mention `y`, which is the side condition). The
+-- special case `y = x` (`g ⊢ p > g ⊢ ∀ x p`) is not a separate rule: it
+-- names the eigenvariable after the quantifier's own bound variable, so
+-- once one `∀ x` is introduced a second copy of a context member binding
+-- the same `x` can never be opened, and as a second backward candidate at
+-- every `∀` goal it would double the search. The view lets the checker and
+-- the search read `y` back from the premise. MM0 counts bound occurrences,
+-- so a context or body that merely binds the chosen `y` somewhere is a
+-- dependency violation; @freshen lets the checker rename that bound
+-- occurrence instead (search picks its names clear of every variable of
+-- the instance and never needs it).
+--| @view {x y: obj} (g: ctx x) (p: wff x) (q: wff): $ g ⊢ q $ > $ g ⊢ ∀ x p $
+--| @recover y q p x
+--| @freshen g y
+--| @freshen p y
+--| @auto eager
+axiom all_intro {x y: obj} (g: ctx x) (p: wff x):
+  $ g ⊢ [x/y] p $ > $ g ⊢ ∀ x p $;
+
+--| @view {x: obj} (g: ctx x) (t: obj x) (p: wff x) (q: wff): $ g ⊢ ∀ x p $ > $ g ⊢ q $
+--| @recover t q p x
+--| @auto forward
+axiom all_elim {x: obj} (g: ctx x) (p: wff x) (t: obj x):
+  $ g ⊢ ∀ x p $ > $ g ⊢ [x/t] p $;
+
+--| @view {x: obj} (g: ctx x) (t: obj x) (p: wff x) (q: wff): $ g ⊢ q $ > $ g ⊢ ∃ x p $
+--| @recover t q p x
+axiom ex_intro {x: obj} (g: ctx x) (p: wff x) (t: obj x):
+  $ g ⊢ [x/t] p $ > $ g ⊢ ∃ x p $;
+
+-- Eigenvariable `y` in the minor premise, as for `all_intro`: nothing may
+-- mention it, while `g`, `h`, `p` and `c` may mention `x`.
+--| @freshen g y
+--| @freshen h y
+--| @freshen p y
+--| @freshen c y
+--| @auto cases
+axiom ex_elim {x y: obj} (g: ctx x) (h: ctx x) (p: wff x) (c: wff x):
+  $ g ⊢ ∃ x p $ > $ h , [x/y] p ⊢ c $ > $ g , h ⊢ c $;
+
+-- ============================================================
+-- Derived left rules: the search layer (proofs in nd.auf)
+-- ============================================================
+--
+-- Each elimination rule re-stated with its major premise an assumption, in
+-- the general-elimination style. Applied backward they only decompose a
+-- formula already in the context, so normal-form search stays analytic.
+-- Invertible ones are eager. `imp_left` and `all_left` keep the principal,
+-- since a later branch may need it again.
+
+--| @auto eager
+theorem and_left (g: ctx) (a b c: wff):
+  $ g , a , b ⊢ c $ > $ g , (a ∧ b) ⊢ c $;
+
+--| @auto eager 2
+theorem or_left (g: ctx) (a b c: wff):
+  $ g , a ⊢ c $ > $ g , b ⊢ c $ > $ g , (a ∨ b) ⊢ c $;
+
+-- Classical disjunction introduction: `a ∨ b` holds iff `a` does once `¬ b`
+-- is assumed. Invertible, unlike `or_intro_l`/`or_intro_r`, which make the
+-- search guess a disjunct.
+--| @auto eager
+theorem or_right (g: ctx) (a b: wff):
+  $ g , ¬ b ⊢ a $ > $ g ⊢ a ∨ b $;
+
+-- The mirror image: `a ∨ b` holds iff `b` does once `¬ a` is assumed.
+--| @auto eager
+theorem or_right_l (g: ctx) (a b: wff):
+  $ g , ¬ a ⊢ b $ > $ g ⊢ a ∨ b $;
+
+-- Classical case split on the truth of `a` and `b`, as G3c's left rule for
+-- `↔`. Splitting into `a → b` and `b → a` instead would leave the search to
+-- the non-invertible `imp_left`.
+--| @auto eager 2
+theorem bi_left (g: ctx) (a b c: wff):
+  $ g , a , b ⊢ c $ > $ g , ¬ a , ¬ b ⊢ c $ > $ g , (a ↔ b) ⊢ c $;
+
+-- Classical case split on the truth of `a`, G3c's left rule for `→`:
+-- invertible, so eager, and the goal stays `c` on both branches. The
+-- intuitionistic `imp_left` below stays as a distraction search must cope
+-- with.
+--| @auto eager 2
+theorem imp_case_left (g: ctx) (a b c: wff):
+  $ g , ¬ a ⊢ c $ > $ g , b ⊢ c $ > $ g , (a → b) ⊢ c $;
+
+theorem imp_left (g: ctx) (a b c: wff):
+  $ g , (a → b) ⊢ a $ > $ g , (a → b) , b ⊢ c $ > $ g , (a → b) ⊢ c $;
+
+-- Contradictory hypotheses close any goal: the G3c axiom with `¬ a` read as
+-- `a` on the right.
+theorem contra_left (g: ctx) (a c: wff): $ g , ¬ a , a ⊢ c $;
+
+-- Negated formulas are decomposed on the left, as a signed tableau does with
+-- `F φ`, rather than by switching the goal to `φ`. A goal switch that keeps
+-- `¬ φ` (the old `not_left`) loops: `¬ ¬ ∃ x p ⊢ ⊥` re-opens the `∃` with a
+-- fresh eigenvariable on every round, at no depth. Each rule below consumes its
+-- principal; `¬ ∃` becomes `∀ ¬`, which `all_left` keeps, and a negated atom
+-- stays for `contra_left`.
+--| @auto eager
+theorem not_not_left (g: ctx) (a c: wff): $ g , a ⊢ c $ > $ g , ¬ ¬ a ⊢ c $;
+
+--| @auto eager
+theorem not_or_left (g: ctx) (a b c: wff):
+  $ g , ¬ a , ¬ b ⊢ c $ > $ g , ¬ (a ∨ b) ⊢ c $;
+
+--| @auto eager
+theorem not_imp_left (g: ctx) (a b c: wff):
+  $ g , a , ¬ b ⊢ c $ > $ g , ¬ (a → b) ⊢ c $;
+
+--| @auto eager 2
+theorem not_and_left (g: ctx) (a b c: wff):
+  $ g , ¬ a ⊢ c $ > $ g , ¬ b ⊢ c $ > $ g , ¬ (a ∧ b) ⊢ c $;
+
+--| @auto eager 2
+theorem not_bi_left (g: ctx) (a b c: wff):
+  $ g , a , ¬ b ⊢ c $ > $ g , ¬ a , b ⊢ c $ > $ g , ¬ (a ↔ b) ⊢ c $;
+
+--| @auto eager
+theorem not_all_left {x: obj} (g: ctx x) (p: wff x) (c: wff x):
+  $ g , ∃ x (¬ p) ⊢ c $ > $ g , ¬ (∀ x p) ⊢ c $;
+
+--| @auto eager
+theorem not_ex_left {x: obj} (g: ctx x) (p: wff x) (c: wff x):
+  $ g , ∀ x (¬ p) ⊢ c $ > $ g , ¬ (∃ x p) ⊢ c $;
+
+--| @view {x: obj} (g: ctx x) (t: obj x) (p: wff x) (q c: wff): $ g , (∀ x p) , q ⊢ c $ > $ g , (∀ x p) ⊢ c $
+--| @recover t q p x
+theorem all_left {x: obj} (g: ctx x) (p: wff x) (t: obj x) (c: wff x):
+  $ g , (∀ x p) , [x/t] p ⊢ c $ > $ g , (∀ x p) ⊢ c $;
+
+-- Eigenvariable `y`, as in `ex_elim`.
+--| @view {x y: obj} (g: ctx x) (p: wff x) (q: wff) (c: wff x): $ g , q ⊢ c $ > $ g , (∃ x p) ⊢ c $
+--| @recover y q p x
+--| @freshen g y
+--| @freshen p y
+--| @freshen c y
+--| @auto eager
+theorem ex_left {x y: obj} (g: ctx x) (p: wff x) (c: wff x):
+  $ g , [x/y] p ⊢ c $ > $ g , (∃ x p) ⊢ c $;
+
+-- Modus ponens across contexts, the forward joiner. Forward saturation needs
+-- it to chain facts stated for different context members: `∀ x (F x → G x)`
+-- and `F c` are separate hypotheses, so `imp_elim`, whose premises share one
+-- context, never joins their consequences.
+--| @auto forward
+theorem imp_elim_m (g h: ctx) (a b: wff):
+  $ g ⊢ a → b $ > $ h ⊢ a $ > $ g , h ⊢ b $;
+
+--| @auto forward
+theorem imp_curry (g: ctx) (a b c: wff): $ g ⊢ (a ∧ b) → c $ > $ g ⊢ a → (b → c) $;
+--| @auto forward
+theorem imp_or_l (g: ctx) (a b c: wff): $ g ⊢ (a ∨ b) → c $ > $ g ⊢ a → c $;
+--| @auto forward
+theorem imp_or_r (g: ctx) (a b c: wff): $ g ⊢ (a ∨ b) → c $ > $ g ⊢ b → c $;
+--| @auto forward
+theorem not_imp (g: ctx) (a: wff): $ g ⊢ ¬ a $ > $ g ⊢ a → ⊥ $;
+--| @auto bridge
+theorem efq (g h: ctx) (c: wff): $ g ⊢ ⊥ $ > $ g , h ⊢ c $;
+--| @view {x: obj} (g: ctx x) (t: obj x) (p: wff x) (q: wff) (c: wff x): $ g ⊢ (∃ x p) → c $ > $ g ⊢ q → c $
+--| @recover t q p x
+--| @auto forward
+theorem imp_ex {x: obj} (g: ctx x) (p: wff x) (c: wff x) (t: obj x): $ g ⊢ (∃ x p) → c $ > $ g ⊢ [x/t] p → c $;
+
+-- ============================================================
+-- The problems
+-- ============================================================
+--
+-- The vocabulary they share: propositional atoms `A`-`D`, one-place
+-- predicates `P`-`S` and `F`-`J`, two-place relations `L`, `M`, `N`, `T`,
+-- and the named symbols of the story problems. Each comes with the
+-- congruence and the substitution rewrite the quantifier rules need.
+
+term A: wff;
+term B: wff;
+term C: wff;
+term D: wff;
+term P (a: obj): wff;
+--| @congr
+axiom P_congr (a0 b0: obj): $ a0 = b0 $ > $ P a0 ↔ P b0 $;
+--| @rewrite
+axiom sb_f_P {x: obj} (t: obj x) (a: obj x):
+  $ [x/t] (P a) ↔ P (subst x / t a) $;
+term Q (a: obj): wff;
+--| @congr
+axiom Q_congr (a0 b0: obj): $ a0 = b0 $ > $ Q a0 ↔ Q b0 $;
+--| @rewrite
+axiom sb_f_Q {x: obj} (t: obj x) (a: obj x):
+  $ [x/t] (Q a) ↔ Q (subst x / t a) $;
+term R (a: obj): wff;
+--| @congr
+axiom R_congr (a0 b0: obj): $ a0 = b0 $ > $ R a0 ↔ R b0 $;
+--| @rewrite
+axiom sb_f_R {x: obj} (t: obj x) (a: obj x):
+  $ [x/t] (R a) ↔ R (subst x / t a) $;
+term S (a: obj): wff;
+--| @congr
+axiom S_congr (a0 b0: obj): $ a0 = b0 $ > $ S a0 ↔ S b0 $;
+--| @rewrite
+axiom sb_f_S {x: obj} (t: obj x) (a: obj x):
+  $ [x/t] (S a) ↔ S (subst x / t a) $;
+term F (a: obj): wff;
+--| @congr
+axiom F_congr (a0 b0: obj): $ a0 = b0 $ > $ F a0 ↔ F b0 $;
+--| @rewrite
+axiom sb_f_F {x: obj} (t: obj x) (a: obj x):
+  $ [x/t] (F a) ↔ F (subst x / t a) $;
+term G (a: obj): wff;
+--| @congr
+axiom G_congr (a0 b0: obj): $ a0 = b0 $ > $ G a0 ↔ G b0 $;
+--| @rewrite
+axiom sb_f_G {x: obj} (t: obj x) (a: obj x):
+  $ [x/t] (G a) ↔ G (subst x / t a) $;
+term H (a: obj): wff;
+--| @congr
+axiom H_congr (a0 b0: obj): $ a0 = b0 $ > $ H a0 ↔ H b0 $;
+--| @rewrite
+axiom sb_f_H {x: obj} (t: obj x) (a: obj x):
+  $ [x/t] (H a) ↔ H (subst x / t a) $;
+term J (a: obj): wff;
+--| @congr
+axiom J_congr (a0 b0: obj): $ a0 = b0 $ > $ J a0 ↔ J b0 $;
+--| @rewrite
+axiom sb_f_J {x: obj} (t: obj x) (a: obj x):
+  $ [x/t] (J a) ↔ J (subst x / t a) $;
+term L (a b: obj): wff;
+--| @congr
+axiom L_congr (a0 b0 a1 b1: obj): $ a0 = b0 $ > $ a1 = b1 $ > $ L a0 a1 ↔ L b0 b1 $;
+--| @rewrite
+axiom sb_f_L {x: obj} (t: obj x) (a b: obj x):
+  $ [x/t] (L a b) ↔ L (subst x / t a) (subst x / t b) $;
+term M (a b: obj): wff;
+--| @congr
+axiom M_congr (a0 b0 a1 b1: obj): $ a0 = b0 $ > $ a1 = b1 $ > $ M a0 a1 ↔ M b0 b1 $;
+--| @rewrite
+axiom sb_f_M {x: obj} (t: obj x) (a b: obj x):
+  $ [x/t] (M a b) ↔ M (subst x / t a) (subst x / t b) $;
+term N (a b: obj): wff;
+--| @congr
+axiom N_congr (a0 b0 a1 b1: obj): $ a0 = b0 $ > $ a1 = b1 $ > $ N a0 a1 ↔ N b0 b1 $;
+--| @rewrite
+axiom sb_f_N {x: obj} (t: obj x) (a b: obj x):
+  $ [x/t] (N a b) ↔ N (subst x / t a) (subst x / t b) $;
+term T (a b: obj): wff;
+--| @congr
+axiom T_congr (a0 b0 a1 b1: obj): $ a0 = b0 $ > $ a1 = b1 $ > $ T a0 a1 ↔ T b0 b1 $;
+--| @rewrite
+axiom sb_f_T {x: obj} (t: obj x) (a b: obj x):
+  $ [x/t] (T a b) ↔ T (subst x / t a) (subst x / t b) $;
+term a0: obj;
+notation a0: obj = ($a₀$:max);
+term shaves (a b: obj): wff;
+--| @congr
+axiom shaves_congr (a0 b0 a1 b1: obj): $ a0 = b0 $ > $ a1 = b1 $ > $ shaves a0 a1 ↔ shaves b0 b1 $;
+--| @rewrite
+axiom sb_f_shaves {x: obj} (t: obj x) (a b: obj x):
+  $ [x/t] (shaves a b) ↔ shaves (subst x / t a) (subst x / t b) $;
+term wolf (a: obj): wff;
+--| @congr
+axiom wolf_congr (a0 b0: obj): $ a0 = b0 $ > $ wolf a0 ↔ wolf b0 $;
+--| @rewrite
+axiom sb_f_wolf {x: obj} (t: obj x) (a: obj x):
+  $ [x/t] (wolf a) ↔ wolf (subst x / t a) $;
+term fox (a: obj): wff;
+--| @congr
+axiom fox_congr (a0 b0: obj): $ a0 = b0 $ > $ fox a0 ↔ fox b0 $;
+--| @rewrite
+axiom sb_f_fox {x: obj} (t: obj x) (a: obj x):
+  $ [x/t] (fox a) ↔ fox (subst x / t a) $;
+term bird (a: obj): wff;
+--| @congr
+axiom bird_congr (a0 b0: obj): $ a0 = b0 $ > $ bird a0 ↔ bird b0 $;
+--| @rewrite
+axiom sb_f_bird {x: obj} (t: obj x) (a: obj x):
+  $ [x/t] (bird a) ↔ bird (subst x / t a) $;
+term caterpillar (a: obj): wff;
+--| @congr
+axiom caterpillar_congr (a0 b0: obj): $ a0 = b0 $ > $ caterpillar a0 ↔ caterpillar b0 $;
+--| @rewrite
+axiom sb_f_caterpillar {x: obj} (t: obj x) (a: obj x):
+  $ [x/t] (caterpillar a) ↔ caterpillar (subst x / t a) $;
+term snail (a: obj): wff;
+--| @congr
+axiom snail_congr (a0 b0: obj): $ a0 = b0 $ > $ snail a0 ↔ snail b0 $;
+--| @rewrite
+axiom sb_f_snail {x: obj} (t: obj x) (a: obj x):
+  $ [x/t] (snail a) ↔ snail (subst x / t a) $;
+term grain (a: obj): wff;
+--| @congr
+axiom grain_congr (a0 b0: obj): $ a0 = b0 $ > $ grain a0 ↔ grain b0 $;
+--| @rewrite
+axiom sb_f_grain {x: obj} (t: obj x) (a: obj x):
+  $ [x/t] (grain a) ↔ grain (subst x / t a) $;
+term animal (a: obj): wff;
+--| @congr
+axiom animal_congr (a0 b0: obj): $ a0 = b0 $ > $ animal a0 ↔ animal b0 $;
+--| @rewrite
+axiom sb_f_animal {x: obj} (t: obj x) (a: obj x):
+  $ [x/t] (animal a) ↔ animal (subst x / t a) $;
+term plant (a: obj): wff;
+--| @congr
+axiom plant_congr (a0 b0: obj): $ a0 = b0 $ > $ plant a0 ↔ plant b0 $;
+--| @rewrite
+axiom sb_f_plant {x: obj} (t: obj x) (a: obj x):
+  $ [x/t] (plant a) ↔ plant (subst x / t a) $;
+term eats (a b: obj): wff;
+--| @congr
+axiom eats_congr (a0 b0 a1 b1: obj): $ a0 = b0 $ > $ a1 = b1 $ > $ eats a0 a1 ↔ eats b0 b1 $;
+--| @rewrite
+axiom sb_f_eats {x: obj} (t: obj x) (a b: obj x):
+  $ [x/t] (eats a b) ↔ eats (subst x / t a) (subst x / t b) $;
+term smaller (a b: obj): wff;
+--| @congr
+axiom smaller_congr (a0 b0 a1 b1: obj): $ a0 = b0 $ > $ a1 = b1 $ > $ smaller a0 a1 ↔ smaller b0 b1 $;
+--| @rewrite
+axiom sb_f_smaller {x: obj} (t: obj x) (a b: obj x):
+  $ [x/t] (smaller a b) ↔ smaller (subst x / t a) (subst x / t b) $;
+term agatha: obj;
+term butler: obj;
+term charles: obj;
+term lives (a: obj): wff;
+--| @congr
+axiom lives_congr (a0 b0: obj): $ a0 = b0 $ > $ lives a0 ↔ lives b0 $;
+--| @rewrite
+axiom sb_f_lives {x: obj} (t: obj x) (a: obj x):
+  $ [x/t] (lives a) ↔ lives (subst x / t a) $;
+term killed (a b: obj): wff;
+--| @congr
+axiom killed_congr (a0 b0 a1 b1: obj): $ a0 = b0 $ > $ a1 = b1 $ > $ killed a0 a1 ↔ killed b0 b1 $;
+--| @rewrite
+axiom sb_f_killed {x: obj} (t: obj x) (a b: obj x):
+  $ [x/t] (killed a b) ↔ killed (subst x / t a) (subst x / t b) $;
+term hates (a b: obj): wff;
+--| @congr
+axiom hates_congr (a0 b0 a1 b1: obj): $ a0 = b0 $ > $ a1 = b1 $ > $ hates a0 a1 ↔ hates b0 b1 $;
+--| @rewrite
+axiom sb_f_hates {x: obj} (t: obj x) (a b: obj x):
+  $ [x/t] (hates a b) ↔ hates (subst x / t a) (subst x / t b) $;
+term richer (a b: obj): wff;
+--| @congr
+axiom richer_congr (a0 b0 a1 b1: obj): $ a0 = b0 $ > $ a1 = b1 $ > $ richer a0 a1 ↔ richer b0 b1 $;
+--| @rewrite
+axiom sb_f_richer {x: obj} (t: obj x) (a b: obj x):
+  $ [x/t] (richer a b) ↔ richer (subst x / t a) (subst x / t b) $;
+
+--| Contraposition.
+theorem pel01:
+  $ ∅ ⊢ (A → B) ↔ (¬ B → ¬ A) $;
+--| `↔` is associative.
+theorem pel12:
+  $ ∅ ⊢ ((A ↔ B) ↔ C) ↔ (A ↔ (B ↔ C)) $;
+--| A formula and its conjunctive normal form.
+theorem pel17:
+  $ ∅ ⊢ (A ∧ (B → C) → D) ↔ ((¬ A ∨ B ∨ D) ∧ (¬ A ∨ ¬ C ∨ D)) $;
+--| The drinker: someone is such that, if they drink, everyone drinks.
+theorem pel18 {x y: obj}:
+  $ ∅ ⊢ ∃ y ∀ x (F y → F x) $;
+--| The witness for `∃ z` can be chosen only after `x` and `y` are fixed.
+theorem pel20 {w x y z: obj}:
+  $ ∅ ⊢ ∀ x ∀ y ∃ z ∀ w (P x ∧ Q y → R z ∧ S w) → ∃ x ∃ y (P x ∧ Q y → ∃ z R z) $;
+--| Two monadic conditionals over sets that are empty together.
+theorem pel26 {x y: obj}:
+  $ (∃ x P x ↔ ∃ y Q y) , ∀ x ∀ y (P x ∧ Q y → (R x ↔ S y)) ⊢ ∀ x (P x → R x) ↔ ∀ y (Q y → S y) $;
+--| Splitting a universal over a conjunction, given that both sides are inhabited.
+theorem pel29 {u w x y: obj}:
+  $ ∃ x F x , ∃ y G y ⊢ (∀ x (F x → H x) ∧ ∀ u (G u → J u)) ↔ ∀ w ∀ y (F w ∧ G y → H w ∧ J y) $;
+--| Andrews' challenge: nested `↔` over quantified formulas.
+theorem pel34 {u w x y: obj}:
+  $ ∅ ⊢ ((∃ x ∀ y (P x ↔ P y)) ↔ (∃ u Q u ↔ ∀ w Q w)) ↔ ((∃ x ∀ y (Q x ↔ Q y)) ↔ (∃ u P u ↔ ∀ w P w)) $;
+--| The two-place drinker.
+theorem pel35 {w x y z: obj}:
+  $ ∅ ⊢ ∃ x ∃ y (L x y → ∀ z ∀ w L z w) $;
+--| A conditional and its normal form, with existentials nested under a universal.
+theorem pel38 {w x y z: obj}:
+  $ ∅ ⊢ ∀ x (P a₀ ∧ (P x → ∃ y (P y ∧ T x y)) → ∃ z ∃ w (P z ∧ T x w ∧ T w z)) ↔ ∀ x ((¬ P a₀ ∨ P x ∨ ∃ z ∃ w (P z ∧ T x w ∧ T w z)) ∧ (¬ P a₀ ∨ ¬ ∃ y (P y ∧ T x y) ∨ ∃ z ∃ w (P z ∧ T x w ∧ T w z))) $;
+--| Russell's barber: no barber shaves exactly those who do not shave themselves.
+theorem pel39 {x y: obj}:
+  $ ∅ ⊢ ¬ ∃ x ∀ y (shaves x y ↔ ¬ shaves y y) $;
+--| Equality defined by having the same members is symmetric.
+theorem pel43 {x y z: obj}:
+  $ ∀ x ∀ y (N x y ↔ ∀ z (M z x ↔ M z y)) ⊢ ∀ x ∀ y (N x y ↔ N y x) $;
+--| A well-foundedness argument by contradiction.
+theorem pel46 {x y: obj}:
+  $ ∀ x ∀ y (F x ∧ (F y ∧ L y x → G y) → G x) , (∃ x (F x ∧ ¬ G x) → ∃ x (F x ∧ ¬ G x ∧ ∀ y (F y ∧ ¬ G y → T x y))) , ∀ x ∀ y (F x ∧ F y ∧ L x y → ¬ T y x) ⊢ ∀ x (F x → G x) $;
+--| Schubert's steamroller. Wolves, foxes, birds, caterpillars and snails are
+--| animals, and there are some of each; there is grain, and grain is a plant.
+--| Every animal either eats all plants or eats every smaller animal that eats
+--| some plant. Caterpillars and snails are smaller than birds, birds than
+--| foxes, foxes than wolves. Wolves eat neither foxes nor grain, birds eat
+--| caterpillars but not snails, and caterpillars and snails eat some plant.
+--| So some animal eats a grain-eating animal.
+theorem pel47 {x y z: obj}:
+  $ ∀ x (wolf x → animal x) , ∃ x wolf x , ∀ x (fox x → animal x) , ∃ x fox x , ∀ x (bird x → animal x) , ∃ x bird x , ∀ x (caterpillar x → animal x) , ∃ x caterpillar x , ∀ x (snail x → animal x) , ∃ x snail x , ∃ x grain x , ∀ x (grain x → plant x) , ∀ x (animal x → ∀ y (plant y → eats x y) ∨ ∀ y (animal y ∧ smaller y x ∧ ∃ z (plant z ∧ eats y z) → eats x y)) , ∀ x ∀ y (bird y ∧ (snail x ∨ caterpillar x) → smaller x y) , ∀ x ∀ y (bird x ∧ fox y → smaller x y) , ∀ x ∀ y (fox x ∧ wolf y → smaller x y) , ∀ x ∀ y (wolf x ∧ (fox y ∨ grain y) → ¬ eats x y) , ∀ x ∀ y (bird x ∧ caterpillar y → eats x y) , ∀ x ∀ y (bird x ∧ snail y → ¬ eats x y) , ∀ x (caterpillar x ∨ snail x → ∃ y (plant y ∧ eats x y)) ⊢ ∃ x ∃ y (animal x ∧ animal y ∧ ∃ z (grain z ∧ eats y z ∧ eats x y)) $;
+--| Who killed Aunt Agatha? Someone who lives in Dreadbury Mansion killed her,
+--| and only Agatha, the butler and Charles live there. A killer always hates,
+--| and is no richer than, the victim. Charles hates no one Agatha hates;
+--| Agatha hates everyone except the butler; the butler hates everyone not
+--| richer than Agatha and everyone Agatha hates; no one hates everyone. So
+--| Agatha killed herself.
+theorem pel55 {x y: obj}:
+  $ lives agatha , lives butler , lives charles , killed agatha agatha ∨ killed butler agatha ∨ killed charles agatha , ∀ x ∀ y (killed x y → hates x y ∧ ¬ richer x y) , ∀ x (hates agatha x → ¬ hates charles x) , hates agatha agatha ∧ hates agatha charles , ∀ x (lives x ∧ ¬ richer x agatha → hates butler x) , ∀ x (hates agatha x → hates butler x) , ∀ x (¬ hates x agatha ∨ ¬ hates x butler ∨ ¬ hates x charles) ⊢ killed agatha agatha $;

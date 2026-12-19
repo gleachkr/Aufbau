@@ -64,6 +64,11 @@ This file records notable user-facing changes to Aufbau. The project follows
   `f : A × A → Ω` names every predicate on `A`, since negation on the
   truth values `Ω` has no fixed point. The category is written with arrows
   only, as in `mac_lane`. The theory ships in the web demo.
+- `pelletier`, a demo theory with fifteen of Pelletier's problems for
+  automatic theorem provers, from contraposition through Andrews' challenge
+  to Schubert's steamroller and the murder of Aunt Agatha, in the natural
+  deduction calculus of the search battery. Every proof of a problem was
+  found by `auto?`. The theory ships in the web demo.
 
 ### Changed
 

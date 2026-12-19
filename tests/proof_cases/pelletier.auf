@@ -1,0 +1,359 @@
+-- The derived left rules are proved by hand. Every problem after them
+-- was proved by `auto?`; the proof is the search's answer as written.
+
+and_left
+--------
+l1: $ g , a ⊢ b → c $ by imp_intro [#1]
+l2: $ g ⊢ a → b → c $ by imp_intro [l1]
+l3: $ g , (a ∧ b) ⊢ a → b → c $ by weak [l2]
+l4: $ g , (a ∧ b) ⊢ a ∧ b $ by ax
+l5: $ g , (a ∧ b) ⊢ a $ by and_elim_l [l4]
+l6: $ g , (a ∧ b) ⊢ b → c $ by imp_elim [l3, l5]
+l7: $ g , (a ∧ b) ⊢ b $ by and_elim_r [l4]
+l8: $ g , (a ∧ b) ⊢ c $ by imp_elim [l6, l7]
+
+or_left
+-------
+l1: $ g , (a ∨ b) , a ⊢ c $ by weak [#1]
+l2: $ g , (a ∨ b) , b ⊢ c $ by weak [#2]
+l3: $ g , (a ∨ b) ⊢ a ∨ b $ by ax
+l4: $ g , (a ∨ b) ⊢ c $ by or_elim [l3, l1, l2]
+
+or_right
+--------
+l1: $ g , ¬ (a ∨ b) , b ⊢ b $ by ax
+l2: $ g , ¬ (a ∨ b) , b ⊢ a ∨ b $ by or_intro_r [l1]
+l3: $ g , ¬ (a ∨ b) , b ⊢ ¬ (a ∨ b) $ by ax
+l4: $ g , ¬ (a ∨ b) , b ⊢ ⊥ $ by not_elim [l3, l2]
+l5: $ g , ¬ (a ∨ b) ⊢ ¬ b $ by not_intro [l4]
+l6: $ g ⊢ ¬ b → a $ by imp_intro [#1]
+l7: $ g , ¬ (a ∨ b) ⊢ ¬ b → a $ by weak [l6]
+l8: $ g , ¬ (a ∨ b) ⊢ a $ by imp_elim [l7, l5]
+l9: $ g , ¬ (a ∨ b) ⊢ a ∨ b $ by or_intro_l [l8]
+l10: $ g , ¬ (a ∨ b) ⊢ ¬ (a ∨ b) $ by ax
+l11: $ g , ¬ (a ∨ b) ⊢ ⊥ $ by not_elim [l10, l9]
+l12: $ g ⊢ a ∨ b $ by raa [l11]
+
+or_right_l
+----------
+l1: $ g , ¬ (a ∨ b) , a ⊢ a $ by ax
+l2: $ g , ¬ (a ∨ b) , a ⊢ a ∨ b $ by or_intro_l [l1]
+l3: $ g , ¬ (a ∨ b) , a ⊢ ¬ (a ∨ b) $ by ax
+l4: $ g , ¬ (a ∨ b) , a ⊢ ⊥ $ by not_elim [l3, l2]
+l5: $ g , ¬ (a ∨ b) ⊢ ¬ a $ by not_intro [l4]
+l6: $ g ⊢ ¬ a → b $ by imp_intro [#1]
+l7: $ g , ¬ (a ∨ b) ⊢ ¬ a → b $ by weak [l6]
+l8: $ g , ¬ (a ∨ b) ⊢ b $ by imp_elim [l7, l5]
+l9: $ g , ¬ (a ∨ b) ⊢ a ∨ b $ by or_intro_r [l8]
+l10: $ g , ¬ (a ∨ b) ⊢ ¬ (a ∨ b) $ by ax
+l11: $ g , ¬ (a ∨ b) ⊢ ⊥ $ by not_elim [l10, l9]
+l12: $ g ⊢ a ∨ b $ by raa [l11]
+
+bi_left
+-------
+l1: $ g , a ⊢ b → c $ by imp_intro [#1]
+l2: $ g ⊢ a → b → c $ by imp_intro [l1]
+l3: $ g , (a ↔ b) , ¬ c , a ⊢ a → b → c $ by weak [l2]
+l4: $ g , (a ↔ b) , ¬ c , a ⊢ a $ by ax
+l5: $ g , (a ↔ b) , ¬ c , a ⊢ b → c $ by imp_elim [l3, l4]
+l6: $ g , (a ↔ b) , ¬ c , a ⊢ a ↔ b $ by ax
+l7: $ g , (a ↔ b) , ¬ c , a ⊢ b $ by bi_elim_l [l6, l4]
+l8: $ g , (a ↔ b) , ¬ c , a ⊢ c $ by imp_elim [l5, l7]
+l9: $ g , (a ↔ b) , ¬ c , a ⊢ ¬ c $ by ax
+l10: $ g , (a ↔ b) , ¬ c , a ⊢ ⊥ $ by not_elim [l9, l8]
+l11: $ g , (a ↔ b) , ¬ c ⊢ ¬ a $ by not_intro [l10]
+l12: $ g , (a ↔ b) , ¬ c , b ⊢ a → b → c $ by weak [l2]
+l13: $ g , (a ↔ b) , ¬ c , b ⊢ a ↔ b $ by ax
+l14: $ g , (a ↔ b) , ¬ c , b ⊢ b $ by ax
+l15: $ g , (a ↔ b) , ¬ c , b ⊢ a $ by bi_elim_r [l13, l14]
+l16: $ g , (a ↔ b) , ¬ c , b ⊢ b → c $ by imp_elim [l12, l15]
+l17: $ g , (a ↔ b) , ¬ c , b ⊢ c $ by imp_elim [l16, l14]
+l18: $ g , (a ↔ b) , ¬ c , b ⊢ ¬ c $ by ax
+l19: $ g , (a ↔ b) , ¬ c , b ⊢ ⊥ $ by not_elim [l18, l17]
+l20: $ g , (a ↔ b) , ¬ c ⊢ ¬ b $ by not_intro [l19]
+l21: $ g , ¬ a ⊢ ¬ b → c $ by imp_intro [#2]
+l22: $ g ⊢ ¬ a → ¬ b → c $ by imp_intro [l21]
+l23: $ g , (a ↔ b) , ¬ c ⊢ ¬ a → ¬ b → c $ by weak [l22]
+l24: $ g , (a ↔ b) , ¬ c ⊢ ¬ b → c $ by imp_elim [l23, l11]
+l25: $ g , (a ↔ b) , ¬ c ⊢ c $ by imp_elim [l24, l20]
+l26: $ g , (a ↔ b) , ¬ c ⊢ ¬ c $ by ax
+l27: $ g , (a ↔ b) , ¬ c ⊢ ⊥ $ by not_elim [l26, l25]
+l28: $ g , (a ↔ b) ⊢ c $ by raa [l27]
+
+imp_case_left
+-------------
+l1: $ g ⊢ ¬ a → c $ by imp_intro [#1]
+l2: $ g ⊢ b → c $ by imp_intro [#2]
+l3: $ g , (a → b) , ¬ c , a ⊢ a → b $ by ax
+l4: $ g , (a → b) , ¬ c , a ⊢ a $ by ax
+l5: $ g , (a → b) , ¬ c , a ⊢ b $ by imp_elim [l3, l4]
+l6: $ g , (a → b) , ¬ c , a ⊢ b → c $ by weak [l2]
+l7: $ g , (a → b) , ¬ c , a ⊢ c $ by imp_elim [l6, l5]
+l8: $ g , (a → b) , ¬ c , a ⊢ ¬ c $ by ax
+l9: $ g , (a → b) , ¬ c , a ⊢ ⊥ $ by not_elim [l8, l7]
+l10: $ g , (a → b) , ¬ c ⊢ ¬ a $ by not_intro [l9]
+l11: $ g , (a → b) , ¬ c ⊢ ¬ a → c $ by weak [l1]
+l12: $ g , (a → b) , ¬ c ⊢ c $ by imp_elim [l11, l10]
+l13: $ g , (a → b) , ¬ c ⊢ ¬ c $ by ax
+l14: $ g , (a → b) , ¬ c ⊢ ⊥ $ by not_elim [l13, l12]
+l15: $ g , (a → b) ⊢ c $ by raa [l14]
+
+imp_left
+--------
+l1: $ g , (a → b) ⊢ b → c $ by imp_intro [#2]
+l2: $ g , (a → b) ⊢ a → b $ by ax
+l3: $ g , (a → b) ⊢ b $ by imp_elim [l2, #1]
+l4: $ g , (a → b) ⊢ c $ by imp_elim [l1, l3]
+
+contra_left
+-----------
+l1: $ g , ¬ a , a ⊢ ¬ a $ by ax
+l2: $ g , ¬ a , a ⊢ a $ by ax
+l3: $ g , ¬ a , a ⊢ ⊥ $ by not_elim [l1, l2]
+l4: $ g , ¬ a , a , ¬ c ⊢ ⊥ $ by weak [l3]
+l5: $ g , ¬ a , a ⊢ c $ by raa [l4]
+
+not_not_left
+------------
+l1: $ g ⊢ a → c $ by imp_intro [#1]
+l2: $ g , ¬ ¬ a ⊢ a → c $ by weak [l1]
+l3: $ g , ¬ ¬ a , ¬ a ⊢ ¬ ¬ a $ by ax
+l4: $ g , ¬ ¬ a , ¬ a ⊢ ¬ a $ by ax
+l5: $ g , ¬ ¬ a , ¬ a ⊢ ⊥ $ by not_elim [l3, l4]
+l6: $ g , ¬ ¬ a ⊢ a $ by raa [l5]
+l7: $ g , ¬ ¬ a ⊢ c $ by imp_elim [l2, l6]
+
+not_or_left
+-----------
+l1: $ g , ¬ (a ∨ b) , a ⊢ a $ by ax
+l2: $ g , ¬ (a ∨ b) , a ⊢ a ∨ b $ by or_intro_l [l1]
+l3: $ g , ¬ (a ∨ b) , a ⊢ ¬ (a ∨ b) $ by ax
+l4: $ g , ¬ (a ∨ b) , a ⊢ ⊥ $ by not_elim [l3, l2]
+l5: $ g , ¬ (a ∨ b) ⊢ ¬ a $ by not_intro [l4]
+l6: $ g , ¬ (a ∨ b) , b ⊢ b $ by ax
+l7: $ g , ¬ (a ∨ b) , b ⊢ a ∨ b $ by or_intro_r [l6]
+l8: $ g , ¬ (a ∨ b) , b ⊢ ¬ (a ∨ b) $ by ax
+l9: $ g , ¬ (a ∨ b) , b ⊢ ⊥ $ by not_elim [l8, l7]
+l10: $ g , ¬ (a ∨ b) ⊢ ¬ b $ by not_intro [l9]
+l11: $ g , ¬ a ⊢ ¬ b → c $ by imp_intro [#1]
+l12: $ g ⊢ ¬ a → ¬ b → c $ by imp_intro [l11]
+l13: $ g , ¬ (a ∨ b) ⊢ ¬ a → ¬ b → c $ by weak [l12]
+l14: $ g , ¬ (a ∨ b) ⊢ ¬ b → c $ by imp_elim [l13, l5]
+l15: $ g , ¬ (a ∨ b) ⊢ c $ by imp_elim [l14, l10]
+
+not_imp_left
+------------
+l1: $ g , ¬ (a → b) , ¬ a , a ⊢ b $ by contra_left
+l2: $ g , ¬ (a → b) , ¬ a ⊢ a → b $ by imp_intro [l1]
+l3: $ g , ¬ (a → b) , ¬ a ⊢ ¬ (a → b) $ by ax
+l4: $ g , ¬ (a → b) , ¬ a ⊢ ⊥ $ by not_elim [l3, l2]
+l5: $ g , ¬ (a → b) ⊢ a $ by raa [l4]
+l6: $ g , ¬ (a → b) , b , a ⊢ b $ by ax
+l7: $ g , ¬ (a → b) , b ⊢ a → b $ by imp_intro [l6]
+l8: $ g , ¬ (a → b) , b ⊢ ¬ (a → b) $ by ax
+l9: $ g , ¬ (a → b) , b ⊢ ⊥ $ by not_elim [l8, l7]
+l10: $ g , ¬ (a → b) ⊢ ¬ b $ by not_intro [l9]
+l11: $ g , a ⊢ ¬ b → c $ by imp_intro [#1]
+l12: $ g ⊢ a → ¬ b → c $ by imp_intro [l11]
+l13: $ g , ¬ (a → b) ⊢ a → ¬ b → c $ by weak [l12]
+l14: $ g , ¬ (a → b) ⊢ ¬ b → c $ by imp_elim [l13, l5]
+l15: $ g , ¬ (a → b) ⊢ c $ by imp_elim [l14, l10]
+
+not_and_left
+------------
+l1: $ g ⊢ ¬ a → c $ by imp_intro [#1]
+l2: $ g , ¬ (a ∧ b) , ¬ c , ¬ a ⊢ ¬ a → c $ by weak [l1]
+l3: $ g , ¬ (a ∧ b) , ¬ c , ¬ a ⊢ ¬ a $ by ax
+l4: $ g , ¬ (a ∧ b) , ¬ c , ¬ a ⊢ c $ by imp_elim [l2, l3]
+l5: $ g , ¬ (a ∧ b) , ¬ c , ¬ a ⊢ ¬ c $ by ax
+l6: $ g , ¬ (a ∧ b) , ¬ c , ¬ a ⊢ ⊥ $ by not_elim [l5, l4]
+l7: $ g , ¬ (a ∧ b) , ¬ c ⊢ a $ by raa [l6]
+l8: $ g ⊢ ¬ b → c $ by imp_intro [#2]
+l9: $ g , ¬ (a ∧ b) , ¬ c , ¬ b ⊢ ¬ b → c $ by weak [l8]
+l10: $ g , ¬ (a ∧ b) , ¬ c , ¬ b ⊢ ¬ b $ by ax
+l11: $ g , ¬ (a ∧ b) , ¬ c , ¬ b ⊢ c $ by imp_elim [l9, l10]
+l12: $ g , ¬ (a ∧ b) , ¬ c , ¬ b ⊢ ¬ c $ by ax
+l13: $ g , ¬ (a ∧ b) , ¬ c , ¬ b ⊢ ⊥ $ by not_elim [l12, l11]
+l14: $ g , ¬ (a ∧ b) , ¬ c ⊢ b $ by raa [l13]
+l15: $ g , ¬ (a ∧ b) , ¬ c ⊢ a ∧ b $ by and_intro [l7, l14]
+l16: $ g , ¬ (a ∧ b) , ¬ c ⊢ ¬ (a ∧ b) $ by ax
+l17: $ g , ¬ (a ∧ b) , ¬ c ⊢ ⊥ $ by not_elim [l16, l15]
+l18: $ g , ¬ (a ∧ b) ⊢ c $ by raa [l17]
+
+not_bi_left
+-----------
+l1: $ g , a ⊢ ¬ b → c $ by imp_intro [#1]
+l2: $ g ⊢ a → ¬ b → c $ by imp_intro [l1]
+l3: $ g , ¬ (a ↔ b) , ¬ c , a , ¬ b ⊢ a → ¬ b → c $ by weak [l2]
+l4: $ g , ¬ (a ↔ b) , ¬ c , a , ¬ b ⊢ a $ by ax
+l5: $ g , ¬ (a ↔ b) , ¬ c , a , ¬ b ⊢ ¬ b → c $ by imp_elim [l3, l4]
+l6: $ g , ¬ (a ↔ b) , ¬ c , a , ¬ b ⊢ ¬ b $ by ax
+l7: $ g , ¬ (a ↔ b) , ¬ c , a , ¬ b ⊢ c $ by imp_elim [l5, l6]
+l8: $ g , ¬ (a ↔ b) , ¬ c , a , ¬ b ⊢ ¬ c $ by ax
+l9: $ g , ¬ (a ↔ b) , ¬ c , a , ¬ b ⊢ ⊥ $ by not_elim [l8, l7]
+l10: $ g , ¬ (a ↔ b) , ¬ c , a ⊢ b $ by raa [l9]
+l11: $ g , ¬ a ⊢ b → c $ by imp_intro [#2]
+l12: $ g ⊢ ¬ a → b → c $ by imp_intro [l11]
+l13: $ g , ¬ (a ↔ b) , ¬ c , b , ¬ a ⊢ ¬ a → b → c $ by weak [l12]
+l14: $ g , ¬ (a ↔ b) , ¬ c , b , ¬ a ⊢ ¬ a $ by ax
+l15: $ g , ¬ (a ↔ b) , ¬ c , b , ¬ a ⊢ b → c $ by imp_elim [l13, l14]
+l16: $ g , ¬ (a ↔ b) , ¬ c , b , ¬ a ⊢ b $ by ax
+l17: $ g , ¬ (a ↔ b) , ¬ c , b , ¬ a ⊢ c $ by imp_elim [l15, l16]
+l18: $ g , ¬ (a ↔ b) , ¬ c , b , ¬ a ⊢ ¬ c $ by ax
+l19: $ g , ¬ (a ↔ b) , ¬ c , b , ¬ a ⊢ ⊥ $ by not_elim [l18, l17]
+l20: $ g , ¬ (a ↔ b) , ¬ c , b ⊢ a $ by raa [l19]
+l21: $ g , ¬ (a ↔ b) , ¬ c ⊢ a ↔ b $ by bi_intro [l10, l20]
+l22: $ g , ¬ (a ↔ b) , ¬ c ⊢ ¬ (a ↔ b) $ by ax
+l23: $ g , ¬ (a ↔ b) , ¬ c ⊢ ⊥ $ by not_elim [l22, l21]
+l24: $ g , ¬ (a ↔ b) ⊢ c $ by raa [l23]
+
+not_all_left
+------------
+l1: $ g , ¬ (∀ x p) , ¬ (∃ x (¬ p)) , ¬ [x/u] p ⊢ ¬ [x/u] p $ by ax
+l2: $ g , ¬ (∀ x p) , ¬ (∃ x (¬ p)) , ¬ [x/u] p ⊢ ∃ x (¬ p) $ by ex_intro [l1]
+l3: $ g , ¬ (∀ x p) , ¬ (∃ x (¬ p)) , ¬ [x/u] p ⊢ ¬ (∃ x (¬ p)) $ by ax
+l4: $ g , ¬ (∀ x p) , ¬ (∃ x (¬ p)) , ¬ [x/u] p ⊢ ⊥ $ by not_elim [l3, l2]
+l5: $ g , ¬ (∀ x p) , ¬ (∃ x (¬ p)) ⊢ [x/u] p $ by raa [l4]
+l6: $ g , ¬ (∀ x p) , ¬ (∃ x (¬ p)) ⊢ ∀ x p $ by all_intro [l5]
+l7: $ g , ¬ (∀ x p) , ¬ (∃ x (¬ p)) ⊢ ¬ (∀ x p) $ by ax
+l8: $ g , ¬ (∀ x p) , ¬ (∃ x (¬ p)) ⊢ ⊥ $ by not_elim [l7, l6]
+l9: $ g , ¬ (∀ x p) ⊢ ∃ x (¬ p) $ by raa [l8]
+l10: $ g ⊢ (∃ x (¬ p)) → c $ by imp_intro [#1]
+l11: $ g , ¬ (∀ x p) ⊢ (∃ x (¬ p)) → c $ by weak [l10]
+l12: $ g , ¬ (∀ x p) ⊢ c $ by imp_elim [l11, l9]
+
+not_ex_left
+-----------
+l1: $ g , ¬ (∃ x p) , [x/u] p ⊢ [x/u] p $ by ax
+l2: $ g , ¬ (∃ x p) , [x/u] p ⊢ ∃ x p $ by ex_intro [l1]
+l3: $ g , ¬ (∃ x p) , [x/u] p ⊢ ¬ (∃ x p) $ by ax
+l4: $ g , ¬ (∃ x p) , [x/u] p ⊢ ⊥ $ by not_elim [l3, l2]
+l5: $ g , ¬ (∃ x p) ⊢ ¬ [x/u] p $ by not_intro [l4]
+l6: $ g , ¬ (∃ x p) ⊢ ∀ x (¬ p) $ by all_intro [l5]
+l7: $ g ⊢ (∀ x (¬ p)) → c $ by imp_intro [#1]
+l8: $ g , ¬ (∃ x p) ⊢ (∀ x (¬ p)) → c $ by weak [l7]
+l9: $ g , ¬ (∃ x p) ⊢ c $ by imp_elim [l8, l6]
+
+all_left
+--------
+l1: $ g , (∀ x p) ⊢ [x/t] p → c $ by imp_intro [#1]
+l2: $ g , (∀ x p) ⊢ ∀ x p $ by ax
+l3: $ g , (∀ x p) ⊢ [x/t] p $ by all_elim [l2]
+l4: $ g , (∀ x p) ⊢ c $ by imp_elim [l1, l3]
+
+ex_left
+-------
+l1: $ g , (∃ x p) ⊢ ∃ x p $ by ax
+l2: $ g , (∃ x p) ⊢ c $ by ex_elim [l1, #1]
+
+imp_elim_m
+----------
+l1: $ g , h ⊢ a → b $ by weak [#1]
+l2: $ g , h ⊢ a $ by weak [#2]
+l3: $ g , h ⊢ b $ by imp_elim [l1, l2]
+
+imp_curry
+---------
+l1: $ g , a , b ⊢ a $ by ax
+l2: $ g , a , b ⊢ b $ by ax
+l3: $ g , a , b ⊢ a ∧ b $ by and_intro [l1, l2]
+l4: $ g , a , b ⊢ (a ∧ b) → c $ by weak [#1]
+l5: $ g , a , b ⊢ c $ by imp_elim [l4, l3]
+l6: $ g , a ⊢ b → c $ by imp_intro [l5]
+l7: $ g ⊢ a → (b → c) $ by imp_intro [l6]
+
+imp_or_l
+--------
+l1: $ g , a ⊢ a $ by ax
+l2: $ g , a ⊢ a ∨ b $ by or_intro_l [l1]
+l3: $ g , a ⊢ (a ∨ b) → c $ by weak [#1]
+l4: $ g , a ⊢ c $ by imp_elim [l3, l2]
+l5: $ g ⊢ a → c $ by imp_intro [l4]
+
+imp_or_r
+--------
+l1: $ g , b ⊢ b $ by ax
+l2: $ g , b ⊢ a ∨ b $ by or_intro_r [l1]
+l3: $ g , b ⊢ (a ∨ b) → c $ by weak [#1]
+l4: $ g , b ⊢ c $ by imp_elim [l3, l2]
+l5: $ g ⊢ b → c $ by imp_intro [l4]
+
+not_imp
+-------
+l1: $ g , a ⊢ ¬ a $ by weak [#1]
+l2: $ g , a ⊢ a $ by ax
+l3: $ g , a ⊢ ⊥ $ by not_elim [l1, l2]
+l4: $ g ⊢ a → ⊥ $ by imp_intro [l3]
+
+efq
+---
+l1: $ g , h , ¬ c ⊢ ⊥ $ by weak [#1]
+l2: $ g , h ⊢ c $ by raa [l1]
+
+imp_ex
+------
+l1: $ g , [x/t] p ⊢ [x/t] p $ by ax
+l2: $ g , [x/t] p ⊢ ∃ x p $ by ex_intro [l1]
+l3: $ g , [x/t] p ⊢ (∃ x p) → c $ by weak [#1]
+l4: $ g , [x/t] p ⊢ c $ by imp_elim [l3, l2]
+l5: $ g ⊢ [x/t] p → c $ by imp_intro [l4]
+
+pel01
+-----
+l1: $ ∅ ⊢ (A → B) ↔ (¬ B → ¬ A) $ by bi_intro [imp_intro [not_intro [imp_elim_m [not_imp [ax (g := $ ∅ $, a := $ ¬ B $) []], imp_elim_m [ax (g := $ ∅ $, a := $ A → B $) [], ax (g := $ ∅ $, a := $ A $) []]]]], imp_intro [imp_case_left [not_not_left [ax []], contra_left []]]]
+
+pel12
+-----
+l1: $ ∅ ⊢ ((A ↔ B) ↔ C) ↔ (A ↔ (B ↔ C)) $ by bi_intro [bi_intro [bi_intro [bi_left [ax [], not_bi_left [contra_left [], contra_left []]], bi_left [bi_left [ax [], contra_left []], contra_left []]], bi_left [bi_left [bi_left [ax [], contra_left []], contra_left []], bi_left [contra_left [], not_bi_left [ax [], contra_left []]]]], bi_intro [bi_left [bi_left [ax [], bi_left [contra_left [], contra_left []]], bi_left [contra_left [], not_bi_left [contra_left [], ax []]]], bi_intro [bi_left [bi_left [ax [], contra_left []], contra_left []], bi_left [ax [], not_bi_left [contra_left [], contra_left []]]]]]
+
+pel17
+-----
+l1: $ ∅ ⊢ (A ∧ (B → C) → D) ↔ ((¬ A ∨ B ∨ D) ∧ (¬ A ∨ ¬ C ∨ D)) $ by bi_intro [and_intro [or_right [not_intro [not_or_left [imp_case_left [not_and_left [contra_left [], not_imp_left [contra_left []]], contra_left []]]]], or_right [not_intro [not_or_left [not_not_left [imp_case_left [not_and_left [contra_left [], not_imp_left [contra_left []]], contra_left []]]]]]], imp_intro [and_left [and_left (a := $ A $) [or_left [contra_left (g := $ ¬ A ∨ ¬ C ∨ D , B → C $, a := $ A $, c := $ D $) [], or_left [contra_left (g := $ B → C , B ∨ D $, a := $ A $, c := $ D $) [], or_left [or_left [efq (h := $ A $, c := $ D $) [imp_elim_m [not_imp [ax (g := $ ∅ $, a := $ ¬ C $) []], imp_elim_m [ax (g := $ ∅ $, a := $ B → C $) [], ax (g := $ ∅ $, a := $ B $) []]]], ax (g := $ A , (B , B → C) $, a := $ D $) []], ax (g := $ A , (B → C , ¬ C ∨ D) $, a := $ D $) []]]]]]]]
+
+pel18
+-----
+l1: $ ∅ ⊢ ∃ y ∀ x (F y → F x) $ by raa [not_ex_left [all_left [not_all_left [ex_left (x := $ x $, p := $ ¬ (F v1 → F x) $) [not_imp_left (a := $ F v1 $) [all_left [not_all_left [ex_left (x := $ x $, p := $ ¬ (F u → F x) $) [not_imp_left (a := $ F u $, b := $ F v $) [contra_left (g := $ ∀ y (¬ ∀ x (F y → F x)) , (F v1 , ¬ F v) $, a := $ F u $) []]]]]]]]]]]
+
+pel20
+-----
+l1: $ ∅ ⊢ ∀ x ∀ y ∃ z ∀ w (P x ∧ Q y → R z ∧ S w) → ∃ x ∃ y (P x ∧ Q y → ∃ z R z) $ by imp_intro [ex_intro [ex_intro (x := $ y $, p := $ P v ∧ Q y → ∃ z R z $) [imp_intro [and_left (a := $ P v $, b := $ Q v $) [all_left [all_left (p := $ ∃ z ∀ w (P v ∧ Q y → R z ∧ S w) $) [ex_left (x := $ z $, p := $ ∀ w (P v ∧ Q v → R z ∧ S w) $) [ex_intro (x := $ z $, p := $ R z $) [all_left [imp_case_left [not_and_left [contra_left (g := $ ∀ x ∀ y ∃ z ∀ w (P x ∧ Q y → R z ∧ S w) , (Q v , (∀ y ∃ z ∀ w (P v ∧ Q y → R z ∧ S w) , ∀ w (P v ∧ Q v → R u ∧ S w))) $, a := $ P v $, c := $ R u $) [], contra_left (g := $ ∀ x ∀ y ∃ z ∀ w (P x ∧ Q y → R z ∧ S w) , (P v , (∀ y ∃ z ∀ w (P v ∧ Q y → R z ∧ S w) , ∀ w (P v ∧ Q v → R u ∧ S w))) $, a := $ Q v $, c := $ R u $) []], and_left (a := $ R u $, b := $ S u $) [ax (g := $ ∀ x ∀ y ∃ z ∀ w (P x ∧ Q y → R z ∧ S w) , (P v , (Q v , (∀ y ∃ z ∀ w (P v ∧ Q y → R z ∧ S w) , (∀ w (P v ∧ Q v → R u ∧ S w) , S u)))) $, a := $ R u $) []]]]]]]]]]]]]
+
+pel26
+-----
+l1: $ (∃ x P x ↔ ∃ y Q y) , ∀ x ∀ y (P x ∧ Q y → (R x ↔ S y)) ⊢ ∀ x (P x → R x) ↔ ∀ y (Q y → S y) $ by bi_intro [all_intro [imp_intro [bi_left [ex_left (x := $ x $, p := $ P x $) [ex_left (x := $ y $, g := $ ∀ x ∀ y (P x ∧ Q y → (R x ↔ S y)) , (∀ x (P x → R x) , (Q u , P v)) $, p := $ Q y $) [bi_elim_l [weak (h := $ ∀ x (P x → R x) , Q v1 $) [imp_elim_m [imp_elim_m [imp_curry [all_elim (t := $ u $) [all_elim (t := $ v $) [ax (g := $ ∅ $, a := $ ∀ x ∀ y (P x ∧ Q y → (R x ↔ S y)) $) []]]], ax (g := $ ∅ $, a := $ P v $) []], ax (g := $ ∅ $, a := $ Q u $) []]], weak [imp_elim_m [all_elim [ax (g := $ ∅ $, a := $ ∀ x (P x → R x) $) []], ax (g := $ ∅ $, a := $ P v $) []]]]]], efq (h := $ ∀ x ∀ y (P x ∧ Q y → (R x ↔ S y)) , (∀ x (P x → R x) , ¬ ∃ x P x) $, c := $ S u $) [imp_elim_m (a := $ Q u $) [imp_ex (t := $ u $) [not_imp [ax (g := $ ∅ $, a := $ ¬ ∃ y Q y $) []]], ax (g := $ ∅ $, a := $ Q u $) []]]]]], all_intro [imp_intro [bi_left [ex_left (x := $ x $, g := $ ∀ x ∀ y (P x ∧ Q y → (R x ↔ S y)) , (∀ y (Q y → S y) , (∃ y Q y , P u)) $, p := $ P x $) [ex_left (x := $ y $, p := $ Q y $) [bi_elim_r [weak (h := $ ∀ y (Q y → S y) , P v $) [imp_elim_m [imp_elim_m [imp_curry [all_elim (t := $ v1 $) [all_elim (t := $ u $) [ax (g := $ ∅ $, a := $ ∀ x ∀ y (P x ∧ Q y → (R x ↔ S y)) $) []]]], ax (g := $ ∅ $, a := $ P u $) []], ax (g := $ ∅ $, a := $ Q v1 $) []]], weak [imp_elim_m [all_elim [ax (g := $ ∅ $, a := $ ∀ y (Q y → S y) $) []], ax (g := $ ∅ $, a := $ Q v1 $) []]]]]], efq (h := $ ∀ x ∀ y (P x ∧ Q y → (R x ↔ S y)) , (∀ y (Q y → S y) , ¬ ∃ y Q y) $, c := $ R u $) [imp_elim_m (a := $ P u $) [imp_ex (t := $ u $) [not_imp [ax (g := $ ∅ $, a := $ ¬ ∃ x P x $) []]], ax (g := $ ∅ $, a := $ P u $) []]]]]]]
+
+pel29
+-----
+l1: $ ∃ x F x , ∃ y G y ⊢ (∀ x (F x → H x) ∧ ∀ u (G u → J u)) ↔ ∀ w ∀ y (F w ∧ G y → H w ∧ J y) $ by ex_left [ex_left (x := $ y $, p := $ G y $) [bi_intro [all_intro [all_intro (p := $ F v10 ∧ G y → H v10 ∧ J y $) [imp_intro (a := $ F v10 ∧ G v11 $) [and_left (a := $ ∀ x (F x → H x) $, b := $ ∀ u (G u → J u) $) [and_left (a := $ F v10 $, b := $ G v11 $) [and_intro [weak (h := $ F v , (G v1 , (∀ u (G u → J u) , G v11)) $) [imp_elim_m [all_elim (t := $ v10 $) [ax (g := $ ∅ $, a := $ ∀ x (F x → H x) $) []], ax (g := $ ∅ $, a := $ F v10 $) []]], weak (h := $ F v , (G v1 , (∀ x (F x → H x) , F v10)) $) [imp_elim_m [all_elim (t := $ v11 $) [ax (g := $ ∅ $, a := $ ∀ u (G u → J u) $) []], ax (g := $ ∅ $, a := $ G v11 $) []]]]]]]]], and_intro [all_intro [imp_intro (a := $ F u $) [weak (h := $ F v $) [and_elim_l [imp_elim_m [imp_elim_m [imp_curry [all_elim (t := $ v1 $) [all_elim (t := $ u $) [ax (g := $ ∅ $, a := $ ∀ w ∀ y (F w ∧ G y → H w ∧ J y) $) []]]], ax (g := $ ∅ $, a := $ F u $) []], ax (g := $ ∅ $, a := $ G v1 $) []]]]]], all_intro [imp_intro (a := $ G v10 $) [weak (h := $ G v1 $) [and_elim_r [imp_elim_m [imp_elim_m [imp_curry [all_elim (t := $ v10 $) [all_elim (t := $ v $) [ax (g := $ ∅ $, a := $ ∀ w ∀ y (F w ∧ G y → H w ∧ J y) $) []]]], ax (g := $ ∅ $, a := $ F v $) []], ax (g := $ ∅ $, a := $ G v10 $) []]]]]]]]]]
+
+pel34
+-----
+l1: $ ∅ ⊢ ((∃ x ∀ y (P x ↔ P y)) ↔ (∃ u Q u ↔ ∀ w Q w)) ↔ ((∃ x ∀ y (Q x ↔ Q y)) ↔ (∃ u P u ↔ ∀ w P w)) $ by bi_intro [bi_intro [ex_left [bi_intro [all_intro [ex_left [bi_left (b := $ ∃ u Q u ↔ ∀ w Q w $) [ex_left (x := $ x $, p := $ ∀ y (P x ↔ P y) $) [bi_left (b := $ ∀ w Q w $) [ex_left (x := $ u $, p := $ Q u $) [all_left (t := $ v1 $) [bi_left (b := $ P v1 $) [ax (g := $ ∀ w Q w , (∀ y (Q v ↔ Q y) , (P v10 , (∀ y (P v11 ↔ P y) , (Q v12 , P v11)))) $, a := $ P v1 $) [], all_left (t := $ v10 $) [bi_left (b := $ P v10 $) [contra_left (g := $ ∀ w Q w , (∀ y (Q v ↔ Q y) , (P v10 , (∀ y (P v11 ↔ P y) , (Q v12 , (¬ P v1 , P v10))))) $, a := $ P v11 $, c := $ P v1 $) [], contra_left (g := $ ∀ w Q w , (∀ y (Q v ↔ Q y) , (∀ y (P v11 ↔ P y) , (Q v12 , (¬ P v1 , ¬ P v11)))) $, a := $ P v10 $, c := $ P v1 $) []]]]]], not_all_left [not_ex_left [ex_left (x := $ w $, p := $ ¬ Q w $) [all_left (t := $ v1 $) [bi_left (b := $ P v1 $) [ax (g := $ ∀ y (Q v ↔ Q y) , (P v10 , (∀ y (P v11 ↔ P y) , (P v11 , (∀ u (¬ Q u) , ¬ Q v12)))) $, a := $ P v1 $) [], all_left (t := $ v10 $) [bi_left (b := $ P v10 $) [contra_left (g := $ ∀ y (Q v ↔ Q y) , (P v10 , (∀ y (P v11 ↔ P y) , (¬ P v1 , (∀ u (¬ Q u) , (¬ Q v12 , P v10))))) $, a := $ P v11 $, c := $ P v1 $) [], contra_left (g := $ ∀ y (Q v ↔ Q y) , (∀ y (P v11 ↔ P y) , (¬ P v1 , (¬ P v11 , (∀ u (¬ Q u) , ¬ Q v12)))) $, a := $ P v10 $, c := $ P v1 $) []]]]]]]]]], not_ex_left [not_bi_left [not_all_left [ex_left (x := $ u $, p := $ Q u $) [ex_left (x := $ w $, p := $ ¬ Q w $) [all_left [bi_left (b := $ Q u $) [contra_left (g := $ ∀ y (Q v ↔ Q y) , (P v10 , (Q v , (∀ x (¬ ∀ y (P x ↔ P y)) , Q v11))) $, a := $ Q u $, c := $ P v1 $) [], all_left [bi_left [contra_left (g := $ ∀ y (Q v ↔ Q y) , (P v10 , (∀ x (¬ ∀ y (P x ↔ P y)) , (Q v11 , (¬ Q u , Q v11)))) $, a := $ Q v $, c := $ P v1 $) [], contra_left (g := $ ∀ y (Q v ↔ Q y) , (P v10 , (¬ Q v , (∀ x (¬ ∀ y (P x ↔ P y)) , ¬ Q u))) $, a := $ Q v11 $, c := $ P v1 $) []]]]]]]], not_ex_left [all_left [all_left [contra_left (g := $ ∀ w Q w , (∀ y (Q v ↔ Q y) , (P v10 , (∀ u (¬ Q u) , ∀ x (¬ ∀ y (P x ↔ P y))))) $, a := $ Q v2 $, c := $ P v1 $) []]]]]]]]], bi_left (b := $ ∃ u Q u ↔ ∀ w Q w $) [ex_left (x := $ x $, p := $ ∀ y (P x ↔ P y) $) [bi_left (b := $ ∀ w Q w $) [ex_left (x := $ u $, p := $ Q u $) [ex_intro (x := $ u $, p := $ P u $) [all_elim (t := $ v2 $) [ax (g := $ ∀ w Q w , (∀ y (Q v ↔ Q y) , (∀ y (P v1 ↔ P y) , Q v10)) $, a := $ ∀ w P w $) []]]], not_all_left [not_ex_left [ex_left (x := $ w $, p := $ ¬ Q w $) [ex_intro (x := $ u $, p := $ P u $) [all_elim (t := $ v2 $) [ax (g := $ ∀ y (Q v ↔ Q y) , (∀ u (¬ Q u) , (∀ y (P v1 ↔ P y) , ¬ Q v10)) $, a := $ ∀ w P w $) []]]]]]]], not_ex_left [not_bi_left [not_all_left [ex_left (x := $ u $, p := $ Q u $) [ex_left (x := $ w $, p := $ ¬ Q w $) [ex_intro (x := $ u $, p := $ P u $) [all_elim (t := $ v2 $) [ax (g := $ ∀ y (Q v ↔ Q y) , (∀ x (¬ ∀ y (P x ↔ P y)) , (Q v1 , ¬ Q v10)) $, a := $ ∀ w P w $) []]]]]], not_ex_left [ex_intro (x := $ u $, p := $ P u $) [all_elim (t := $ v2 $) [ax (g := $ ∀ w Q w , (∀ y (Q v ↔ Q y) , (∀ u (¬ Q u) , ∀ x (¬ ∀ y (P x ↔ P y)))) $, a := $ ∀ w P w $) []]]]]]]]], bi_left [ex_left (x := $ x $, p := $ ∀ y (P x ↔ P y) $) [bi_left (b := $ ∀ w P w $) [ex_left (x := $ u $, p := $ P u $) [bi_left (b := $ ∀ w Q w $) [ex_left (x := $ u $, p := $ Q u $) [ex_intro (x := $ x $, p := $ ∀ y (Q x ↔ Q y) $) [all_intro (x := $ y $, p := $ Q v10 ↔ Q y $) [bi_intro (b := $ Q u $) [all_elim (t := $ u $) [ax (g := $ ∀ w P w , (∀ y (P v ↔ P y) , (P v1 , (Q v10 , Q v10))) $, a := $ ∀ w Q w $) []], ax (g := $ ∀ w P w , (∀ w Q w , (∀ y (P v ↔ P y) , (P v1 , Q u))) $, a := $ Q v10 $) []]]]], not_all_left [not_ex_left [ex_left (x := $ w $, p := $ ¬ Q w $) [ex_intro (x := $ x $, p := $ ∀ y (Q x ↔ Q y) $) [all_intro (x := $ y $, p := $ Q v10 ↔ Q y $) [bi_intro [contra_left (g := $ ∀ w P w , (∀ u (¬ Q u) , (∀ y (P v ↔ P y) , P v1)) $, a := $ Q v10 $, c := $ Q v11 $) [], efq (h := $ ∀ w P w , (∀ y (P v ↔ P y) , (P v1 , ¬ Q v10)) $, c := $ Q v10 $) [imp_elim_m [not_imp [all_elim (t := $ v11 $) [ax (g := $ ∅ $, a := $ ∀ u (¬ Q u) $) []]], ax (g := $ ∅ $, a := $ Q v11 $) []]]]]]]]]]], not_all_left [not_ex_left [ex_left (x := $ w $, p := $ ¬ P w $) [bi_left (b := $ ∀ w Q w $) [ex_left (x := $ u $, p := $ Q u $) [ex_intro (x := $ x $, p := $ ∀ y (Q x ↔ Q y) $) [all_intro (x := $ y $, p := $ Q v10 ↔ Q y $) [bi_intro (b := $ Q v11 $) [all_elim (t := $ v11 $) [ax (g := $ ∀ y (P v ↔ P y) , (∀ u (¬ P u) , (¬ P v1 , (Q v10 , Q v10))) $, a := $ ∀ w Q w $) []], ax (g := $ ∀ w Q w , (∀ y (P v ↔ P y) , (∀ u (¬ P u) , (¬ P v1 , Q v11))) $, a := $ Q v10 $) []]]]], not_all_left [not_ex_left (p := $ Q u $) [ex_left (x := $ w $, p := $ ¬ Q w $) [ex_intro (x := $ x $, p := $ ∀ y (Q x ↔ Q y) $) [all_intro (x := $ y $, p := $ Q v10 ↔ Q y $) [bi_intro [contra_left (g := $ ∀ u (¬ Q u) , (∀ y (P v ↔ P y) , (∀ u (¬ P u) , ¬ P v1)) $, a := $ Q v10 $, c := $ Q v11 $) [], efq (h := $ ∀ y (P v ↔ P y) , (∀ u (¬ P u) , (¬ P v1 , ¬ Q v10)) $, c := $ Q v10 $) [imp_elim_m [not_imp [all_elim (t := $ v11 $) [ax (g := $ ∅ $, a := $ ∀ u (¬ Q u) $) []]], ax (g := $ ∅ $, a := $ Q v11 $) []]]]]]]]]]]]]]], not_ex_left [bi_left (b := $ ∀ w P w $) [ex_left (x := $ u $, p := $ P u $) [not_bi_left [not_all_left [ex_left (x := $ u $, p := $ Q u $) [ex_left (x := $ w $, p := $ ¬ Q w $) [all_left (p := $ ¬ ∀ y (P x ↔ P y) $) [not_all_left [ex_left (x := $ y $, p := $ ¬ (P v ↔ P y) $) [not_bi_left [all_left (t := $ v10 $) [contra_left (g := $ ∀ w P w , (∀ x (¬ ∀ y (P x ↔ P y)) , (P v , (Q v1 , (¬ Q u , P v)))) $, a := $ P v10 $, c := $ ∃ x ∀ y (Q x ↔ Q y) $) []], contra_left (g := $ ∀ w P w , (∀ x (¬ ∀ y (P x ↔ P y)) , (Q v1 , (¬ Q u , P v10))) $, a := $ P v $, c := $ ∃ x ∀ y (Q x ↔ Q y) $) []]]]]]]], not_ex_left [ex_intro (x := $ x $, p := $ ∀ y (Q x ↔ Q y) $) [all_intro (x := $ y $, p := $ Q v2 ↔ Q y $) [bi_intro (b := $ Q v1 $) [all_elim (t := $ v1 $) [ax (g := $ ∀ w P w , (∀ u (¬ Q u) , (∀ x (¬ ∀ y (P x ↔ P y)) , (P v , Q v2))) $, a := $ ∀ w Q w $) []], all_elim (t := $ v2 $) [ax (g := $ ∀ w P w , (∀ u (¬ Q u) , (∀ x (¬ ∀ y (P x ↔ P y)) , (P v , Q v1))) $, a := $ ∀ w Q w $) []]]]]]]], not_all_left [not_ex_left (p := $ P u $) [ex_left [not_bi_left [not_all_left [ex_left (x := $ u $, p := $ Q u $) [ex_left (x := $ w $, p := $ ¬ Q w $) [ex_intro (x := $ x $, p := $ ∀ y (Q x ↔ Q y) $) [all_intro (x := $ y $, p := $ Q v10 ↔ Q y $) [bi_intro [contra_left (g := $ ∀ x (¬ ∀ y (P x ↔ P y)) , (∀ u (¬ P u) , (¬ P v , Q v1)) $, a := $ Q v10 $, c := $ Q v11 $) [], all_left (p := $ ¬ ∀ y (P x ↔ P y) $) [not_all_left [ex_left (x := $ y $, p := $ ¬ (P v ↔ P y) $) [not_bi_left [contra_left (g := $ ∀ x (¬ ∀ y (P x ↔ P y)) , (∀ u (¬ P u) , (Q v1 , (¬ Q v10 , (Q v11 , ¬ P v12)))) $, a := $ P v $, c := $ Q v10 $) [], efq (h := $ ∀ x (¬ ∀ y (P x ↔ P y)) , (¬ P v , (Q v1 , (¬ Q v10 , Q v11))) $, c := $ Q v10 $) [imp_elim_m [not_imp [all_elim (t := $ v12 $) [ax (g := $ ∅ $, a := $ ∀ u (¬ P u) $) []]], ax (g := $ ∅ $, a := $ P v12 $) []]]]]]]]]]]]], not_ex_left (p := $ Q u $) [ex_intro (x := $ x $, p := $ ∀ y (Q x ↔ Q y) $) [all_intro (x := $ y $, p := $ Q v2 ↔ Q y $) [bi_intro (b := $ Q v1 $) [all_elim (t := $ v1 $) [ax (g := $ ∀ u (¬ Q u) , (∀ x (¬ ∀ y (P x ↔ P y)) , (∀ u (¬ P u) , (¬ P v , Q v2))) $, a := $ ∀ w Q w $) []], all_elim (t := $ v2 $) [ax (g := $ ∀ u (¬ Q u) , (∀ x (¬ ∀ y (P x ↔ P y)) , (∀ u (¬ P u) , (¬ P v , Q v1))) $, a := $ ∀ w Q w $) []]]]]]]]]]]]]], bi_intro [ex_left [bi_intro [all_intro [ex_left [bi_left (b := $ ∃ u P u ↔ ∀ w P w $) [ex_left (x := $ x $, p := $ ∀ y (Q x ↔ Q y) $) [bi_left (b := $ ∀ w P w $) [ex_left (x := $ u $, p := $ P u $) [all_left (t := $ v1 $) [bi_left (b := $ Q v1 $) [ax (g := $ ∀ w P w , (∀ y (P v ↔ P y) , (Q v10 , (∀ y (Q v11 ↔ Q y) , (P v12 , Q v11)))) $, a := $ Q v1 $) [], all_left (t := $ v10 $) [bi_left (b := $ Q v10 $) [contra_left (g := $ ∀ w P w , (∀ y (P v ↔ P y) , (Q v10 , (∀ y (Q v11 ↔ Q y) , (P v12 , (¬ Q v1 , Q v10))))) $, a := $ Q v11 $, c := $ Q v1 $) [], contra_left (g := $ ∀ w P w , (∀ y (P v ↔ P y) , (∀ y (Q v11 ↔ Q y) , (P v12 , (¬ Q v1 , ¬ Q v11)))) $, a := $ Q v10 $, c := $ Q v1 $) []]]]]], not_all_left [not_ex_left [ex_left (x := $ w $, p := $ ¬ P w $) [all_left (t := $ v1 $) [bi_left (b := $ Q v1 $) [ax (g := $ ∀ u (¬ P u) , (∀ y (P v ↔ P y) , (Q v10 , (∀ y (Q v11 ↔ Q y) , (Q v11 , ¬ P v12)))) $, a := $ Q v1 $) [], all_left (t := $ v10 $) [bi_left (b := $ Q v10 $) [contra_left (g := $ ∀ u (¬ P u) , (∀ y (P v ↔ P y) , (Q v10 , (∀ y (Q v11 ↔ Q y) , (¬ Q v1 , (¬ P v12 , Q v10))))) $, a := $ Q v11 $, c := $ Q v1 $) [], contra_left (g := $ ∀ u (¬ P u) , (∀ y (P v ↔ P y) , (∀ y (Q v11 ↔ Q y) , (¬ Q v1 , (¬ Q v11 , ¬ P v12)))) $, a := $ Q v10 $, c := $ Q v1 $) []]]]]]]]]], not_ex_left [not_bi_left [not_all_left [ex_left (x := $ u $, p := $ P u $) [ex_left (x := $ w $, p := $ ¬ P w $) [all_left [bi_left (b := $ P u $) [contra_left (g := $ ∀ x (¬ ∀ y (Q x ↔ Q y)) , (∀ y (P v ↔ P y) , (Q v10 , (P v , P v11))) $, a := $ P u $, c := $ Q v1 $) [], all_left [bi_left [contra_left (g := $ ∀ x (¬ ∀ y (Q x ↔ Q y)) , (∀ y (P v ↔ P y) , (Q v10 , (P v11 , (¬ P u , P v11)))) $, a := $ P v $, c := $ Q v1 $) [], contra_left (g := $ ∀ x (¬ ∀ y (Q x ↔ Q y)) , (∀ y (P v ↔ P y) , (Q v10 , (¬ P v , ¬ P u))) $, a := $ P v11 $, c := $ Q v1 $) []]]]]]]], not_ex_left [all_left [all_left [contra_left (g := $ ∀ w P w , (∀ u (¬ P u) , (∀ x (¬ ∀ y (Q x ↔ Q y)) , (∀ y (P v ↔ P y) , Q v10))) $, a := $ P v2 $, c := $ Q v1 $) []]]]]]]]], bi_left (b := $ ∃ u P u ↔ ∀ w P w $) [ex_left (x := $ x $, p := $ ∀ y (Q x ↔ Q y) $) [bi_left (b := $ ∀ w P w $) [ex_left (x := $ u $, p := $ P u $) [ex_intro (x := $ u $, p := $ Q u $) [all_elim (t := $ v2 $) [ax (g := $ ∀ w P w , (∀ y (P v ↔ P y) , (∀ y (Q v1 ↔ Q y) , P v10)) $, a := $ ∀ w Q w $) []]]], not_all_left [not_ex_left [ex_left (x := $ w $, p := $ ¬ P w $) [ex_intro (x := $ u $, p := $ Q u $) [all_elim (t := $ v2 $) [ax (g := $ ∀ u (¬ P u) , (∀ y (P v ↔ P y) , (∀ y (Q v1 ↔ Q y) , ¬ P v10)) $, a := $ ∀ w Q w $) []]]]]]]], not_ex_left [not_bi_left [not_all_left [ex_left (x := $ u $, p := $ P u $) [ex_left (x := $ w $, p := $ ¬ P w $) [ex_intro (x := $ u $, p := $ Q u $) [all_elim (t := $ v2 $) [ax (g := $ ∀ x (¬ ∀ y (Q x ↔ Q y)) , (∀ y (P v ↔ P y) , (P v1 , ¬ P v10)) $, a := $ ∀ w Q w $) []]]]]], not_ex_left [ex_intro (x := $ u $, p := $ Q u $) [all_elim (t := $ v2 $) [ax (g := $ ∀ w P w , (∀ u (¬ P u) , (∀ x (¬ ∀ y (Q x ↔ Q y)) , ∀ y (P v ↔ P y))) $, a := $ ∀ w Q w $) []]]]]]]]], bi_left [ex_left (x := $ x $, p := $ ∀ y (Q x ↔ Q y) $) [bi_left (b := $ ∀ w P w $) [ex_left (x := $ u $, p := $ P u $) [bi_left (b := $ ∀ w Q w $) [ex_left (x := $ u $, p := $ Q u $) [ex_intro (x := $ x $, p := $ ∀ y (P x ↔ P y) $) [all_intro (x := $ y $, p := $ P v1 ↔ P y $) [bi_intro (b := $ P u $) [all_elim (t := $ u $) [ax (g := $ ∀ w Q w , (∀ y (Q v ↔ Q y) , (P v1 , (Q v10 , P v1))) $, a := $ ∀ w P w $) []], ax (g := $ ∀ w P w , (∀ w Q w , (∀ y (Q v ↔ Q y) , (Q v10 , P u))) $, a := $ P v1 $) []]]]], not_all_left [not_ex_left [ex_left (x := $ w $, p := $ ¬ Q w $) [ex_intro (x := $ x $, p := $ ∀ y (P x ↔ P y) $) [all_intro (x := $ y $, p := $ P v1 ↔ P y $) [bi_intro (b := $ P v11 $) [all_elim (t := $ v11 $) [ax (g := $ ∀ u (¬ Q u) , (∀ y (Q v ↔ Q y) , (P v1 , (¬ Q v10 , P v1))) $, a := $ ∀ w P w $) []], ax (g := $ ∀ w P w , (∀ u (¬ Q u) , (∀ y (Q v ↔ Q y) , (¬ Q v10 , P v11))) $, a := $ P v1 $) []]]]]]]]], not_all_left [not_ex_left [ex_left (x := $ w $, p := $ ¬ P w $) [bi_left (b := $ ∀ w Q w $) [ex_left (x := $ u $, p := $ Q u $) [ex_intro (x := $ x $, p := $ ∀ y (P x ↔ P y) $) [all_intro (x := $ y $, p := $ P v1 ↔ P y $) [bi_intro [contra_left (g := $ ∀ w Q w , (∀ u (¬ P u) , (∀ y (Q v ↔ Q y) , Q v10)) $, a := $ P v1 $, c := $ P v11 $) [], efq (h := $ ∀ w Q w , (∀ y (Q v ↔ Q y) , (¬ P v1 , Q v10)) $, c := $ P v1 $) [imp_elim_m [not_imp [all_elim (t := $ v11 $) [ax (g := $ ∅ $, a := $ ∀ u (¬ P u) $) []]], ax (g := $ ∅ $, a := $ P v11 $) []]]]]]], not_all_left [not_ex_left (p := $ Q u $) [ex_left (x := $ w $, p := $ ¬ Q w $) [ex_intro (x := $ x $, p := $ ∀ y (P x ↔ P y) $) [all_intro (x := $ y $, p := $ P v1 ↔ P y $) [bi_intro [contra_left (g := $ ∀ u (¬ Q u) , (∀ u (¬ P u) , (∀ y (Q v ↔ Q y) , ¬ Q v10)) $, a := $ P v1 $, c := $ P v11 $) [], efq (h := $ ∀ u (¬ Q u) , (∀ y (Q v ↔ Q y) , (¬ P v1 , ¬ Q v10)) $, c := $ P v1 $) [imp_elim_m [not_imp [all_elim (t := $ v11 $) [ax (g := $ ∅ $, a := $ ∀ u (¬ P u) $) []]], ax (g := $ ∅ $, a := $ P v11 $) []]]]]]]]]]]]]]], not_ex_left [bi_left (b := $ ∀ w Q w $) [ex_left (x := $ u $, p := $ Q u $) [not_bi_left [not_all_left [ex_left (x := $ u $, p := $ P u $) [ex_left (x := $ w $, p := $ ¬ P w $) [all_left (p := $ ¬ ∀ y (Q x ↔ Q y) $) [not_all_left [ex_left (x := $ y $, p := $ ¬ (Q v ↔ Q y) $) [not_bi_left [all_left (t := $ v10 $) [contra_left (g := $ ∀ w Q w , (∀ x (¬ ∀ y (Q x ↔ Q y)) , (Q v , (P v1 , (¬ P u , Q v)))) $, a := $ Q v10 $, c := $ ∃ x ∀ y (P x ↔ P y) $) []], contra_left (g := $ ∀ w Q w , (∀ x (¬ ∀ y (Q x ↔ Q y)) , (P v1 , (¬ P u , Q v10))) $, a := $ Q v $, c := $ ∃ x ∀ y (P x ↔ P y) $) []]]]]]]], not_ex_left [ex_intro (x := $ x $, p := $ ∀ y (P x ↔ P y) $) [all_intro (x := $ y $, p := $ P u ↔ P y $) [bi_intro (b := $ P v1 $) [all_elim (t := $ v1 $) [ax (g := $ ∀ w Q w , (∀ u (¬ P u) , (∀ x (¬ ∀ y (Q x ↔ Q y)) , (Q v , P u))) $, a := $ ∀ w P w $) []], all_elim (t := $ u $) [ax (g := $ ∀ w Q w , (∀ u (¬ P u) , (∀ x (¬ ∀ y (Q x ↔ Q y)) , (Q v , P v1))) $, a := $ ∀ w P w $) []]]]]]]], not_all_left [not_ex_left (p := $ Q u $) [ex_left [not_bi_left [not_all_left [ex_left (x := $ u $, p := $ P u $) [ex_left (x := $ w $, p := $ ¬ P w $) [ex_intro (x := $ x $, p := $ ∀ y (P x ↔ P y) $) [all_intro (x := $ y $, p := $ P v10 ↔ P y $) [bi_intro [contra_left (g := $ ∀ u (¬ Q u) , (∀ x (¬ ∀ y (Q x ↔ Q y)) , (¬ Q v , P v1)) $, a := $ P v10 $, c := $ P v11 $) [], all_left (p := $ ¬ ∀ y (Q x ↔ Q y) $) [not_all_left [ex_left (x := $ y $, p := $ ¬ (Q v ↔ Q y) $) [not_bi_left [contra_left (g := $ ∀ u (¬ Q u) , (∀ x (¬ ∀ y (Q x ↔ Q y)) , (P v1 , (¬ P v10 , (P v11 , ¬ Q v12)))) $, a := $ Q v $, c := $ P v10 $) [], efq (h := $ ∀ x (¬ ∀ y (Q x ↔ Q y)) , (¬ Q v , (P v1 , (¬ P v10 , P v11))) $, c := $ P v10 $) [imp_elim_m [not_imp [all_elim (t := $ v12 $) [ax (g := $ ∅ $, a := $ ∀ u (¬ Q u) $) []]], ax (g := $ ∅ $, a := $ Q v12 $) []]]]]]]]]]]]], not_ex_left [ex_intro (x := $ x $, p := $ ∀ y (P x ↔ P y) $) [all_intro (x := $ y $, p := $ P u ↔ P y $) [bi_intro (b := $ P v1 $) [all_elim (t := $ v1 $) [ax (g := $ ∀ u (¬ Q u) , (∀ u (¬ P u) , (∀ x (¬ ∀ y (Q x ↔ Q y)) , (¬ Q v , P u))) $, a := $ ∀ w P w $) []], all_elim (t := $ u $) [ax (g := $ ∀ u (¬ Q u) , (∀ u (¬ P u) , (∀ x (¬ ∀ y (Q x ↔ Q y)) , (¬ Q v , P v1))) $, a := $ ∀ w P w $) []]]]]]]]]]]]]]]
+
+pel35
+-----
+l1: $ ∅ ⊢ ∃ x ∃ y (L x y → ∀ z ∀ w L z w) $ by raa [not_ex_left [all_left [not_ex_left [all_left [not_imp_left (a := $ L v1 v1 $) [not_all_left [ex_left (x := $ z $, p := $ ¬ ∀ w L z w $) [not_all_left [ex_left (x := $ w $, p := $ ¬ L u w $) [all_left [not_ex_left (p := $ L u y → ∀ z ∀ w L z w $) [all_left (p := $ ¬ (L u y → ∀ z ∀ w L z w) $) [not_imp_left (a := $ L u v $) [contra_left (g := $ ∀ x (¬ ∃ y (L x y → ∀ z ∀ w L z w)) , (¬ ∀ z ∀ w L z w , (∀ y (¬ (L v1 y → ∀ z ∀ w L z w)) , (L v1 v1 , ∀ y (¬ (L u y → ∀ z ∀ w L z w))))) $, a := $ L u v $) []]]]]]]]]]]]]]]
+
+pel38
+-----
+l1: $ ∅ ⊢ ∀ x (P a₀ ∧ (P x → ∃ y (P y ∧ T x y)) → ∃ z ∃ w (P z ∧ T x w ∧ T w z)) ↔ ∀ x ((¬ P a₀ ∨ P x ∨ ∃ z ∃ w (P z ∧ T x w ∧ T w z)) ∧ (¬ P a₀ ∨ ¬ ∃ y (P y ∧ T x y) ∨ ∃ z ∃ w (P z ∧ T x w ∧ T w z))) $ by bi_intro [all_intro [and_intro [or_right [not_intro (a := $ P a₀ $) [not_or_left (b := $ ∃ z ∃ w (P z ∧ T u w ∧ T w z) $) [not_ex_left [raa [all_left [imp_case_left [not_and_left [contra_left (g := $ ∀ x (P a₀ ∧ (P x → ∃ y (P y ∧ T x y)) → ∃ z ∃ w (P z ∧ T x w ∧ T w z)) , (¬ ⊥ , (¬ P u , ∀ z (¬ ∃ w (P z ∧ T u w ∧ T w z)))) $, a := $ P a₀ $, c := $ ⊥ $) [], not_imp_left (a := $ P u $, b := $ ∃ y (P y ∧ T u y) $) [contra_left (g := $ ∀ x (P a₀ ∧ (P x → ∃ y (P y ∧ T x y)) → ∃ z ∃ w (P z ∧ T x w ∧ T w z)) , (P a₀ , (¬ ⊥ , (∀ z (¬ ∃ w (P z ∧ T u w ∧ T w z)) , ¬ ∃ y (P y ∧ T u y)))) $, a := $ P u $, c := $ ⊥ $) []]], ex_left (x := $ z $, p := $ ∃ w (P z ∧ T u w ∧ T w z) $) [weak (h := $ ∀ x (P a₀ ∧ (P x → ∃ y (P y ∧ T x y)) → ∃ z ∃ w (P z ∧ T x w ∧ T w z)) , (P a₀ , (¬ ⊥ , ¬ P u)) $) [imp_elim_m [not_imp [all_elim (t := $ v $) [ax (g := $ ∅ $, a := $ ∀ z (¬ ∃ w (P z ∧ T u w ∧ T w z)) $) []]], ax (g := $ ∅ $, a := $ ∃ w (P v ∧ T u w ∧ T w v) $) []]]]]]]]]]], or_right [not_intro (a := $ P a₀ $) [not_or_left [not_not_left (a := $ ∃ y (P y ∧ T u y) $) [not_ex_left [ex_left (x := $ y $, p := $ P y ∧ T u y $) [and_left (a := $ P v $, b := $ T u v $) [all_left [imp_case_left [not_and_left [contra_left (g := $ ∀ x (P a₀ ∧ (P x → ∃ y (P y ∧ T x y)) → ∃ z ∃ w (P z ∧ T x w ∧ T w z)) , (∀ z (¬ ∃ w (P z ∧ T u w ∧ T w z)) , (P v , T u v)) $, a := $ P a₀ $) [], not_imp_left (a := $ P u $) [not_ex_left [all_left [not_and_left [contra_left (g := $ ∀ x (P a₀ ∧ (P x → ∃ y (P y ∧ T x y)) → ∃ z ∃ w (P z ∧ T x w ∧ T w z)) , (P a₀ , (∀ z (¬ ∃ w (P z ∧ T u w ∧ T w z)) , (T u v , (P u , ∀ y (¬ (P y ∧ T u y)))))) $, a := $ P v $) [], contra_left (g := $ ∀ x (P a₀ ∧ (P x → ∃ y (P y ∧ T x y)) → ∃ z ∃ w (P z ∧ T x w ∧ T w z)) , (P a₀ , (∀ z (¬ ∃ w (P z ∧ T u w ∧ T w z)) , (P v , (P u , ∀ y (¬ (P y ∧ T u y)))))) $, a := $ T u v $) []]]]]], ex_left (x := $ z $, p := $ ∃ w (P z ∧ T u w ∧ T w z) $) [weak (h := $ ∀ x (P a₀ ∧ (P x → ∃ y (P y ∧ T x y)) → ∃ z ∃ w (P z ∧ T x w ∧ T w z)) , (P a₀ , (P v , T u v)) $) [imp_elim_m [not_imp [all_elim (t := $ v1 $) [ax (g := $ ∅ $, a := $ ∀ z (¬ ∃ w (P z ∧ T u w ∧ T w z)) $) []]], ax (g := $ ∅ $, a := $ ∃ w (P v1 ∧ T u w ∧ T w v1) $) []]]]]]]]]]]]]]], all_intro [imp_intro [and_left (a := $ P a₀ $) [imp_case_left [raa [not_ex_left [all_left [and_left (b := $ ¬ P a₀ ∨ ¬ ∃ y (P y ∧ T u y) ∨ ∃ z ∃ w (P z ∧ T u w ∧ T w z) $) [or_left [contra_left (g := $ ∀ x ((¬ P a₀ ∨ P x ∨ ∃ z ∃ w (P z ∧ T x w ∧ T w z)) ∧ (¬ P a₀ ∨ ¬ ∃ y (P y ∧ T x y) ∨ ∃ z ∃ w (P z ∧ T x w ∧ T w z))) , (¬ P u , (∀ z (¬ ∃ w (P z ∧ T u w ∧ T w z)) , ¬ P a₀ ∨ ¬ ∃ y (P y ∧ T u y) ∨ ∃ z ∃ w (P z ∧ T u w ∧ T w z))) $, a := $ P a₀ $) [], or_left [contra_left (g := $ ∀ x ((¬ P a₀ ∨ P x ∨ ∃ z ∃ w (P z ∧ T x w ∧ T w z)) ∧ (¬ P a₀ ∨ ¬ ∃ y (P y ∧ T x y) ∨ ∃ z ∃ w (P z ∧ T x w ∧ T w z))) , (¬ P u , (∀ z (¬ ∃ w (P z ∧ T u w ∧ T w z)) , P u ∨ ∃ z ∃ w (P z ∧ T u w ∧ T w z))) $, a := $ P a₀ $) [], or_left [contra_left (g := $ ∀ x ((¬ P a₀ ∨ P x ∨ ∃ z ∃ w (P z ∧ T x w ∧ T w z)) ∧ (¬ P a₀ ∨ ¬ ∃ y (P y ∧ T x y) ∨ ∃ z ∃ w (P z ∧ T x w ∧ T w z))) , (P a₀ , (∀ z (¬ ∃ w (P z ∧ T u w ∧ T w z)) , ¬ ∃ y (P y ∧ T u y) ∨ ∃ z ∃ w (P z ∧ T u w ∧ T w z))) $, a := $ P u $) [], ex_left (x := $ z $, p := $ ∃ w (P z ∧ T u w ∧ T w z) $) [weak (h := $ ∀ x ((¬ P a₀ ∨ P x ∨ ∃ z ∃ w (P z ∧ T x w ∧ T w z)) ∧ (¬ P a₀ ∨ ¬ ∃ y (P y ∧ T x y) ∨ ∃ z ∃ w (P z ∧ T x w ∧ T w z))) , (P a₀ , (¬ P u , ¬ ∃ y (P y ∧ T u y) ∨ ∃ z ∃ w (P z ∧ T u w ∧ T w z))) $) [imp_elim_m [not_imp [all_elim (t := $ v $) [ax (g := $ ∅ $, a := $ ∀ z (¬ ∃ w (P z ∧ T u w ∧ T w z)) $) []]], ax (g := $ ∅ $, a := $ ∃ w (P v ∧ T u w ∧ T w v) $) []]]]]]]]]]], ex_left (x := $ y $, p := $ P y ∧ T u y $) [and_left (a := $ P v $, b := $ T u v $) [all_left [and_left (b := $ ¬ P a₀ ∨ ¬ ∃ y (P y ∧ T u y) ∨ ∃ z ∃ w (P z ∧ T u w ∧ T w z) $) [or_left [contra_left (g := $ ∀ x ((¬ P a₀ ∨ P x ∨ ∃ z ∃ w (P z ∧ T x w ∧ T w z)) ∧ (¬ P a₀ ∨ ¬ ∃ y (P y ∧ T x y) ∨ ∃ z ∃ w (P z ∧ T x w ∧ T w z))) , (P v , (T u v , ¬ P a₀ ∨ ¬ ∃ y (P y ∧ T u y) ∨ ∃ z ∃ w (P z ∧ T u w ∧ T w z))) $, a := $ P a₀ $, c := $ ∃ z ∃ w (P z ∧ T u w ∧ T w z) $) [], or_left [contra_left (g := $ ∀ x ((¬ P a₀ ∨ P x ∨ ∃ z ∃ w (P z ∧ T x w ∧ T w z)) ∧ (¬ P a₀ ∨ ¬ ∃ y (P y ∧ T x y) ∨ ∃ z ∃ w (P z ∧ T x w ∧ T w z))) , (P v , (T u v , P u ∨ ∃ z ∃ w (P z ∧ T u w ∧ T w z))) $, a := $ P a₀ $, c := $ ∃ z ∃ w (P z ∧ T u w ∧ T w z) $) [], or_left [or_left [not_ex_left [all_left [not_and_left [contra_left (g := $ ∀ x ((¬ P a₀ ∨ P x ∨ ∃ z ∃ w (P z ∧ T x w ∧ T w z)) ∧ (¬ P a₀ ∨ ¬ ∃ y (P y ∧ T x y) ∨ ∃ z ∃ w (P z ∧ T x w ∧ T w z))) , (P a₀ , (T u v , (P u , ∀ y (¬ (P y ∧ T u y))))) $, a := $ P v $, c := $ ∃ z ∃ w (P z ∧ T u w ∧ T w z) $) [], contra_left (g := $ ∀ x ((¬ P a₀ ∨ P x ∨ ∃ z ∃ w (P z ∧ T x w ∧ T w z)) ∧ (¬ P a₀ ∨ ¬ ∃ y (P y ∧ T x y) ∨ ∃ z ∃ w (P z ∧ T x w ∧ T w z))) , (P a₀ , (P v , (P u , ∀ y (¬ (P y ∧ T u y))))) $, a := $ T u v $, c := $ ∃ z ∃ w (P z ∧ T u w ∧ T w z) $) []]]], ax (g := $ ∀ x ((¬ P a₀ ∨ P x ∨ ∃ z ∃ w (P z ∧ T x w ∧ T w z)) ∧ (¬ P a₀ ∨ ¬ ∃ y (P y ∧ T x y) ∨ ∃ z ∃ w (P z ∧ T x w ∧ T w z))) , (P a₀ , (P u , (P v , T u v))) $, a := $ ∃ z ∃ w (P z ∧ T u w ∧ T w z) $) []], ax (g := $ ∀ x ((¬ P a₀ ∨ P x ∨ ∃ z ∃ w (P z ∧ T x w ∧ T w z)) ∧ (¬ P a₀ ∨ ¬ ∃ y (P y ∧ T x y) ∨ ∃ z ∃ w (P z ∧ T x w ∧ T w z))) , (P a₀ , (¬ ∃ y (P y ∧ T u y) ∨ ∃ z ∃ w (P z ∧ T u w ∧ T w z) , (P v , T u v))) $, a := $ ∃ z ∃ w (P z ∧ T u w ∧ T w z) $) []]]]]]]]]]]]]
+
+pel39
+-----
+l1: $ ∅ ⊢ ¬ ∃ x ∀ y (shaves x y ↔ ¬ shaves y y) $ by not_intro [ex_left [all_left [bi_left (b := $ ¬ shaves u u $) [contra_left (g := $ ∀ y (shaves u y ↔ ¬ shaves y y) $, a := $ shaves u u $) [], contra_left (g := $ ∀ y (shaves u y ↔ ¬ shaves y y) $, a := $ ¬ shaves u u $) []]]]]
+
+pel43
+-----
+l1: $ ∀ x ∀ y (N x y ↔ ∀ z (M z x ↔ M z y)) ⊢ ∀ x ∀ y (N x y ↔ N y x) $ by all_intro [all_intro (x := $ y $, p := $ N u y ↔ N y u $) [bi_intro [all_left [bi_elim_r [all_elim (t := $ u $) [all_elim (t := $ v $) [ax (g := $ N u v , ∀ y (N u y ↔ ∀ z (M z u ↔ M z y)) $, a := $ ∀ x ∀ y (N x y ↔ ∀ z (M z x ↔ M z y)) $) []]], all_intro (x := $ z $, p := $ M z v ↔ M z u $) [bi_intro [all_left (t := $ v $) [bi_left (b := $ ∀ z (M z u ↔ M z v) $) [all_left (t := $ v1 $) [bi_left [ax (g := $ ∀ x ∀ y (N x y ↔ ∀ z (M z x ↔ M z y)) , (N u v , (∀ y (N u y ↔ ∀ z (M z u ↔ M z y)) , (M v1 v , (N u v , (∀ z (M z u ↔ M z v) , M v1 v))))) $, a := $ M v1 u $) [], contra_left (g := $ ∀ x ∀ y (N x y ↔ ∀ z (M z x ↔ M z y)) , (N u v , (¬ M v1 u , (∀ y (N u y ↔ ∀ z (M z u ↔ M z y)) , (N u v , ∀ z (M z u ↔ M z v))))) $, a := $ M v1 v $, c := $ M v1 u $) []]], contra_left (g := $ ∀ x ∀ y (N x y ↔ ∀ z (M z x ↔ M z y)) , (M v1 v , (∀ y (N u y ↔ ∀ z (M z u ↔ M z y)) , ¬ ∀ z (M z u ↔ M z v))) $, a := $ N u v $, c := $ M v1 u $) []]], all_left (t := $ v $) [bi_left (b := $ ∀ z (M z u ↔ M z v) $) [all_left (t := $ v1 $) [bi_left [ax (g := $ ∀ x ∀ y (N x y ↔ ∀ z (M z x ↔ M z y)) , (N u v , (M v1 u , (∀ y (N u y ↔ ∀ z (M z u ↔ M z y)) , (N u v , (∀ z (M z u ↔ M z v) , M v1 u))))) $, a := $ M v1 v $) [], contra_left (g := $ ∀ x ∀ y (N x y ↔ ∀ z (M z x ↔ M z y)) , (N u v , (∀ y (N u y ↔ ∀ z (M z u ↔ M z y)) , (¬ M v1 v , ∀ z (M z u ↔ M z v)))) $, a := $ M v1 u $, c := $ M v1 v $) []]], contra_left (g := $ ∀ x ∀ y (N x y ↔ ∀ z (M z x ↔ M z y)) , (M v1 u , (∀ y (N u y ↔ ∀ z (M z u ↔ M z y)) , ¬ ∀ z (M z u ↔ M z v))) $, a := $ N u v $, c := $ M v1 v $) []]]]]]], all_left [bi_elim_r [all_elim (t := $ v $) [all_elim (t := $ u $) [ax (g := $ N v u , ∀ y (N v y ↔ ∀ z (M z v ↔ M z y)) $, a := $ ∀ x ∀ y (N x y ↔ ∀ z (M z x ↔ M z y)) $) []]], all_intro (x := $ z $, p := $ M z u ↔ M z v $) [bi_intro [all_left (t := $ u $) [bi_left (b := $ ∀ z (M z v ↔ M z u) $) [all_left (t := $ v1 $) [bi_left (b := $ M v1 u $) [ax (g := $ ∀ x ∀ y (N x y ↔ ∀ z (M z x ↔ M z y)) , (N v u , (∀ y (N v y ↔ ∀ z (M z v ↔ M z y)) , (M v1 u , (N v u , (∀ z (M z v ↔ M z u) , M v1 u))))) $, a := $ M v1 v $) [], contra_left (g := $ ∀ x ∀ y (N x y ↔ ∀ z (M z x ↔ M z y)) , (N v u , (∀ y (N v y ↔ ∀ z (M z v ↔ M z y)) , (¬ M v1 v , (N v u , ∀ z (M z v ↔ M z u))))) $, a := $ M v1 u $, c := $ M v1 v $) []]], contra_left (g := $ ∀ x ∀ y (N x y ↔ ∀ z (M z x ↔ M z y)) , (M v1 u , (∀ y (N v y ↔ ∀ z (M z v ↔ M z y)) , ¬ ∀ z (M z v ↔ M z u))) $, a := $ N v u $, c := $ M v1 v $) []]], all_left (t := $ u $) [bi_left (b := $ ∀ z (M z v ↔ M z u) $) [all_left (t := $ v1 $) [bi_left (b := $ M v1 u $) [ax (g := $ ∀ x ∀ y (N x y ↔ ∀ z (M z x ↔ M z y)) , (N v u , (∀ y (N v y ↔ ∀ z (M z v ↔ M z y)) , (M v1 v , (N v u , (∀ z (M z v ↔ M z u) , M v1 v))))) $, a := $ M v1 u $) [], contra_left (g := $ ∀ x ∀ y (N x y ↔ ∀ z (M z x ↔ M z y)) , (N v u , (∀ y (N v y ↔ ∀ z (M z v ↔ M z y)) , (¬ M v1 u , ∀ z (M z v ↔ M z u)))) $, a := $ M v1 v $, c := $ M v1 u $) []]], contra_left (g := $ ∀ x ∀ y (N x y ↔ ∀ z (M z x ↔ M z y)) , (M v1 v , (∀ y (N v y ↔ ∀ z (M z v ↔ M z y)) , ¬ ∀ z (M z v ↔ M z u))) $, a := $ N v u $, c := $ M v1 u $) []]]]]]]]]]
+
+pel46
+-----
+l1: $ ∀ x ∀ y (F x ∧ (F y ∧ L y x → G y) → G x) , (∃ x (F x ∧ ¬ G x) → ∃ x (F x ∧ ¬ G x ∧ ∀ y (F y ∧ ¬ G y → T x y))) , ∀ x ∀ y (F x ∧ F y ∧ L x y → ¬ T y x) ⊢ ∀ x (F x → G x) $ by all_intro [imp_intro [imp_case_left [not_ex_left [raa [weak (h := $ ∀ x ∀ y (F x ∧ (F y ∧ L y x → G y) → G x) , ∀ x ∀ y (F x ∧ F y ∧ L x y → ¬ T y x) $) [imp_elim_m [imp_elim_m [imp_curry [not_imp [all_elim (t := $ u $) [ax (g := $ ∅ $, a := $ ∀ x (¬ (F x ∧ ¬ G x)) $) []]]], ax (g := $ ∅ $, a := $ F u $) []], ax (g := $ ∅ $, a := $ ¬ G u $) []]]]], ex_left (x := $ x $, p := $ F x ∧ ¬ G x ∧ ∀ y (F y ∧ ¬ G y → T x y) $) [and_left (a := $ F v $) [and_left (b := $ ∀ y (F y ∧ ¬ G y → T v y) $) [all_left [all_left (t := $ u $) [imp_case_left [not_and_left [contra_left (g := $ ∀ x ∀ y (F x ∧ (F y ∧ L y x → G y) → G x) , (∀ x ∀ y (F x ∧ F y ∧ L x y → ¬ T y x) , (F u , (¬ G v , (∀ y (F y ∧ ¬ G y → T v y) , ∀ y (F v ∧ (F y ∧ L y v → G y) → G v))))) $, a := $ F v $, c := $ G u $) [], not_imp_left [and_left (g := $ ∀ x ∀ y (F x ∧ (F y ∧ L y x → G y) → G x) , (∀ x ∀ y (F x ∧ F y ∧ L x y → ¬ T y x) , (F u , (F v , (¬ G v , (∀ y (F y ∧ ¬ G y → T v y) , (∀ y (F v ∧ (F y ∧ L y v → G y) → G v) , ¬ G u)))))) $, a := $ F u $) [all_left (t := $ u $) [imp_case_left [not_and_left [contra_left (g := $ ∀ x ∀ y (F x ∧ (F y ∧ L y x → G y) → G x) , (∀ x ∀ y (F x ∧ F y ∧ L x y → ¬ T y x) , (F v , (¬ G v , (∀ y (F y ∧ ¬ G y → T v y) , (∀ y (F v ∧ (F y ∧ L y v → G y) → G v) , (¬ G u , (F u , L u v))))))) $, a := $ F u $, c := $ G u $) [], contra_left (g := $ ∀ x ∀ y (F x ∧ (F y ∧ L y x → G y) → G x) , (∀ x ∀ y (F x ∧ F y ∧ L x y → ¬ T y x) , (F u , (F v , (¬ G v , (∀ y (F y ∧ ¬ G y → T v y) , (∀ y (F v ∧ (F y ∧ L y v → G y) → G v) , (F u , L u v))))))) $, a := $ ¬ G u $, c := $ G u $) []], efq (h := $ ∀ x ∀ y (F x ∧ (F y ∧ L y x → G y) → G x) , (¬ G u , (¬ G v , (∀ y (F y ∧ ¬ G y → T v y) , ∀ y (F v ∧ (F y ∧ L y v → G y) → G v)))) $, c := $ G u $) [imp_elim_m [not_imp [imp_elim_m [imp_elim_m [imp_curry [imp_elim_m [imp_curry [all_elim (t := $ v $) [all_elim (t := $ u $) [ax (g := $ ∅ $, a := $ ∀ x ∀ y (F x ∧ F y ∧ L x y → ¬ T y x) $) []]]], ax (g := $ ∅ $, a := $ F u $) []]], ax (g := $ ∅ $, a := $ F v $) []], ax (g := $ ∅ $, a := $ L u v $) []]], ax (g := $ ∅ $, a := $ T v u $) []]]]]]]], contra_left (g := $ ∀ x ∀ y (F x ∧ (F y ∧ L y x → G y) → G x) , (∀ x ∀ y (F x ∧ F y ∧ L x y → ¬ T y x) , (F u , (F v , (∀ y (F y ∧ ¬ G y → T v y) , ∀ y (F v ∧ (F y ∧ L y v → G y) → G v))))) $, a := $ G v $, c := $ G u $) []]]]]]]]]]
+
+pel47
+-----
+l1: $ ∀ x (wolf x → animal x) , ∃ x wolf x , ∀ x (fox x → animal x) , ∃ x fox x , ∀ x (bird x → animal x) , ∃ x bird x , ∀ x (caterpillar x → animal x) , ∃ x caterpillar x , ∀ x (snail x → animal x) , ∃ x snail x , ∃ x grain x , ∀ x (grain x → plant x) , ∀ x (animal x → ∀ y (plant y → eats x y) ∨ ∀ y (animal y ∧ smaller y x ∧ ∃ z (plant z ∧ eats y z) → eats x y)) , ∀ x ∀ y (bird y ∧ (snail x ∨ caterpillar x) → smaller x y) , ∀ x ∀ y (bird x ∧ fox y → smaller x y) , ∀ x ∀ y (fox x ∧ wolf y → smaller x y) , ∀ x ∀ y (wolf x ∧ (fox y ∨ grain y) → ¬ eats x y) , ∀ x ∀ y (bird x ∧ caterpillar y → eats x y) , ∀ x ∀ y (bird x ∧ snail y → ¬ eats x y) , ∀ x (caterpillar x ∨ snail x → ∃ y (plant y ∧ eats x y)) ⊢ ∃ x ∃ y (animal x ∧ animal y ∧ ∃ z (grain z ∧ eats y z ∧ eats x y)) $ by ex_left [ex_left (x := $ x $, p := $ fox x $) [ex_left (x := $ x $, p := $ bird x $) [ex_left (x := $ x $, p := $ caterpillar x $) [ex_left (x := $ x $, p := $ snail x $) [ex_left (x := $ x $, p := $ grain x $) [or_elim [weak (h := $ ∀ x (fox x → animal x) , (∀ x (bird x → animal x) , (∀ x (caterpillar x → animal x) , (∀ x (snail x → animal x) , (∀ x (grain x → plant x) , (∀ x ∀ y (bird y ∧ (snail x ∨ caterpillar x) → smaller x y) , (∀ x ∀ y (bird x ∧ fox y → smaller x y) , (∀ x ∀ y (fox x ∧ wolf y → smaller x y) , (∀ x ∀ y (wolf x ∧ (fox y ∨ grain y) → ¬ eats x y) , (∀ x ∀ y (bird x ∧ caterpillar y → eats x y) , (∀ x ∀ y (bird x ∧ snail y → ¬ eats x y) , (∀ x (caterpillar x ∨ snail x → ∃ y (plant y ∧ eats x y)) , (fox v , (bird v1 , (caterpillar v10 , (snail v11 , grain v12))))))))))))))) $) [imp_elim_m [all_elim (t := $ u $) [ax (g := $ ∅ $, a := $ ∀ x (animal x → ∀ y (plant y → eats x y) ∨ ∀ y (animal y ∧ smaller y x ∧ ∃ z (plant z ∧ eats y z) → eats x y)) $) []], imp_elim_m [all_elim (t := $ u $) [ax (g := $ ∅ $, a := $ ∀ x (wolf x → animal x) $) []], ax (g := $ ∅ $, a := $ wolf u $) []]]], efq (h := $ ∀ x (wolf x → animal x) , (∀ x (fox x → animal x) , (∀ x (bird x → animal x) , (∀ x (caterpillar x → animal x) , (∀ x (snail x → animal x) , (∀ x (animal x → ∀ y (plant y → eats x y) ∨ ∀ y (animal y ∧ smaller y x ∧ ∃ z (plant z ∧ eats y z) → eats x y)) , (∀ x ∀ y (bird y ∧ (snail x ∨ caterpillar x) → smaller x y) , (∀ x ∀ y (bird x ∧ fox y → smaller x y) , (∀ x ∀ y (fox x ∧ wolf y → smaller x y) , (∀ x ∀ y (bird x ∧ caterpillar y → eats x y) , (∀ x ∀ y (bird x ∧ snail y → ¬ eats x y) , (∀ x (caterpillar x ∨ snail x → ∃ y (plant y ∧ eats x y)) , (fox v , (bird v1 , (caterpillar v10 , snail v11)))))))))))))) $, c := $ ∃ x ∃ y (animal x ∧ animal y ∧ ∃ z (grain z ∧ eats y z ∧ eats x y)) $) [imp_elim_m [not_imp [imp_elim_m [imp_or_r [imp_elim_m [imp_curry [all_elim (t := $ v12 $) [all_elim (t := $ u $) [ax (g := $ ∅ $, a := $ ∀ x ∀ y (wolf x ∧ (fox y ∨ grain y) → ¬ eats x y) $) []]]], ax (g := $ ∅ $, a := $ wolf u $) []]], ax (g := $ ∅ $, a := $ grain v12 $) []]], imp_elim_m [all_elim (t := $ v12 $) [ax (g := $ ∅ $, a := $ ∀ y (plant y → eats u y) $) []], imp_elim_m [all_elim (t := $ v12 $) [ax (g := $ ∅ $, a := $ ∀ x (grain x → plant x) $) []], ax (g := $ ∅ $, a := $ grain v12 $) []]]]], or_elim [weak (h := $ ∀ x (wolf x → animal x) , (∀ x (bird x → animal x) , (∀ x (caterpillar x → animal x) , (∀ x (snail x → animal x) , (∀ x (grain x → plant x) , (∀ x ∀ y (bird y ∧ (snail x ∨ caterpillar x) → smaller x y) , (∀ x ∀ y (bird x ∧ fox y → smaller x y) , (∀ x ∀ y (fox x ∧ wolf y → smaller x y) , (∀ x ∀ y (wolf x ∧ (fox y ∨ grain y) → ¬ eats x y) , (∀ x ∀ y (bird x ∧ caterpillar y → eats x y) , (∀ x ∀ y (bird x ∧ snail y → ¬ eats x y) , (∀ x (caterpillar x ∨ snail x → ∃ y (plant y ∧ eats x y)) , (wolf u , (bird v1 , (caterpillar v10 , (snail v11 , (grain v12 , ∀ y (animal y ∧ smaller y u ∧ ∃ z (plant z ∧ eats y z) → eats u y))))))))))))))))) $) [imp_elim_m [all_elim (t := $ v $) [ax (g := $ ∅ $, a := $ ∀ x (animal x → ∀ y (plant y → eats x y) ∨ ∀ y (animal y ∧ smaller y x ∧ ∃ z (plant z ∧ eats y z) → eats x y)) $) []], imp_elim_m [all_elim (t := $ v $) [ax (g := $ ∅ $, a := $ ∀ x (fox x → animal x) $) []], ax (g := $ ∅ $, a := $ fox v $) []]]], efq (h := $ ∀ x (wolf x → animal x) , (∀ x (bird x → animal x) , (∀ x (caterpillar x → animal x) , (∀ x (snail x → animal x) , (∀ x (animal x → ∀ y (plant y → eats x y) ∨ ∀ y (animal y ∧ smaller y x ∧ ∃ z (plant z ∧ eats y z) → eats x y)) , (∀ x ∀ y (bird y ∧ (snail x ∨ caterpillar x) → smaller x y) , (∀ x ∀ y (bird x ∧ fox y → smaller x y) , (∀ x ∀ y (bird x ∧ caterpillar y → eats x y) , (∀ x ∀ y (bird x ∧ snail y → ¬ eats x y) , (∀ x (caterpillar x ∨ snail x → ∃ y (plant y ∧ eats x y)) , (bird v1 , (caterpillar v10 , snail v11))))))))))) $, c := $ ∃ x ∃ y (animal x ∧ animal y ∧ ∃ z (grain z ∧ eats y z ∧ eats x y)) $) [imp_elim_m [not_imp [imp_elim_m [imp_or_l [imp_elim_m [imp_curry [all_elim (t := $ v $) [all_elim (t := $ u $) [ax (g := $ ∅ $, a := $ ∀ x ∀ y (wolf x ∧ (fox y ∨ grain y) → ¬ eats x y) $) []]]], ax (g := $ ∅ $, a := $ wolf u $) []]], ax (g := $ ∅ $, a := $ fox v $) []]], imp_elim_m [imp_elim_m [imp_curry [imp_ex (t := $ v12 $) [imp_elim_m [imp_curry [imp_elim_m [imp_curry [all_elim (t := $ v $) [ax (g := $ ∅ $, a := $ ∀ y (animal y ∧ smaller y u ∧ ∃ z (plant z ∧ eats y z) → eats u y) $) []]], imp_elim_m [all_elim (t := $ v $) [ax (g := $ ∅ $, a := $ ∀ x (fox x → animal x) $) []], ax (g := $ ∅ $, a := $ fox v $) []]]], imp_elim_m [imp_elim_m [imp_curry [all_elim (t := $ u $) [all_elim (t := $ v $) [ax (g := $ ∅ $, a := $ ∀ x ∀ y (fox x ∧ wolf y → smaller x y) $) []]]], ax (g := $ ∅ $, a := $ fox v $) []], ax (g := $ ∅ $, a := $ wolf u $) []]]]], imp_elim_m [all_elim (t := $ v12 $) [ax (g := $ ∅ $, a := $ ∀ x (grain x → plant x) $) []], ax (g := $ ∅ $, a := $ grain v12 $) []]], imp_elim_m [all_elim (t := $ v12 $) [ax (g := $ ∅ $, a := $ ∀ y (plant y → eats v y) $) []], imp_elim_m [all_elim (t := $ v12 $) [ax (g := $ ∅ $, a := $ ∀ x (grain x → plant x) $) []], ax (g := $ ∅ $, a := $ grain v12 $) []]]]]], ex_elim [imp_elim_m [imp_or_l [all_elim (t := $ v10 $) [ax (g := $ ∅ $, a := $ ∀ x (caterpillar x ∨ snail x → ∃ y (plant y ∧ eats x y)) $) []]], ax (g := $ ∅ $, a := $ caterpillar v10 $) []], and_left (a := $ plant v2 $, b := $ eats v10 v2 $) [ex_elim [imp_elim_m [imp_or_r [all_elim (t := $ v11 $) [ax (g := $ ∅ $, a := $ ∀ x (caterpillar x ∨ snail x → ∃ y (plant y ∧ eats x y)) $) []]], ax (g := $ ∅ $, a := $ snail v11 $) []], and_left (a := $ plant v3 $, b := $ eats v11 v3 $) [or_elim [weak (h := $ ∀ x (wolf x → animal x) , (∀ x (fox x → animal x) , (∀ x (caterpillar x → animal x) , (∀ x (snail x → animal x) , (∀ x (grain x → plant x) , (∀ x ∀ y (bird y ∧ (snail x ∨ caterpillar x) → smaller x y) , (∀ x ∀ y (bird x ∧ fox y → smaller x y) , (∀ x ∀ y (fox x ∧ wolf y → smaller x y) , (∀ x ∀ y (wolf x ∧ (fox y ∨ grain y) → ¬ eats x y) , (∀ x ∀ y (bird x ∧ caterpillar y → eats x y) , (∀ x ∀ y (bird x ∧ snail y → ¬ eats x y) , (∀ x (caterpillar x ∨ snail x → ∃ y (plant y ∧ eats x y)) , (wolf u , (fox v , (caterpillar v10 , (snail v11 , (grain v12 , (∀ y (animal y ∧ smaller y u ∧ ∃ z (plant z ∧ eats y z) → eats u y) , (∀ y (animal y ∧ smaller y v ∧ ∃ z (plant z ∧ eats y z) → eats v y) , (plant v2 , (eats v10 v2 , (plant v3 , eats v11 v3))))))))))))))))))))) $) [imp_elim_m [all_elim (t := $ v1 $) [ax (g := $ ∅ $, a := $ ∀ x (animal x → ∀ y (plant y → eats x y) ∨ ∀ y (animal y ∧ smaller y x ∧ ∃ z (plant z ∧ eats y z) → eats x y)) $) []], imp_elim_m [all_elim (t := $ v1 $) [ax (g := $ ∅ $, a := $ ∀ x (bird x → animal x) $) []], ax (g := $ ∅ $, a := $ bird v1 $) []]]], raa [not_ex_left [imp_elim [weak (h := $ ∀ x (wolf x → animal x) , (∀ x (caterpillar x → animal x) , (∀ x (snail x → animal x) , (∀ x (grain x → plant x) , (∀ x (animal x → ∀ y (plant y → eats x y) ∨ ∀ y (animal y ∧ smaller y x ∧ ∃ z (plant z ∧ eats y z) → eats x y)) , (∀ x ∀ y (bird y ∧ (snail x ∨ caterpillar x) → smaller x y) , (∀ x ∀ y (bird x ∧ fox y → smaller x y) , (∀ x ∀ y (fox x ∧ wolf y → smaller x y) , (∀ x ∀ y (wolf x ∧ (fox y ∨ grain y) → ¬ eats x y) , (∀ x ∀ y (bird x ∧ caterpillar y → eats x y) , (∀ x ∀ y (bird x ∧ snail y → ¬ eats x y) , (∀ x (caterpillar x ∨ snail x → ∃ y (plant y ∧ eats x y)) , (wolf u , (caterpillar v10 , (snail v11 , (∀ y (animal y ∧ smaller y u ∧ ∃ z (plant z ∧ eats y z) → eats u y) , (∀ y (animal y ∧ smaller y v ∧ ∃ z (plant z ∧ eats y z) → eats v y) , (∀ y (plant y → eats v1 y) , (plant v2 , (eats v10 v2 , (plant v3 , eats v11 v3)))))))))))))))))))) $) [imp_elim_m [imp_curry [imp_ex (t := $ v12 $) [imp_elim_m [imp_curry [imp_elim_m [imp_curry [imp_ex (t := $ v1 $) [not_imp [all_elim (t := $ v $) [ax (g := $ ∅ $, a := $ ∀ x (¬ ∃ y (animal x ∧ animal y ∧ ∃ z (grain z ∧ eats y z ∧ eats x y))) $) []]]]], imp_elim_m [all_elim (t := $ v $) [ax (g := $ ∅ $, a := $ ∀ x (fox x → animal x) $) []], ax (g := $ ∅ $, a := $ fox v $) []]]], imp_elim_m [all_elim (t := $ v1 $) [ax (g := $ ∅ $, a := $ ∀ x (bird x → animal x) $) []], ax (g := $ ∅ $, a := $ bird v1 $) []]]]], ax (g := $ ∅ $, a := $ grain v12 $) []]], and_intro [weak [imp_elim_m [all_elim [ax (g := $ ∅ $, a := $ ∀ y (plant y → eats v1 y) $) []], imp_elim_m [all_elim (t := $ v12 $) [ax (g := $ ∅ $, a := $ ∀ x (grain x → plant x) $) []], ax (g := $ ∅ $, a := $ grain v12 $) []]]], weak [imp_elim_m [imp_elim_m [imp_curry [imp_ex (t := $ v3 $) [imp_elim_m [imp_curry [imp_elim_m [imp_curry [all_elim [ax (g := $ ∅ $, a := $ ∀ y (animal y ∧ smaller y v ∧ ∃ z (plant z ∧ eats y z) → eats v y) $) []]], imp_elim_m [all_elim (t := $ v1 $) [ax (g := $ ∅ $, a := $ ∀ x (bird x → animal x) $) []], ax (g := $ ∅ $, a := $ bird v1 $) []]]], imp_elim_m [imp_elim_m [imp_curry [all_elim (t := $ v $) [all_elim (t := $ v1 $) [ax (g := $ ∅ $, a := $ ∀ x ∀ y (bird x ∧ fox y → smaller x y) $) []]]], ax (g := $ ∅ $, a := $ bird v1 $) []], ax (g := $ ∅ $, a := $ fox v $) []]]]], ax (g := $ ∅ $, a := $ plant v3 $) []], imp_elim_m [all_elim (t := $ v3 $) [ax (g := $ ∅ $, a := $ ∀ y (plant y → eats v1 y) $) []], ax (g := $ ∅ $, a := $ plant v3 $) []]]]]]]], efq (h := $ ∀ x (wolf x → animal x) , (∀ x (fox x → animal x) , (∀ x (bird x → animal x) , (∀ x (caterpillar x → animal x) , (∀ x (grain x → plant x) , (∀ x (animal x → ∀ y (plant y → eats x y) ∨ ∀ y (animal y ∧ smaller y x ∧ ∃ z (plant z ∧ eats y z) → eats x y)) , (∀ x ∀ y (bird x ∧ fox y → smaller x y) , (∀ x ∀ y (fox x ∧ wolf y → smaller x y) , (∀ x ∀ y (wolf x ∧ (fox y ∨ grain y) → ¬ eats x y) , (∀ x ∀ y (bird x ∧ caterpillar y → eats x y) , (∀ x (caterpillar x ∨ snail x → ∃ y (plant y ∧ eats x y)) , (wolf u , (fox v , (caterpillar v10 , (grain v12 , (∀ y (animal y ∧ smaller y u ∧ ∃ z (plant z ∧ eats y z) → eats u y) , (∀ y (animal y ∧ smaller y v ∧ ∃ z (plant z ∧ eats y z) → eats v y) , (plant v2 , eats v10 v2))))))))))))))))) $, c := $ ∃ x ∃ y (animal x ∧ animal y ∧ ∃ z (grain z ∧ eats y z ∧ eats x y)) $) [imp_elim_m [not_imp [imp_elim_m [imp_elim_m [imp_curry [all_elim (t := $ v11 $) [all_elim (t := $ v1 $) [ax (g := $ ∅ $, a := $ ∀ x ∀ y (bird x ∧ snail y → ¬ eats x y) $) []]]], ax (g := $ ∅ $, a := $ bird v1 $) []], ax (g := $ ∅ $, a := $ snail v11 $) []]], imp_elim_m [imp_elim_m [imp_curry [imp_ex (t := $ v3 $) [imp_elim_m [imp_curry [imp_elim_m [imp_curry [all_elim (t := $ v11 $) [ax (g := $ ∅ $, a := $ ∀ y (animal y ∧ smaller y v1 ∧ ∃ z (plant z ∧ eats y z) → eats v1 y) $) []]], imp_elim_m [all_elim (t := $ v11 $) [ax (g := $ ∅ $, a := $ ∀ x (snail x → animal x) $) []], ax (g := $ ∅ $, a := $ snail v11 $) []]]], imp_elim_m [imp_or_l [imp_elim_m [imp_curry [all_elim (t := $ v1 $) [all_elim (t := $ v11 $) [ax (g := $ ∅ $, a := $ ∀ x ∀ y (bird y ∧ (snail x ∨ caterpillar x) → smaller x y) $) []]]], ax (g := $ ∅ $, a := $ bird v1 $) []]], ax (g := $ ∅ $, a := $ snail v11 $) []]]]], ax (g := $ ∅ $, a := $ plant v3 $) []], ax (g := $ ∅ $, a := $ eats v11 v3 $) []]]]]]]]]]]]]]]]]
+
+pel55
+-----
+l1: $ lives agatha , lives butler , lives charles , killed agatha agatha ∨ killed butler agatha ∨ killed charles agatha , ∀ x ∀ y (killed x y → hates x y ∧ ¬ richer x y) , ∀ x (hates agatha x → ¬ hates charles x) , hates agatha agatha ∧ hates agatha charles , ∀ x (lives x ∧ ¬ richer x agatha → hates butler x) , ∀ x (hates agatha x → hates butler x) , ∀ x (¬ hates x agatha ∨ ¬ hates x butler ∨ ¬ hates x charles) ⊢ killed agatha agatha $ by and_left [or_left [ax [], or_left [all_left [imp_case_left [contra_left (g := $ lives agatha , (lives butler , (lives charles , (∀ x ∀ y (killed x y → hates x y ∧ ¬ richer x y) , (∀ x (hates agatha x → ¬ hates charles x) , (∀ x (lives x ∧ ¬ richer x agatha → hates butler x) , (∀ x (hates agatha x → hates butler x) , (∀ x (¬ hates x agatha ∨ ¬ hates x butler ∨ ¬ hates x charles) , (hates agatha charles , killed butler agatha)))))))) $, a := $ hates agatha agatha $, c := $ killed agatha agatha $) [], all_left [or_left [contra_left (g := $ lives agatha , (lives butler , (lives charles , (∀ x ∀ y (killed x y → hates x y ∧ ¬ richer x y) , (∀ x (hates agatha x → ¬ hates charles x) , (∀ x (lives x ∧ ¬ richer x agatha → hates butler x) , (∀ x (hates agatha x → hates butler x) , (∀ x (¬ hates x agatha ∨ ¬ hates x butler ∨ ¬ hates x charles) , (hates agatha agatha , (hates agatha charles , killed butler agatha))))))))) $, a := $ hates butler agatha $, c := $ killed agatha agatha $) [], or_left [efq (h := $ lives agatha , (lives charles , (∀ x (hates agatha x → ¬ hates charles x) , (∀ x (hates agatha x → hates butler x) , (∀ x (¬ hates x agatha ∨ ¬ hates x butler ∨ ¬ hates x charles) , (hates agatha agatha , (hates agatha charles , hates butler agatha)))))) $, c := $ killed agatha agatha $) [imp_elim_m [not_imp [ax (g := $ ∅ $, a := $ ¬ hates butler butler $) []], imp_elim_m [imp_elim_m [imp_curry [all_elim (t := $ butler $) [ax (g := $ ∅ $, a := $ ∀ x (lives x ∧ ¬ richer x agatha → hates butler x) $) []]], ax (g := $ ∅ $, a := $ lives butler $) []], and_elim_r [imp_elim_m [all_elim (t := $ agatha $) [all_elim (t := $ butler $) [ax (g := $ ∅ $, a := $ ∀ x ∀ y (killed x y → hates x y ∧ ¬ richer x y) $) []]], ax (g := $ ∅ $, a := $ killed butler agatha $) []]]]]], efq (h := $ lives agatha , (lives butler , (lives charles , (∀ x ∀ y (killed x y → hates x y ∧ ¬ richer x y) , (∀ x (hates agatha x → ¬ hates charles x) , (∀ x (lives x ∧ ¬ richer x agatha → hates butler x) , (∀ x (¬ hates x agatha ∨ ¬ hates x butler ∨ ¬ hates x charles) , (hates agatha agatha , (killed butler agatha , hates butler agatha)))))))) $, c := $ killed agatha agatha $) [imp_elim_m [not_imp [ax (g := $ ∅ $, a := $ ¬ hates butler charles $) []], imp_elim_m [all_elim (t := $ charles $) [ax (g := $ ∅ $, a := $ ∀ x (hates agatha x → hates butler x) $) []], ax (g := $ ∅ $, a := $ hates agatha charles $) []]]]]]]]], efq [imp_elim_m [not_imp [imp_elim_m [all_elim (t := $ agatha $) [ax (g := $ ∅ $, a := $ ∀ x (hates agatha x → ¬ hates charles x) $) []], ax (g := $ ∅ $, a := $ hates agatha agatha $) []]], and_elim_l [imp_elim_m [all_elim (t := $ agatha $) [all_elim (t := $ charles $) [ax (g := $ ∅ $, a := $ ∀ x ∀ y (killed x y → hates x y ∧ ¬ richer x y) $) []]], ax (g := $ ∅ $, a := $ killed charles agatha $) []]]]]]]]

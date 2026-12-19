@@ -36,6 +36,7 @@ pub const fixtures = [_]Fixture{
     .{ .name = "smullyan" },
     .{ .name = "zermelo" },
     .{ .name = "tait" },
+    .{ .name = "pelletier" },
     .{ .name = "pratt" },
     .{ .name = "hoare" },
     .{ .name = "diaconescu" },
