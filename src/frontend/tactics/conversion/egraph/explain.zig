@@ -2236,6 +2236,29 @@ pub const ExplainCtx = struct {
         return .{ .term = term, .matched = matched };
     }
 
+    /// A bare-binder side of an extension-free firing that cannot be laid
+    /// over its recorded bag at all, rendered as the binding's term
+    /// (`bareBinderSide`). The recorded node is the creating node of the
+    /// class the matched node was built over, and that class may have
+    /// been born as a bag none of whose members is in the binder's class
+    /// (`★ p · 1 ~ ★ p` recorded at `1 + p · ★ p`, the sum that created
+    /// the class `★ p · 1` was built over, before that class joined
+    /// `★ p`). Null for any other side.
+    fn unanchoredBareSide(
+        self: *ExplainCtx,
+        node_id: ENodeId,
+        pattern: TemplateExpr,
+        subst: []const ?Child,
+        binder_masks: []const u32,
+        has_extension: bool,
+    ) error{OutOfMemory}!?RenderedBag {
+        if (has_extension) return null;
+        return switch (pattern) {
+            .binder => |b| try self.bareBinderSide(node_id, b, subst, binder_masks),
+            .app => null,
+        };
+    }
+
     /// The extension a rendered rule endpoint states: what a bag side
     /// leaves unmatched; nothing for any other side.
     fn extensionOf(
@@ -2359,6 +2382,12 @@ pub const ExplainCtx = struct {
                         binder_masks,
                         true,
                         !has_extension,
+                    )) orelse (try self.unanchoredBareSide(
+                        before_node,
+                        pattern_in,
+                        subst,
+                        binder_masks,
+                        has_extension,
                     )) orelse return null;
                     lhs = rendered.term;
                     matched_before = rendered.matched;
@@ -2378,6 +2407,12 @@ pub const ExplainCtx = struct {
                         binder_masks,
                         true,
                         !has_extension,
+                    )) orelse (try self.unanchoredBareSide(
+                        after_node,
+                        pattern_out,
+                        subst,
+                        binder_masks,
+                        has_extension,
                     )) orelse return null;
                     rhs = rendered.term;
                     matched_after = rendered.matched;

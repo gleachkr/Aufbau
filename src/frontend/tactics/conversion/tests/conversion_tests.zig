@@ -1500,3 +1500,65 @@ test "conversion? bounds a carry-rule splice flood to an honest capped miss" {
         std.mem.indexOf(u8, detail, "NOT a forced negative") != null,
     );
 }
+
+test "conversion? crosses a bare-binder rewrite recorded at a bag of another class" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // `★ p` is first written as the sum `1 + p · ★ p` (unfold_l), and
+    // `★ p · 1` is built over the class that sum created. seq_one's union
+    // of `★ p · 1` with `★ p` is recorded at that sum: a bag none of
+    // whose members is `★ p`, which the binder `p` cannot be laid over.
+    // The step must render as the binding itself; it used to be an
+    // unexplainable edge, and the goal a miss after saturating to the
+    // node cap.
+    const mm0_src =
+        \\delimiter $ ( ) $;
+        \\provable sort wff;
+        \\sort prog;
+        \\term one: prog;
+        \\notation one: prog = ($1$:max);
+        \\term plus (p q: prog): prog;
+        \\infixl plus: $+$ prec 40;
+        \\term seq (p q: prog): prog;
+        \\infixl seq: $·$ prec 50;
+        \\term star (p: prog): prog;
+        \\prefix star: $★$ prec 60;
+        \\term eq (p q: prog): wff;
+        \\infixl eq: $=$ prec 20;
+        \\--| @relation prog eq eq_refl eq_trans eq_symm _
+        \\axiom eq_refl (p: prog): $ p = p $;
+        \\axiom eq_trans (p q r: prog): $ p = q $ > $ q = r $ > $ p = r $;
+        \\axiom eq_symm (p q: prog): $ p = q $ > $ q = p $;
+        \\--| @congr
+        \\axiom plus_congr (a b c d: prog): $ a = b $ > $ c = d $ > $ a + c = b + d $;
+        \\--| @congr
+        \\axiom seq_congr (a b c d: prog): $ a = b $ > $ c = d $ > $ a · c = b · d $;
+        \\--| @congr
+        \\axiom star_congr (a b: prog): $ a = b $ > $ ★ a = ★ b $;
+        \\--| @conversion assoc
+        \\axiom plus_assoc (p q r: prog): $ (p + q) + r = p + (q + r) $;
+        \\--| @conversion comm
+        \\axiom plus_comm (p q: prog): $ p + q = q + p $;
+        \\--| @conversion ltr
+        \\axiom seq_one (p: prog): $ p · 1 = p $;
+        \\--| @conversion both
+        \\axiom distrib_l (p q r: prog): $ p · (q + r) = p · q + p · r $;
+        \\--| @conversion both
+        \\axiom unfold_l (p: prog): $ 1 + p · ★ p = ★ p $;
+        \\theorem star_seq (p: prog): $ ★ p · ★ p = ★ p + ★ p · (p · ★ p) $;
+    ;
+    const proof_src =
+        \\star_seq
+        \\----
+        \\goal: $ ★ p · ★ p = ★ p + ★ p · (p · ★ p) $ by conversion?
+        \\
+    ;
+
+    var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
+    defer found.deinit();
+    try std.testing.expectEqual(types.SearchStatus.found, found.status);
+    const replacement = found.items[0].replacement;
+    try std.testing.expect(std.mem.indexOf(u8, replacement, "$ ★ p · 1 = ★ p $ by seq_one") != null);
+
+    try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
+}
