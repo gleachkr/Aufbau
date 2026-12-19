@@ -11,7 +11,8 @@
 //! same mechanisms: stacked firings, a materialized compound premise
 //! node, a backwards pool equation, a premise proven by another
 //! conditional firing (nested premise chains), a two-sided equation
-//! goal, and a fact about the wrong term.
+//! goal, and a fact about the wrong term. The last case brings its own
+//! theory: a premise that is a sum under an assoc+comm operator.
 //!
 //! Before #237 the registry rejected every hyps rule at enrollment
 //! (`ConversionRuleHasHypotheses`), so the fixture could not even load.
@@ -399,4 +400,53 @@ test "conditional @conversion: premise-bound binder is rejected at enrollment" {
         mm0_src,
         error.ConversionPremiseBinderNotCovered,
     );
+}
+
+test "conditional @conversion: equational premise stated in the rule's shape under an AC sum" {
+    if (!conditional_rules_enrolled) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // Its own theory: `+` is certified assoc+comm, so the e-graph keeps
+    // the premise instance `a + b + c` as a sum it renders in its member
+    // order (`a + (b + c)`), which the checker cannot read as the rule's
+    // `(a + b) + c`. The premise line must state the rule's own shape;
+    // the rule line was refused before, after the chain had extracted.
+    const mm0_src =
+        \\delimiter $ ( ) $;
+        \\provable sort wff;
+        \\sort prog;
+        \\term plus (p q: prog): prog;
+        \\infixl plus: $+$ prec 40;
+        \\term g (p q: prog): prog;
+        \\term eq (p q: prog): wff;
+        \\infixl eq: $=$ prec 20;
+        \\--| @relation prog eq eq_refl eq_trans eq_symm _
+        \\axiom eq_refl (p: prog): $ p = p $;
+        \\axiom eq_trans (p q r: prog): $ p = q $ > $ q = r $ > $ p = r $;
+        \\axiom eq_symm (p q: prog): $ p = q $ > $ q = p $;
+        \\--| @congr
+        \\axiom plus_congr (a b c d: prog): $ a = b $ > $ c = d $ > $ a + c = b + d $;
+        \\--| @congr
+        \\axiom g_congr (a b c d: prog): $ a = b $ > $ c = d $ > $ g a c = g b d $;
+        \\--| @conversion assoc
+        \\axiom plus_assoc (p q r: prog): $ (p + q) + r = p + (q + r) $;
+        \\--| @conversion comm
+        \\axiom plus_comm (p q: prog): $ p + q = q + p $;
+        \\--| @conversion ltr
+        \\axiom absorb (a b c: prog): $ a + b + c = c $ > $ g a b + c = c $;
+        \\theorem absorb_ex (a b c: prog) (h: $ c + (b + a) = c $): $ g a b + c = c $;
+    ;
+    const proof_src =
+        \\absorb_ex
+        \\---------
+        \\goal: $ g a b + c = c $ by conversion?
+        \\
+    ;
+    var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
+    defer found.deinit();
+    try std.testing.expectEqual(types.SearchStatus.found, found.status);
+    const replacement = found.items[0].replacement;
+    try std.testing.expect(contains(replacement, "$ a + b + c = c $ by eq_trans"));
+    try std.testing.expect(contains(replacement, "by absorb ["));
+    try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
 }

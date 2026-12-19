@@ -1267,7 +1267,11 @@ pub const Lowerer = struct {
             // statement, and the checker reads one for the other.
             .image => {
                 const images = step.premises[0];
-                label = (try self.emitEquation(images)) orelse return null;
+                label = (try self.emitEquation(
+                    images,
+                    (try self.termToExpr(images.from)) orelse return null,
+                    (try self.termToExpr(images.to)) orelse return null,
+                )) orelse return null;
                 if (step.needs_symm) {
                     const relation = self.relationForTerm(images.from) orelse
                         return null;
@@ -1301,18 +1305,23 @@ pub const Lowerer = struct {
     /// chain-and-lift emission as the main proof), then the sort's
     /// transport turns the entry into the instance; an identical instance
     /// cites the entry outright. An equational premise is its sub-chain
-    /// alone (`refl` when the sides already coincide). Null aborts the
+    /// alone (`refl` when the sides already coincide). Each states the
+    /// premise in the rule's own tree shape, which the e-graph's
+    /// rendering of an AC sum does not keep (`(q + p·r) + r` renders
+    /// `q + (r + p·r)`); the chain aligns the seams. Null aborts the
     /// step (a cap or an unliftable sub-step).
     fn emitPremises(
         self: *Lowerer,
         step: egraph.Step,
     ) EmitError!?[]const Ref {
         if (step.premises.len == 0) return &.{};
+        const rule = self.conversionRuleById(step.source.rule) orelse return null;
         const labels = try self.work.alloc(Ref, step.premises.len);
-        for (step.premises, 0..) |premise, idx| {
-            const to_expr = (try self.termToExpr(premise.to)) orelse {
-                return null;
-            };
+        for (step.premises, rule.premises, 0..) |premise, template, idx| {
+            const to_expr = (try self.instantiateTemplate(
+                template,
+                step.bindings,
+            )) orelse return null;
             switch (premise.kind) {
                 .fact => {
                     const ref_label = (try self.factRef(premise.pool_index)) orelse
@@ -1346,22 +1355,27 @@ pub const Lowerer = struct {
                     )) orelse return null;
                 },
                 .equation => {
-                    labels[idx] = (try self.emitEquation(premise)) orelse
-                        return null;
+                    const sides = self.exprApp(to_expr) orelse return null;
+                    labels[idx] = (try self.emitEquation(
+                        premise,
+                        sides.args[0],
+                        sides.args[1],
+                    )) orelse return null;
                 },
             }
         }
         return labels;
     }
 
-    /// The line proving an equational premise: its sub-chain, or `refl`
-    /// when the sides already coincide.
+    /// The line proving an equational premise `rel(from_expr, to_expr)`,
+    /// renderings of its `from` and `to`: its sub-chain, or `refl` when
+    /// the sides already coincide.
     fn emitEquation(
         self: *Lowerer,
         premise: egraph.Step.PremiseProof,
+        from_expr: ExprId,
+        to_expr: ExprId,
     ) EmitError!?Ref {
-        const from_expr = (try self.termToExpr(premise.from)) orelse return null;
-        const to_expr = (try self.termToExpr(premise.to)) orelse return null;
         const relation = self.relationForTerm(premise.from) orelse return null;
         return switch (try self.emitChain(
             relation,
