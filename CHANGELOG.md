@@ -58,6 +58,12 @@ This file records notable user-facing changes to Aufbau. The project follows
   `LspServer.send` hands each to the subscribers as it arrives. A host that
   instantiates `lsp.wasm` itself passes `new LspServer().imports` and
   `attach`es the instance; `loadLspServer` no longer takes `instance`.
+- `lawvere`, a demo theory that proves Lawvere's fixed-point theorem: if
+  an arrow `f : A × A → B` names every arrow `A → B`, every arrow
+  `t : B → B` has a fixed point. Cantor's theorem follows: no
+  `f : A × A → Ω` names every predicate on `A`, since negation on the
+  truth values `Ω` has no fixed point. The category is written with arrows
+  only, as in `mac_lane`. The theory ships in the web demo.
 
 ### Changed
 

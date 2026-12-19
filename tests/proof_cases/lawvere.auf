@@ -1,0 +1,111 @@
+-- Lawvere's fixed-point theorem. The typing lemmas come first; the
+-- argument itself is `diagonal` and `lawvere`, and `cantor` applies it.
+
+hom_congr
+---------
+l1: $ (dom f = A) ↔ (dom g = B) $ by eq_congr [dom_congr [#1], #2]
+l2: $ (cod f = C) ↔ (cod g = D) $ by eq_congr [cod_congr [#1], #3]
+l3: $ hom f A C ↔ hom g B D $ by an_congr [l1, l2]
+
+pt_congr
+--------
+l1: $ f ∈ A ↔ g ∈ B $ by hom_congr [#1, eqid [], #2]
+
+sb_f_hom
+--------
+l1: $ [x/t] hom f A B ↔ hom (⟦ x / t ⟧ f) (⟦ x / t ⟧ A) (⟦ x / t ⟧ B) $ by sb_f_an
+
+sb_f_pt
+-------
+l1: $ [x/t] (f ∈ A) ↔ (⟦ x / t ⟧ f) ∈ (⟦ x / t ⟧ A) $ by sb_f_hom
+
+comp_hom
+--------
+f1: $ G ⊢ dom f = B $ by and_left [#1]
+f2: $ G ⊢ cod f = C $ by and_right [#1]
+g1: $ G ⊢ dom g = A $ by and_left [#2]
+g2: $ G ⊢ cod g = B $ by and_right [#2]
+l1: $ G ⊢ dom f = cod g $ by eq_trans [f1, eq_sym [g2]]
+l2: $ G ⊢ dom (f ∘ g) = A $ by eq_trans [dom_comp [l1], g1]
+l3: $ G ⊢ cod (f ∘ g) = C $ by eq_trans [cod_comp [l1], f2]
+l4: $ G ⊢ hom (f ∘ g) A C $ by and_intro [l2, l3]
+
+pair_hom
+--------
+f1: $ G ⊢ dom f = A $ by and_left [#1]
+f2: $ G ⊢ cod f = B $ by and_right [#1]
+g1: $ G ⊢ dom g = A $ by and_left [#2]
+g2: $ G ⊢ cod g = C $ by and_right [#2]
+l1: $ G ⊢ dom f = dom g $ by eq_trans [f1, eq_sym [g1]]
+l2: $ G ⊢ dom ⟨ f ; g ⟩ = A $ by eq_trans [dom_pair [l1], f1]
+l3: $ G ⊢ cod ⟨ f ; g ⟩ = B × C $ by eq_trans [cod_pair [l1], prod_eq [f2, g2]]
+l4: $ G ⊢ hom ⟨ f ; g ⟩ A (B × C) $ by and_intro [l2, l3]
+
+ob_hom
+------
+l1: $ G ⊢ cod A = dom A $ by cod_eq [eq_sym [#1]]
+l2: $ G ⊢ cod A = A $ by eq_trans [l1, #1]
+l3: $ G ⊢ hom A A A $ by and_intro [#1, l2]
+
+name_congr
+----------
+l1: $ (f ∘ ⟨ x ; a ⟩ = h ∘ x) ↔ (g ∘ ⟨ x ; b ⟩ = k ∘ x) $
+  by eq_congr [comp_congr [#1, pair_congr [eqid [], #3]], comp_congr [#2, eqid []]]
+l2: $ x ∈ A ↔ x ∈ B $ by pt_congr [eqid [], #4]
+l3: $ name f h a A ↔ name g k b B $
+  by an_congr [pt_congr [#3, #4], all_congr (x := $ x $) [im_congr [l2, l1]]]
+
+sb_f_name
+---------
+l1: $ [x/t] name f g a A ↔
+      name (⟦ x / t ⟧ f) (⟦ x / t ⟧ g) (⟦ x / t ⟧ a) (⟦ x / t ⟧ A) $ by sb_f_an
+
+name_pt
+-------
+l1: $ G ⊢ a ∈ A $ by and_left [#1]
+
+name_at
+-------
+l1: $ G ⊢ ∀ y (y ∈ A → f ∘ ⟨ y ; a ⟩ = g ∘ y) $ by and_right [#1]
+l2: $ G ⊢ x ∈ A → f ∘ ⟨ x ; a ⟩ = g ∘ x $ by all_elim [l1]
+l3: $ G ⊢ f ∘ ⟨ x ; a ⟩ = g ∘ x $ by imp_elim [l2, #2]
+
+diagonal
+--------
+l1: $ G ⊢ a ∈ A $ by name_pt [#2]
+l2: $ G ⊢ f ∘ ⟨ a ; a ⟩ = t ∘ f ∘ ⟨ A ; A ⟩ ∘ a $ by name_at [#2, l1]
+-- A ∘ a = a, because A is the target of a.
+l3: $ G ⊢ cod a = A $ by and_right [l1]
+l4: $ G ⊢ A ∘ a = a $ by comp_eq (g := $ cod a $, k := $ a $) [eq_sym [l3], eq_refl []]
+-- So t ∘ f ∘ ⟨a; a⟩ = f ∘ ⟨a; a⟩. Both `auto?` and `conversion?` find
+-- this step from l2 and l4.
+l5: $ G ⊢ t ∘ f ∘ ⟨ a ; a ⟩ = f ∘ ⟨ a ; a ⟩ $
+  by eq_sym [eq_trans [l2, comp_eq [eq_refl [], comp_eq [eq_refl [], pair_eq [l4, l4]]]]]
+l6: $ G ⊢ f ∘ ⟨ a ; a ⟩ ∈ B $ by comp_hom [#1, pair_hom [l1, l1]]
+l7: $ G ⊢ f ∘ ⟨ a ; a ⟩ ∈ B ∧ t ∘ f ∘ ⟨ a ; a ⟩ = f ∘ ⟨ a ; a ⟩ $ by and_intro [l6, l5]
+
+lawvere
+-------
+-- For t : B → B, the arrow t ∘ f ∘ ⟨A; A⟩ : A → B ...
+d1: $ G ⊢ hom ⟨ A ; A ⟩ A (A × A) $ by pair_hom [ob_hom [#1], ob_hom [#1]]
+d2: $ G ⊢ hom (f ∘ ⟨ A ; A ⟩) A B $ by comp_hom [#2, d1]
+d3: $ G , hom t B B ⊢ hom (t ∘ f ∘ ⟨ A ; A ⟩) A B $ by comp_hom [ax [], weaken [d2]]
+-- ... is named by some point a ...
+n1: $ G ⊢ hom (t ∘ f ∘ ⟨ A ; A ⟩) A B → ∃ a name f (t ∘ f ∘ ⟨ A ; A ⟩) a A $
+  by all_elim (t := $ t ∘ f ∘ ⟨ A ; A ⟩ $) [#3]
+n2: $ G , hom t B B ⊢ ∃ a name f (t ∘ f ∘ ⟨ A ; A ⟩) a A $ by imp_elim [n1, d3]
+-- ... and then f ∘ ⟨a; a⟩ is a fixed point of t.
+f1: $ G , name f (t ∘ f ∘ ⟨ A ; A ⟩) a A ⊢ ∃ y (y ∈ B ∧ t ∘ y = y) $
+  by ex_intro [diagonal [weaken [#2], ax []]]
+f2: $ G , hom t B B ⊢ ∃ y (y ∈ B ∧ t ∘ y = y) $ by ex_elim [n2, f1]
+f3: $ G ⊢ fixed B $ by all_intro [imp_intro [f2]]
+
+cantor
+------
+c1: $ G , names f A Ω ⊢ fixed Ω $ by lawvere [weaken [#1], weaken [#2], ax []]
+c2: $ G , names f A Ω ⊢ hom neg Ω Ω → ∃ y (y ∈ Ω ∧ neg ∘ y = y) $ by all_elim [c1]
+c3: $ G , names f A Ω ⊢ hom neg Ω Ω $ by neg_hom
+c4: $ G , names f A Ω ⊢ ∃ y (y ∈ Ω ∧ neg ∘ y = y) $ by imp_elim [c2, c3]
+k1: $ y ∈ Ω ∧ neg ∘ y = y ⊢ y ∈ Ω ∧ neg ∘ y = y $ by ax
+k2: $ y ∈ Ω ∧ neg ∘ y = y ⊢ ⊥ $ by not_elim [neg_moves [and_left [k1]], and_right [k1]]
+c5: $ G ⊢ ¬ names f A Ω $ by not_intro [ex_elim [c4, k2]]

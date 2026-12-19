@@ -29,6 +29,7 @@ pub const fixtures = [_]Fixture{
     .{ .name = "church" },
     .{ .name = "leibniz" },
     .{ .name = "mac_lane", .label = "mac lane" },
+    .{ .name = "lawvere" },
     .{ .name = "martin_lof", .label = "martin-löf" },
     .{ .name = "peano" },
     .{ .name = "euclid" },

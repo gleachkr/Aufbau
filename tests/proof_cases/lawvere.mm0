@@ -1,0 +1,437 @@
+-- Lawvere's fixed-point theorem, and Cantor's theorem as a corollary.
+--
+-- One short diagonal argument lies behind Cantor's theorem, Russell's
+-- paradox, Gödel's incompleteness and the halting problem. Lawvere found
+-- its common form in 1969: if every arrow A → B is named by a point of A
+-- through some f : A × A → B, then every arrow t : B → B has a fixed point.
+-- The fixed point is f ∘ ⟨a; a⟩, where a names t ∘ f ∘ ⟨A; A⟩.
+--
+-- Read in sets, with B the truth values and t negation, the theorem says
+-- that no f can name every predicate on A: that is Cantor's theorem, and
+-- with f(x, a) = "x ∈ a" it is Russell's paradox.
+--
+-- Categories are written with arrows only, as in the `mac lane` demo: an
+-- object is its identity arrow and a point of A is an arrow one → A. Of
+-- products the argument needs only the pairing ⟨f; g⟩ of two arrows with a
+-- common source, and the law ⟨f; g⟩ ∘ h = ⟨f ∘ h; g ∘ h⟩.
+
+delimiter $ ( ) [ / ] , $;
+
+strict provable sort wff;
+--| @vars t a x y g
+sort mor;
+sort ctx;
+
+-- --------------------------------------------------------------------------
+-- Object-language syntax
+-- --------------------------------------------------------------------------
+
+term im (p q: wff): wff;
+infixr im: $->$ prec 25;
+infixr im: $→$ prec 25;
+
+term an (p q: wff): wff;
+infixr an: $/\\$ prec 30;
+infixr an: $∧$ prec 30;
+
+term bi (p q: wff): wff;
+infixr bi: $<->$ prec 20;
+infixr bi: $↔$ prec 20;
+
+term not (p: wff): wff;
+prefix not: $~$ prec 40;
+prefix not: $¬$ prec 40;
+
+term bot: wff;
+notation bot: wff = ($⊥$:max);
+
+term all {x: mor} (p: wff x): wff;
+prefix all: $A.$ prec 41;
+prefix all: $∀$ prec 41;
+
+term ex {x: mor} (p: wff x): wff;
+prefix ex: $E.$ prec 41;
+prefix ex: $∃$ prec 41;
+
+term sb_f {x: mor} (t: mor x) (p: wff x): wff;
+notation sb_f {x: mor} (t: mor x) (p: wff x): wff =
+  ($[$:41) x ($/$:0) t ($]$:0) p;
+term sb_m {x: mor} (t: mor x) (s: mor x): mor;
+notation sb_m {x: mor} (t: mor x) (s: mor x): mor =
+  ($⟦$:41) x ($/$:0) t ($⟧$:0) s;
+
+term eq (f g: mor): wff;
+infixl eq: $=$ prec 50;
+
+term comp (f g: mor): mor;
+infixr comp: $o$ prec 60;
+infixr comp: $∘$ prec 60;
+
+term dom (f: mor): mor;
+prefix dom: $dom$ prec 70;
+term cod (f: mor): mor;
+prefix cod: $cod$ prec 70;
+
+-- The terminal object, binary products and pairing.
+term one: mor;
+term prod (A B: mor): mor;
+infixr prod: $×$ prec 65;
+term pair (f g: mor): mor;
+notation pair (f g: mor): mor = ($⟨$:max) f ($;$:0) g ($⟩$:0);
+
+-- --------------------------------------------------------------------------
+-- Context syntax for natural deduction
+-- --------------------------------------------------------------------------
+
+term ctx_eq (G H: ctx): wff;
+term emp: ctx;
+notation emp: ctx = ($_$:max);
+
+--| @acui ctx_assoc ctx_comm emp ctx_idem
+term join (G H: ctx): ctx;
+infixl join: $,$ prec 5;
+
+term hyp (p: wff): ctx;
+coercion hyp: wff > ctx;
+
+--| @auto judgement p
+term nd (G: ctx) (p: wff): wff;
+infixl nd: $⊢$ prec 0;
+
+-- --------------------------------------------------------------------------
+-- Relations and congruence
+-- --------------------------------------------------------------------------
+
+--| @relation wff bi biid bitr bisym mpbi
+axiom biid (p: wff): $ p ↔ p $;
+axiom bitr (p q r: wff): $ p ↔ q $ > $ q ↔ r $ > $ p ↔ r $;
+axiom bisym (p q: wff): $ p ↔ q $ > $ q ↔ p $;
+axiom mpbi (p q: wff): $ p ↔ q $ > $ p $ > $ q $;
+
+--| @relation mor eq eqid eqtr eqsym _
+axiom eqid (f: mor): $ f = f $;
+axiom eqtr (f g h: mor): $ f = g $ > $ g = h $ > $ f = h $;
+axiom eqsym (f g: mor): $ f = g $ > $ g = f $;
+
+--| @relation ctx ctx_eq ctx_refl ctx_trans ctx_sym _
+axiom ctx_refl (G: ctx): $ ctx_eq G G $;
+axiom ctx_trans (G H K: ctx):
+  $ ctx_eq G H $ > $ ctx_eq H K $ > $ ctx_eq G K $;
+axiom ctx_sym (G H: ctx): $ ctx_eq G H $ > $ ctx_eq H G $;
+axiom ctx_assoc (G H K: ctx):
+  $ ctx_eq ((G , H) , K) (G , (H , K)) $;
+axiom ctx_comm (G H: ctx): $ ctx_eq (G , H) (H , G) $;
+axiom ctx_idem (G: ctx): $ ctx_eq (G , G) G $;
+axiom ctx_unit (G: ctx): $ ctx_eq (emp , G) G $;
+
+--| @congr
+axiom join_congr (G1 G2 H1 H2: ctx):
+  $ ctx_eq G1 G2 $ > $ ctx_eq H1 H2 $ > $ ctx_eq (G1 , H1) (G2 , H2) $;
+--| @congr
+axiom hyp_congr (p q: wff): $ p ↔ q $ > $ ctx_eq (hyp p) (hyp q) $;
+--| @congr
+axiom nd_congr (G H: ctx) (p q: wff):
+  $ ctx_eq G H $ > $ p ↔ q $ > $ (G ⊢ p) ↔ (H ⊢ q) $;
+--| @congr
+axiom im_congr (p q r s: wff):
+  $ p ↔ q $ > $ r ↔ s $ > $ (p → r) ↔ (q → s) $;
+--| @congr
+axiom an_congr (p q r s: wff):
+  $ p ↔ q $ > $ r ↔ s $ > $ (p ∧ r) ↔ (q ∧ s) $;
+--| @congr
+axiom bi_congr (p q r s: wff):
+  $ p ↔ q $ > $ r ↔ s $ > $ (p ↔ r) ↔ (q ↔ s) $;
+--| @congr
+axiom not_congr (p q: wff): $ p ↔ q $ > $ ¬ p ↔ ¬ q $;
+--| @congr
+axiom all_congr {x: mor} (p q: wff x):
+  $ p ↔ q $ > $ ∀ x p ↔ ∀ x q $;
+--| @congr
+axiom ex_congr {x: mor} (p q: wff x):
+  $ p ↔ q $ > $ ∃ x p ↔ ∃ x q $;
+--| @congr
+axiom eq_congr (f g h k: mor):
+  $ f = g $ > $ h = k $ > $ (f = h) ↔ (g = k) $;
+--| @congr
+axiom comp_congr (f g h k: mor):
+  $ f = g $ > $ h = k $ > $ f ∘ h = g ∘ k $;
+--| @congr
+axiom dom_congr (f g: mor): $ f = g $ > $ dom f = dom g $;
+--| @congr
+axiom cod_congr (f g: mor): $ f = g $ > $ cod f = cod g $;
+--| @congr
+axiom prod_congr (f g h k: mor):
+  $ f = g $ > $ h = k $ > $ f × h = g × k $;
+--| @congr
+axiom pair_congr (f g h k: mor):
+  $ f = g $ > $ h = k $ > $ ⟨ f ; h ⟩ = ⟨ g ; k ⟩ $;
+
+-- --------------------------------------------------------------------------
+-- Substitution rewrites
+-- --------------------------------------------------------------------------
+
+--| @rewrite
+axiom sb_m_var {x: mor} (t: mor x): $ (⟦ x / t ⟧ x) = t $;
+--| @rewrite
+axiom sb_m_irrel {x: mor} (t: mor x) (s: mor): $ (⟦ x / t ⟧ s) = s $;
+--| @rewrite
+axiom sb_m_comp {x: mor} (t f g: mor x):
+  $ (⟦ x / t ⟧ (f ∘ g)) = (⟦ x / t ⟧ f) ∘ (⟦ x / t ⟧ g) $;
+--| @rewrite
+axiom sb_m_dom {x: mor} (t f: mor x):
+  $ (⟦ x / t ⟧ dom f) = dom (⟦ x / t ⟧ f) $;
+--| @rewrite
+axiom sb_m_cod {x: mor} (t f: mor x):
+  $ (⟦ x / t ⟧ cod f) = cod (⟦ x / t ⟧ f) $;
+--| @rewrite
+axiom sb_m_prod {x: mor} (t f g: mor x):
+  $ (⟦ x / t ⟧ (f × g)) = (⟦ x / t ⟧ f) × (⟦ x / t ⟧ g) $;
+--| @rewrite
+axiom sb_m_pair {x: mor} (t f g: mor x):
+  $ (⟦ x / t ⟧ ⟨ f ; g ⟩) = ⟨ ⟦ x / t ⟧ f ; ⟦ x / t ⟧ g ⟩ $;
+--| @rewrite
+axiom sb_f_eq {x: mor} (t f g: mor x):
+  $ [x/t] (f = g) ↔ (⟦ x / t ⟧ f) = (⟦ x / t ⟧ g) $;
+--| @rewrite
+axiom sb_f_im {x: mor} (t: mor x) (p q: wff x):
+  $ [x/t] (p → q) ↔ ([x/t] p → [x/t] q) $;
+--| @rewrite
+axiom sb_f_an {x: mor} (t: mor x) (p q: wff x):
+  $ [x/t] (p ∧ q) ↔ ([x/t] p ∧ [x/t] q) $;
+--| @rewrite
+axiom sb_f_not {x: mor} (t: mor x) (p: wff x):
+  $ [x/t] (¬ p) ↔ ¬ [x/t] p $;
+--| @rewrite
+axiom sb_f_all {x y: mor} (t: mor x) (p: wff x y):
+  $ [x/t] ∀ y p ↔ ∀ y [x/t] p $;
+--| @rewrite
+axiom sb_f_ex {x y: mor} (t: mor x) (p: wff x y):
+  $ [x/t] ∃ y p ↔ ∃ y [x/t] p $;
+--| @rewrite
+axiom sb_f_id {x: mor} (p: wff x): $ [x/x] p ↔ p $;
+--| @rewrite
+axiom sb_f_irrel {x: mor} (t: mor x) (p: wff): $ [x/t] p ↔ p $;
+
+--| @congr
+axiom sb_m_congr {x: mor} (t u f g: mor x):
+  $ t = u $ > $ f = g $ > $ (⟦ x / t ⟧ f) = (⟦ x / u ⟧ g) $;
+--| @congr
+axiom sb_f_congr {x: mor} (t u: mor x) (p q: wff x):
+  $ t = u $ > $ p ↔ q $ > $ [x/t] p ↔ [x/u] q $;
+
+--| @alpha x y
+axiom all_alpha {x y: mor} (p: wff x):
+  $ ∀ x p ↔ ∀ y ([x/y] p) $;
+--| @alpha x y
+axiom ex_alpha {x y: mor} (p: wff x):
+  $ ∃ x p ↔ ∃ y ([x/y] p) $;
+
+-- --------------------------------------------------------------------------
+-- Intuitionistic natural deduction
+-- --------------------------------------------------------------------------
+
+-- Equality of arrows, in a context.
+--| @relation mor eq eq_refl eq_trans eq_sym _
+axiom eq_refl (G: ctx) (f: mor): $ G ⊢ f = f $;
+axiom eq_trans (G: ctx) (f g h: mor):
+  $ G ⊢ f = g $ > $ G ⊢ g = h $ > $ G ⊢ f = h $;
+axiom eq_sym (G: ctx) (f g: mor): $ G ⊢ f = g $ > $ G ⊢ g = f $;
+
+--| @congr
+axiom comp_eq (G: ctx) (f g h k: mor):
+  $ G ⊢ f = g $ > $ G ⊢ h = k $ > $ G ⊢ f ∘ h = g ∘ k $;
+--| @congr
+axiom dom_eq (G: ctx) (f g: mor): $ G ⊢ f = g $ > $ G ⊢ dom f = dom g $;
+--| @congr
+axiom cod_eq (G: ctx) (f g: mor): $ G ⊢ f = g $ > $ G ⊢ cod f = cod g $;
+--| @congr
+axiom prod_eq (G: ctx) (f g h k: mor):
+  $ G ⊢ f = g $ > $ G ⊢ h = k $ > $ G ⊢ f × h = g × k $;
+--| @congr
+axiom pair_eq (G: ctx) (f g h k: mor):
+  $ G ⊢ f = g $ > $ G ⊢ h = k $ > $ G ⊢ ⟨ f ; h ⟩ = ⟨ g ; k ⟩ $;
+
+--| @conversion hypothesis
+axiom ax (G: ctx) (p: wff): $ G , p ⊢ p $;
+
+--| @conversion weaken
+axiom weaken (G H: ctx) (p: wff): $ G ⊢ p $ > $ G , H ⊢ p $;
+
+axiom imp_intro (G: ctx) (p q: wff):
+  $ G , p ⊢ q $ > $ G ⊢ p → q $;
+axiom imp_elim (G H: ctx) (p q: wff):
+  $ G ⊢ p → q $ > $ H ⊢ p $ > $ G , H ⊢ q $;
+axiom and_intro (G H: ctx) (p q: wff):
+  $ G ⊢ p $ > $ H ⊢ q $ > $ G , H ⊢ p ∧ q $;
+axiom and_left (G: ctx) (p q: wff): $ G ⊢ p ∧ q $ > $ G ⊢ p $;
+axiom and_right (G: ctx) (p q: wff): $ G ⊢ p ∧ q $ > $ G ⊢ q $;
+axiom not_intro (G: ctx) (p: wff): $ G , p ⊢ ⊥ $ > $ G ⊢ ¬ p $;
+axiom not_elim (G H: ctx) (p: wff):
+  $ G ⊢ ¬ p $ > $ H ⊢ p $ > $ G , H ⊢ ⊥ $;
+
+--| @freshen G x
+axiom all_intro (G: ctx) {x: mor} (p: wff x):
+  $ G ⊢ p $ > $ G ⊢ ∀ x p $;
+
+--| @view {x:mor}(G:ctx x)(t:mor x)(p:wff x)(q:wff): $ G ⊢ ∀ x p $ > $ G ⊢ q $
+--| @recover t q p x
+axiom all_elim {x: mor} (G: ctx x) (t: mor x) (p: wff x):
+  $ G ⊢ ∀ x p $ > $ G ⊢ [x/t] p $;
+
+--| @view {x:mor}(G:ctx)(t:mor x)(p:wff x)(q:wff): $ G ⊢ q $ > $ G ⊢ ∃ x p $
+--| @recover t q p x
+--| @freshen G x
+axiom ex_intro {x: mor} (G: ctx) (t: mor x) (p: wff x):
+  $ G ⊢ [x/t] p $ > $ G ⊢ ∃ x p $;
+
+--| @freshen H x
+--| @freshen c x
+axiom ex_elim {x: mor} (G: ctx x) (H: ctx) (p: wff x) (c: wff):
+  $ G ⊢ ∃ x p $ > $ H , p ⊢ c $ > $ G , H ⊢ c $;
+
+-- --------------------------------------------------------------------------
+-- Categories with products
+-- --------------------------------------------------------------------------
+
+--| @rewrite
+--| @conversion both
+axiom assoc (f g h: mor): $ (f ∘ g) ∘ h = f ∘ (g ∘ h) $;
+
+--| @rewrite
+--| @conversion ltr
+axiom unit_dom (f: mor): $ f ∘ dom f = f $;
+
+--| @rewrite
+--| @conversion ltr
+axiom unit_cod (f: mor): $ cod f ∘ f = f $;
+
+--| @rewrite
+--| @conversion ltr
+axiom dom_dom (f: mor): $ dom dom f = dom f $;
+
+--| @rewrite
+--| @conversion ltr
+axiom cod_dom (f: mor): $ cod dom f = dom f $;
+
+--| @rewrite
+--| @conversion ltr
+axiom dom_cod (f: mor): $ dom cod f = cod f $;
+
+--| @rewrite
+--| @conversion ltr
+axiom cod_cod (f: mor): $ cod cod f = cod f $;
+
+axiom dom_comp (G: ctx) (f g: mor):
+  $ G ⊢ dom f = cod g $ > $ G ⊢ dom (f ∘ g) = dom g $;
+
+axiom cod_comp (G: ctx) (f g: mor):
+  $ G ⊢ dom f = cod g $ > $ G ⊢ cod (f ∘ g) = cod f $;
+
+-- A pairing ⟨f; g⟩ of arrows with a common source goes into the product
+-- of their targets ...
+axiom dom_pair (G: ctx) (f g: mor):
+  $ G ⊢ dom f = dom g $ > $ G ⊢ dom ⟨ f ; g ⟩ = dom f $;
+
+axiom cod_pair (G: ctx) (f g: mor):
+  $ G ⊢ dom f = dom g $ > $ G ⊢ cod ⟨ f ; g ⟩ = cod f × cod g $;
+
+-- ... and is natural in that source.
+--| @rewrite
+--| @conversion ltr
+axiom pair_comp (f g h: mor): $ ⟨ f ; g ⟩ ∘ h = ⟨ f ∘ h ; g ∘ h ⟩ $;
+
+-- --------------------------------------------------------------------------
+-- Arrows and points
+-- --------------------------------------------------------------------------
+
+-- f is an arrow from A to B.
+def hom (f A B: mor): wff = $ dom f = A ∧ cod f = B $;
+
+-- x is a point of A: an arrow from the terminal object to A.
+def pt (x A: mor): wff = $ hom x one A $;
+infixl pt: $∈$ prec 50;
+
+--| @congr
+theorem hom_congr (f g A B C D: mor):
+  $ f = g $ > $ A = B $ > $ C = D $ > $ hom f A C ↔ hom g B D $;
+
+--| @congr
+theorem pt_congr (f g A B: mor): $ f = g $ > $ A = B $ > $ f ∈ A ↔ g ∈ B $;
+
+--| @rewrite
+theorem sb_f_hom {x: mor} (t f A B: mor x):
+  $ [x/t] hom f A B ↔ hom (⟦ x / t ⟧ f) (⟦ x / t ⟧ A) (⟦ x / t ⟧ B) $;
+
+--| @rewrite
+theorem sb_f_pt {x: mor} (t f A: mor x):
+  $ [x/t] (f ∈ A) ↔ (⟦ x / t ⟧ f) ∈ (⟦ x / t ⟧ A) $;
+
+-- Arrows compose ...
+theorem comp_hom (G: ctx) (f g A B C: mor):
+  $ G ⊢ hom f B C $ > $ G ⊢ hom g A B $ > $ G ⊢ hom (f ∘ g) A C $;
+
+-- ... and pair.
+theorem pair_hom (G: ctx) (f g A B C: mor):
+  $ G ⊢ hom f A B $ > $ G ⊢ hom g A C $ > $ G ⊢ hom ⟨ f ; g ⟩ A (B × C) $;
+
+-- An object is its own identity arrow.
+def ob (A: mor): wff = $ dom A = A $;
+
+theorem ob_hom (G: ctx) (A: mor): $ G ⊢ ob A $ > $ G ⊢ hom A A A $;
+
+-- --------------------------------------------------------------------------
+-- Lawvere's fixed-point theorem
+-- --------------------------------------------------------------------------
+
+-- The point a of A names g through f : A × A → B: f ∘ ⟨x; a⟩ = g ∘ x at
+-- every point x of A.
+def name (f g a A: mor) {.x: mor}: wff =
+  $ a ∈ A ∧ ∀ x (x ∈ A → f ∘ ⟨ x ; a ⟩ = g ∘ x) $;
+
+--| @congr
+theorem name_congr (f g h k a b A B: mor):
+  $ f = g $ > $ h = k $ > $ a = b $ > $ A = B $ > $ name f h a A ↔ name g k b B $;
+
+--| @rewrite
+theorem sb_f_name {x: mor} (t f g a A: mor x):
+  $ [x/t] name f g a A ↔
+    name (⟦ x / t ⟧ f) (⟦ x / t ⟧ g) (⟦ x / t ⟧ a) (⟦ x / t ⟧ A) $;
+
+theorem name_pt (G: ctx) (f g a A: mor): $ G ⊢ name f g a A $ > $ G ⊢ a ∈ A $;
+
+theorem name_at (G: ctx) (f g a x A: mor):
+  $ G ⊢ name f g a A $ > $ G ⊢ x ∈ A $ > $ G ⊢ f ∘ ⟨ x ; a ⟩ = g ∘ x $;
+
+-- f names every arrow A → B. (Lawvere calls f weakly point-surjective.)
+def names (f A B: mor) {.g .a: mor}: wff =
+  $ ∀ g (hom g A B → ∃ a name f g a A) $;
+
+-- Every arrow B → B has a fixed point.
+def fixed (B: mor) {.t .y: mor}: wff =
+  $ ∀ t (hom t B B → ∃ y (y ∈ B ∧ t ∘ y = y)) $;
+
+-- The diagonal argument: if a names t ∘ f ∘ ⟨A; A⟩, then f ∘ ⟨a; a⟩ is a
+-- fixed point of t.
+theorem diagonal (G: ctx) (f t a A B: mor):
+  $ G ⊢ hom f (A × A) B $ > $ G ⊢ name f (t ∘ f ∘ ⟨ A ; A ⟩) a A $ >
+  $ G ⊢ f ∘ ⟨ a ; a ⟩ ∈ B ∧ t ∘ f ∘ ⟨ a ; a ⟩ = f ∘ ⟨ a ; a ⟩ $;
+
+theorem lawvere (G: ctx) (f A B: mor):
+  $ G ⊢ ob A $ > $ G ⊢ hom f (A × A) B $ > $ G ⊢ names f A B $ >
+  $ G ⊢ fixed B $;
+
+-- --------------------------------------------------------------------------
+-- Cantor's theorem
+-- --------------------------------------------------------------------------
+
+-- Truth values, and negation, which has no fixed point.
+term omega: mor;
+notation omega: mor = ($Ω$:max);
+term neg: mor;
+
+axiom neg_hom (G: ctx): $ G ⊢ hom neg Ω Ω $;
+axiom neg_moves (G: ctx) (y: mor): $ G ⊢ y ∈ Ω $ > $ G ⊢ ¬ neg ∘ y = y $;
+
+-- So no f : A × A → Ω names every predicate on A.
+theorem cantor (G: ctx) (f A: mor):
+  $ G ⊢ ob A $ > $ G ⊢ hom f (A × A) Ω $ > $ G ⊢ ¬ names f A Ω $;
