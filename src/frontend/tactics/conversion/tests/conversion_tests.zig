@@ -1501,6 +1501,57 @@ test "conversion? bounds a carry-rule splice flood to an honest capped miss" {
     );
 }
 
+test "conversion? explains an idempotence step over two different sums of one class" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // `p + p = p` matches `a + x + (a + y)` with `p := b`: `a + x` and
+    // `a + y` are both in `b`'s class, though `x` and `y` are not one.
+    // The rule instance shows one term twice, which the flat sum cannot;
+    // the match regroups the second copy into a member, and the chain
+    // brings it over to the first before the step. It used to be an
+    // unexplainable edge, and this goal has no other join.
+    const mm0_src =
+        \\delimiter $ ( ) $;
+        \\provable sort wff;
+        \\sort prog;
+        \\term a: prog;
+        \\term b: prog;
+        \\term x: prog;
+        \\term y: prog;
+        \\term plus (p q: prog): prog;
+        \\infixl plus: $+$ prec 40;
+        \\term eq (p q: prog): wff;
+        \\infixl eq: $=$ prec 20;
+        \\--| @relation prog eq eq_refl eq_trans eq_symm _
+        \\axiom eq_refl (p: prog): $ p = p $;
+        \\axiom eq_trans (p q r: prog): $ p = q $ > $ q = r $ > $ p = r $;
+        \\axiom eq_symm (p q: prog): $ p = q $ > $ q = p $;
+        \\--| @congr
+        \\axiom plus_congr (a b c d: prog): $ a = b $ > $ c = d $ > $ a + c = b + d $;
+        \\--| @conversion assoc
+        \\axiom plus_assoc (p q r: prog): $ (p + q) + r = p + (q + r) $;
+        \\--| @conversion comm
+        \\axiom plus_comm (p q: prog): $ p + q = q + p $;
+        \\--| @conversion ltr
+        \\axiom plus_idem (p: prog): $ p + p = p $;
+        \\theorem two_ways: $ a + x = b $ > $ a + y = b $ > $ a + x + (a + y) = b $;
+    ;
+    const proof_src =
+        \\two_ways
+        \\--------
+        \\goal: $ a + x + (a + y) = b $ by conversion?
+        \\
+    ;
+
+    var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
+    defer found.deinit();
+    try std.testing.expectEqual(types.SearchStatus.found, found.status);
+    const replacement = found.items[0].replacement;
+    try std.testing.expect(std.mem.indexOf(u8, replacement, "by plus_idem") != null);
+
+    try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
+}
+
 test "conversion? crosses a bare-binder rewrite recorded at a bag of another class" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

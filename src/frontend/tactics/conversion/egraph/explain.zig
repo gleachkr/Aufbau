@@ -2214,7 +2214,7 @@ pub const ExplainCtx = struct {
     /// (`ring_tests`).
     fn bareBinderSide(
         self: *ExplainCtx,
-        node_id: ENodeId,
+        head: u32,
         binder: usize,
         subst: []const ?Child,
         binder_masks: []const u32,
@@ -2224,7 +2224,6 @@ pub const ExplainCtx = struct {
             subst,
             binder_masks,
         )) orelse return null;
-        const head = self.eg.nodes.items[node_id].node.bag.term_id;
         const matched: []const u32 = switch (self.eg.nodes.items[term.node].node) {
             .bag => |bag| if (bag.term_id == head) blk: {
                 const all = try self.allocator().alloc(u32, term.children.len);
@@ -2254,7 +2253,12 @@ pub const ExplainCtx = struct {
     ) error{OutOfMemory}!?RenderedBag {
         if (has_extension) return null;
         return switch (pattern) {
-            .binder => |b| try self.bareBinderSide(node_id, b, subst, binder_masks),
+            .binder => |b| try self.bareBinderSide(
+                self.eg.nodes.items[node_id].node.bag.term_id,
+                b,
+                subst,
+                binder_masks,
+            ),
             .app => null,
         };
     }
@@ -2439,9 +2443,14 @@ pub const ExplainCtx = struct {
                     try self.extensionOf(rhs, matched_after),
                 );
                 if (!agree and !has_extension) {
+                    // The step's head: an endpoint that is no bag (the
+                    // binding's creating node) has none of its own.
+                    const head = self.eg.nodes.items[
+                        if (before_is_bag) before_node else after_node
+                    ].node.bag.term_id;
                     if (pattern_out == .binder) {
                         const side = (try self.bareBinderSide(
-                            after_node,
+                            head,
                             pattern_out.binder,
                             subst,
                             binder_masks,
@@ -2450,7 +2459,7 @@ pub const ExplainCtx = struct {
                         matched_after = side.matched;
                     } else if (pattern_in == .binder) {
                         const side = (try self.bareBinderSide(
-                            before_node,
+                            head,
                             pattern_in.binder,
                             subst,
                             binder_masks,

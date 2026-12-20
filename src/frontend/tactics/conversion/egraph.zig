@@ -336,6 +336,12 @@ pub const SubBagClaim = struct {
     node: ENodeId,
 };
 
+/// The sorted member roots one copy of a binder covers in a bag.
+const BinderCopy = struct {
+    binder: usize,
+    roots: []const EClassId,
+};
+
 /// Does `binder_idx` occur in `pattern` at a position that does NOT splice
 /// into an enclosing `term_id` bag? Positions on the same-head binary spine
 /// (starting `spliceable`) flatten away under bag interning; any other
@@ -361,6 +367,21 @@ fn binderOccursStructurally(
             return false;
         },
     }
+}
+
+/// Does `binder_idx` stand as a member of `pattern`'s same-head binary
+/// spine over `term_id`, the positions bag interning lays flat?
+fn binderOnSpine(pattern: TemplateExpr, term_id: u32, binder_idx: usize) bool {
+    const app = switch (pattern) {
+        .binder => return false,
+        .app => |app| app,
+    };
+    if (app.term_id != term_id or app.args.len != 2) return false;
+    for (app.args) |arg| switch (arg) {
+        .binder => |b| if (b == binder_idx) return true,
+        .app => if (binderOnSpine(arg, term_id, binder_idx)) return true,
+    };
+    return false;
 }
 
 pub fn justEndpoints(just: Justification) struct { a: ENodeId, b: ENodeId } {
@@ -732,6 +753,11 @@ pub const EGraph = struct {
     /// Sub-bag claims of the bag assignment in progress (pushed and
     /// popped by `assignSubBagMember`); reset per `matchRuleBag` call.
     subbag_stack: std.ArrayListUnmanaged(SubBagClaim) = .empty,
+    /// The members the first multi-member copy of a binder took in the
+    /// bag assignment in progress, by root (pushed and popped by
+    /// `applyBinderSubset` and `assignPreboundBinder`); reset per
+    /// `matchRuleBag` call.
+    copy_stack: std.ArrayListUnmanaged(BinderCopy) = .empty,
     /// The members a bare-binder target took in the bag assignment in
     /// progress, when it took several (set and restored by
     /// `applyBinderSubset`); see `Match.landing`.
@@ -2484,6 +2510,7 @@ pub const EGraph = struct {
                 anchor,
                 rules[m.rule_slot].match_side,
                 rules[m.rule_slot].target_side.binder,
+                m.subst,
             ) orelse if (m.landing.len != 0)
                 // Matched over a bag: the bag over the members the
                 // binder took.
@@ -2528,36 +2555,54 @@ pub const EGraph = struct {
 
     /// The node standing where `pattern` first has `binder`, reading
     /// `node_id` as it was first built: each class below it by its
-    /// creating node. Null when the node was not built in the pattern's
-    /// shape that far.
+    /// creating node. A bag lays the pattern's same-head spine flat, so a
+    /// binder on that spine stands at the member it took: the one in the
+    /// binding's class (a binder that took several members has no such
+    /// member). Null when the node was not built in the pattern's shape
+    /// that far.
     fn bornBinding(
         self: *const EGraph,
         node_id: ENodeId,
         pattern: TemplateExpr,
         binder: usize,
+        subst: []const ?Child,
     ) ?ENodeId {
         const pattern_app = switch (pattern) {
             .binder => |b| return if (b == binder) node_id else null,
             .app => |app| app,
         };
-        const born = switch (self.nodes.items[node_id].born) {
-            .app => |app| app,
-            .leaf, .bag => return null,
-        };
-        if (born.term_id != pattern_app.term_id) return null;
-        if (born.children.len != pattern_app.args.len) return null;
-        for (pattern_app.args, born.children) |arg, child| {
-            const class = switch (child) {
-                .class => |class| class,
-                .bound => continue,
-            };
-            if (self.bornBinding(
-                self.class_node.items[class],
-                arg,
-                binder,
-            )) |found| return found;
+        switch (self.nodes.items[node_id].born) {
+            .leaf => return null,
+            .bag => |born| {
+                if (born.term_id != pattern_app.term_id) return null;
+                if (!binderOnSpine(pattern, born.term_id, binder)) return null;
+                const want = switch (subst[binder] orelse return null) {
+                    .class => |class| self.find(class),
+                    .bound => return null,
+                };
+                for (born.members) |member| {
+                    if (self.find(member) == want) return self.class_node.items[member];
+                }
+                return null;
+            },
+            .app => |born| {
+                if (born.term_id != pattern_app.term_id) return null;
+                if (born.children.len != pattern_app.args.len) return null;
+                for (pattern_app.args, born.children) |arg, child| {
+                    const class = switch (child) {
+                        .class => |class| class,
+                        .bound => continue,
+                    };
+                    if (self.bornBinding(
+                        self.class_node.items[class],
+                        arg,
+                        binder,
+                        subst,
+                    )) |found| return found;
+                }
+                return null;
+            },
         }
-        return null;
     }
 
     /// The nested twin a sub-bag match anchors on: `flat_id`'s members
@@ -3837,6 +3882,7 @@ pub const EGraph = struct {
         self.ac_active_target = rule.target_side;
         defer self.ac_active_target = null;
         self.subbag_stack.clearRetainingCapacity();
+        self.copy_stack.clearRetainingCapacity();
         self.match_bag = root_node;
         defer self.match_bag = null;
         var pattern_members: std.ArrayListUnmanaged(TemplateExpr) = .empty;
@@ -4200,6 +4246,30 @@ pub const EGraph = struct {
                 return;
             }
             self.ac_budget_remaining -= 1;
+            // The rule instance shows every copy of the binder as one
+            // term. A copy over other members than the binder's first
+            // multi-member copy is another bag of the class (`1 + x` and
+            // `1 + y` with `x`, `y` apart): the matched node cannot show
+            // the instance, so the claim regroups into one member of the
+            // node's nested twin, as a dissolved member's does.
+            const roots = try self.sortedRoots(scratch, sub.members);
+            const copied = self.copy_stack.items.len;
+            const claimed = self.subbag_stack.items.len;
+            defer self.copy_stack.shrinkRetainingCapacity(copied);
+            defer self.subbag_stack.shrinkRetainingCapacity(claimed);
+            if (self.firstCopy(binder_idx)) |first| {
+                if (allow_extension and !std.mem.eql(EClassId, first, roots)) {
+                    try self.subbag_stack.append(self.allocator, .{
+                        .class = self.find(class),
+                        .node = node_id,
+                    });
+                }
+            } else {
+                try self.copy_stack.append(self.allocator, .{
+                    .binder = binder_idx,
+                    .roots = roots,
+                });
+            }
             try self.applyBinderSubset(
                 bag,
                 pattern_members,
@@ -4450,6 +4520,26 @@ pub const EGraph = struct {
         }
     }
 
+    /// The member roots of `binder`'s first multi-member copy in the bag
+    /// assignment in progress; null before it has one.
+    fn firstCopy(self: *const EGraph, binder: usize) ?[]const EClassId {
+        for (self.copy_stack.items) |copy| {
+            if (copy.binder == binder) return copy.roots;
+        }
+        return null;
+    }
+
+    fn sortedRoots(
+        self: *const EGraph,
+        scratch: std.mem.Allocator,
+        members: []const EClassId,
+    ) ![]const EClassId {
+        const roots = try scratch.alloc(EClassId, members.len);
+        for (members, roots) |member, *root| root.* = self.find(member);
+        std.mem.sort(EClassId, roots, {}, std.sort.asc(EClassId));
+        return roots;
+    }
+
     /// Bind one binder member to the chosen sub-multiset: the member's
     /// class for a singleton, a lazily-materialized sub-bag class
     /// otherwise. Continues the assignment on success.
@@ -4500,6 +4590,16 @@ pub const EGraph = struct {
         } else {
             subst[binder_idx] = self.normalizeBinding(binding);
             defer subst[binder_idx] = null;
+            const copied = self.copy_stack.items.len;
+            defer self.copy_stack.shrinkRetainingCapacity(copied);
+            if (chosen.len > 1) {
+                const members = try scratch.alloc(EClassId, chosen.len);
+                for (chosen, 0..) |member_idx, i| members[i] = bag.members[member_idx];
+                try self.copy_stack.append(self.allocator, .{
+                    .binder = binder_idx,
+                    .roots = try self.sortedRoots(scratch, members),
+                });
+            }
             const saved_landing = self.ac_landing;
             defer self.ac_landing = saved_landing;
             if (allow_extension and chosen.len > 1) {

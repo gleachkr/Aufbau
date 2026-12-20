@@ -402,6 +402,55 @@ test "conditional @conversion: premise-bound binder is rejected at enrollment" {
     );
 }
 
+test "conditional @conversion: a bare-variable target over a sum lands on the member it took" {
+    if (!conditional_rules_enrolled) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // `absorb` fires on the goal sum `g a b + c` and writes the member
+    // `c`. With `c = d + e` known, `c`'s class was made by that sum; the
+    // step used to land there, and the chain went the long way round
+    // through `d + e`. It lands on `c` itself, the member it matched.
+    const mm0_src =
+        \\delimiter $ ( ) $;
+        \\provable sort wff;
+        \\sort prog;
+        \\term plus (p q: prog): prog;
+        \\infixl plus: $+$ prec 40;
+        \\term g (p q: prog): prog;
+        \\term eq (p q: prog): wff;
+        \\infixl eq: $=$ prec 20;
+        \\--| @relation prog eq eq_refl eq_trans eq_symm _
+        \\axiom eq_refl (p: prog): $ p = p $;
+        \\axiom eq_trans (p q r: prog): $ p = q $ > $ q = r $ > $ p = r $;
+        \\axiom eq_symm (p q: prog): $ p = q $ > $ q = p $;
+        \\--| @congr
+        \\axiom plus_congr (a b c d: prog): $ a = b $ > $ c = d $ > $ a + c = b + d $;
+        \\--| @congr
+        \\axiom g_congr (a b c d: prog): $ a = b $ > $ c = d $ > $ g a c = g b d $;
+        \\--| @conversion assoc
+        \\axiom plus_assoc (p q r: prog): $ (p + q) + r = p + (q + r) $;
+        \\--| @conversion comm
+        \\axiom plus_comm (p q: prog): $ p + q = q + p $;
+        \\--| @conversion ltr
+        \\axiom absorb (a b c: prog): $ a + b + c = c $ > $ g a b + c = c $;
+        \\theorem absorb_member (a b c d e: prog) (h: $ a + b + c = c $) (h2: $ c = d + e $):
+        \\  $ g a b + c = c $;
+    ;
+    const proof_src =
+        \\absorb_member
+        \\-------------
+        \\goal: $ g a b + c = c $ by conversion?
+        \\
+    ;
+    var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
+    defer found.deinit();
+    try std.testing.expectEqual(types.SearchStatus.found, found.status);
+    const replacement = found.items[0].replacement;
+    try std.testing.expect(contains(replacement, "absorb [#1]"));
+    try std.testing.expect(!contains(replacement, "eq_trans"));
+    try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
+}
+
 test "conditional @conversion: equational premise stated in the rule's shape under an AC sum" {
     if (!conditional_rules_enrolled) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
