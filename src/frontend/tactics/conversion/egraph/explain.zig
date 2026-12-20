@@ -20,6 +20,7 @@ const Restriction = eg_mod.Restriction;
 const BlockedLift = eg_mod.BlockedLift;
 const Justification = eg_mod.Justification;
 const SpliceJust = eg_mod.SpliceJust;
+const RegroupJust = eg_mod.RegroupJust;
 const SpliceExpansion = eg_mod.SpliceExpansion;
 const PremiseJust = eg_mod.PremiseJust;
 const justEndpoints = eg_mod.justEndpoints;
@@ -326,6 +327,10 @@ pub const ExplainOptions = struct {
     max_steps: usize = 512,
     /// How deep proofs within proofs may go.
     max_depth: usize = 64,
+    /// Bag heads whose repeated members a proof line may drop: the
+    /// checker reads lines modulo an idempotence law for them (see
+    /// `regroupEdges`).
+    repeats_absorbed: []const u32 = &.{},
 };
 
 const Traversed = struct {
@@ -386,6 +391,8 @@ pub const ExplainCtx = struct {
     /// Lazily computed per-rule-slot single-orientation flags; see
     /// `ruleDirected`.
     rule_directed: ?[]const bool = null,
+    /// Lazily built index for `regroupEdges`.
+    regroups: ?Regroups = null,
     /// Each term's size, counted once: terms share their parts, so a
     /// term counted as a tree could cost its size many times over.
     sizes: std.AutoHashMapUnmanaged(*const Term, usize) = .{},
@@ -1191,7 +1198,7 @@ pub const ExplainCtx = struct {
     /// Everything else is plain route length.
     fn edgeCost(self: *ExplainCtx, re: RouteEdge) error{OutOfMemory}!usize {
         return switch (re.just) {
-            .congruence, .splice => 1,
+            .congruence, .splice, .regroup => 1,
             .pool_equation, .image => 2,
             .rule => |r| blk: {
                 const directed = try self.ruleDirected();
@@ -1242,6 +1249,188 @@ pub const ExplainCtx = struct {
         }
     };
 
+    /// The bags of the graph as `regroupEdges` reads them.
+    const Regroups = struct {
+        /// Per node: a bag's member classes as it was built, sorted;
+        /// empty for other nodes.
+        born: []const []const EClassId,
+        /// Bag nodes by class.
+        by_class: std.AutoHashMapUnmanaged(EClassId, std.ArrayListUnmanaged(ENodeId)) = .{},
+        /// Bag nodes by `setKey` of their head and built member classes.
+        by_set: std.AutoHashMapUnmanaged(u64, std.ArrayListUnmanaged(ENodeId)) = .{},
+        /// Per class and head: the bags a member of that class may be
+        /// written as (see `viasOf`).
+        vias: std.AutoHashMapUnmanaged(ViaKey, []const ENodeId) = .{},
+        /// Per node: its regroup edges, once asked for.
+        edges: std.AutoHashMapUnmanaged(ENodeId, []const RouteEdge) = .{},
+    };
+
+    const ViaKey = struct { class: EClassId, head: u32 };
+
+    fn regroupIndex(self: *ExplainCtx) error{OutOfMemory}!*Regroups {
+        if (self.regroups == null) {
+            const alloc = self.allocator();
+            const nodes = self.eg.nodes.items;
+            const born = try alloc.alloc([]const EClassId, nodes.len);
+            var index: Regroups = .{ .born = born };
+            for (nodes, born, 0..) |stored, *slot, idx| {
+                slot.* = &.{};
+                if (stored.born != .bag) continue;
+                const bag = stored.born.bag;
+                const sorted = try alloc.dupe(EClassId, bag.members);
+                std.mem.sort(EClassId, sorted, {}, std.sort.asc(EClassId));
+                slot.* = sorted;
+                const by_class = try index.by_class.getOrPut(alloc, self.eg.find(stored.class));
+                if (!by_class.found_existing) by_class.value_ptr.* = .empty;
+                try by_class.value_ptr.append(alloc, @intCast(idx));
+                const by_set = try index.by_set.getOrPut(alloc, setKey(bag.term_id, sorted));
+                if (!by_set.found_existing) by_set.value_ptr.* = .empty;
+                try by_set.value_ptr.append(alloc, @intCast(idx));
+            }
+            self.regroups = index;
+        }
+        return &self.regroups.?;
+    }
+
+    /// A head and a sorted list of classes taken as a set (repeats count
+    /// once).
+    fn setKey(head: u32, classes: []const EClassId) u64 {
+        var h = std.hash.Wyhash.init(0);
+        std.hash.autoHash(&h, head);
+        var prev: ?EClassId = null;
+        for (classes) |c| {
+            if (prev != null and prev.? == c) continue;
+            std.hash.autoHash(&h, c);
+            prev = c;
+        }
+        return h.final();
+    }
+
+    /// Whether two sorted lists of classes hold the same classes,
+    /// repeats aside.
+    fn sameClassSet(a: []const EClassId, b: []const EClassId) bool {
+        var i: usize = 0;
+        var j: usize = 0;
+        while (i < a.len or j < b.len) {
+            if (i == a.len or j == b.len) return false;
+            if (a[i] != b[j]) return false;
+            const v = a[i];
+            while (i < a.len and a[i] == v) i += 1;
+            while (j < b.len and b[j] == v) j += 1;
+        }
+        return true;
+    }
+
+    /// `classes` with one `drop` taken out and `add` merged in, sorted,
+    /// into `out` (of length `classes.len - 1 + add.len`).
+    fn regroupedClasses(out: []EClassId, classes: []const EClassId, drop: EClassId, add: []const EClassId) void {
+        var i: usize = 0;
+        var j: usize = 0;
+        var dropped = false;
+        for (out) |*slot| {
+            if (!dropped and i < classes.len and classes[i] == drop) {
+                dropped = true;
+                i += 1;
+            }
+            if (j == add.len or (i < classes.len and classes[i] <= add[j])) {
+                slot.* = classes[i];
+                i += 1;
+            } else {
+                slot.* = add[j];
+                j += 1;
+            }
+        }
+    }
+
+    /// The bags of `class` under `head` that a member of `class` may be
+    /// written as. A bag holding `class` itself is left out: written as
+    /// it, the member only grows the sum.
+    fn viasOf(self: *ExplainCtx, class: EClassId, head: u32) error{OutOfMemory}![]const ENodeId {
+        const index = try self.regroupIndex();
+        const key: ViaKey = .{ .class = class, .head = head };
+        if (index.vias.get(key)) |known| return known;
+        const alloc = self.allocator();
+        var vias: std.ArrayListUnmanaged(ENodeId) = .empty;
+        if (index.by_class.get(class)) |bags| for (bags.items) |via| {
+            if (self.eg.nodes.items[via].born.bag.term_id != head) continue;
+            const holds_class = for (index.born[via]) |member| {
+                if (self.eg.find(member) == class) break true;
+            } else false;
+            if (!holds_class) try vias.append(alloc, via);
+        };
+        try index.vias.put(alloc, key, vias.items);
+        return vias.items;
+    }
+
+    /// The regroup edges out of bag `node`: one of its members written as
+    /// a same-head bag of that member's class (`via`) leaves flat members
+    /// of the classes another bag `to` was built over, with repeats the
+    /// checker drops (`ExplainOptions.repeats_absorbed`). The two sides
+    /// are then one term up to the head's laws, so crossing the edge
+    /// explains the member as `via` and writes one rearrangement
+    /// (`processRegroup`): it rests on the member's join with `via`
+    /// alone, and is usable from just after it. The graph
+    /// records no such edge: a splice expands a member through one sum
+    /// of its class only (`bag_node_index`), so a sum reached by
+    /// expanding through any other is joined, if at all, by a detour.
+    /// A regroup to the same multiset is not offered: its price leaves
+    /// out explaining the member as `via`, and routes through such
+    /// edges came out longer.
+    fn regroupEdges(self: *ExplainCtx, node: ENodeId) error{OutOfMemory}![]const RouteEdge {
+        const index = try self.regroupIndex();
+        if (index.edges.get(node)) |known| return known;
+        const alloc = self.allocator();
+        // One edge per target, the earliest usable.
+        var best: std.AutoArrayHashMapUnmanaged(ENodeId, RouteEdge) = .{};
+        const stored = self.eg.nodes.items[node];
+        if (stored.born == .bag and
+            std.mem.indexOfScalar(u32, self.opts.repeats_absorbed, stored.born.bag.term_id) != null)
+        {
+            const head = stored.born.bag.term_id;
+            const sorted = index.born[node];
+            const born = try self.history.bagMembers(node);
+            const class_node = self.eg.class_node.items;
+            var flat: std.ArrayListUnmanaged(EClassId) = .empty;
+            for (born, 0..) |member, i| {
+                // A repeated member gives the same edges again.
+                if (std.mem.indexOfScalar(EClassId, born[0..i], member) != null) continue;
+                for (try self.viasOf(self.eg.find(member), head)) |via| {
+                    if (via == node) continue;
+                    const via_born = index.born[via];
+                    try flat.resize(alloc, sorted.len - 1 + via_born.len);
+                    regroupedClasses(flat.items, sorted, member, via_born);
+                    const targets = index.by_set.get(setKey(head, flat.items)) orelse continue;
+                    // Usable only after the join it rests on, never while
+                    // explaining that join.
+                    const age = (self.history.joinAge(via, class_node[member]) orelse 0) + 1;
+                    for (targets.items) |to| {
+                        if (to == node) continue;
+                        if (self.eg.nodes.items[to].born.bag.term_id != head) continue;
+                        const to_born = index.born[to];
+                        if (!sameClassSet(flat.items, to_born)) continue;
+                        if (std.mem.eql(EClassId, flat.items, to_born)) continue;
+                        const gop = try best.getOrPut(alloc, to);
+                        if (gop.found_existing and gop.value_ptr.age <= age) continue;
+                        gop.value_ptr.* = .{
+                            .just = .{ .regroup = .{
+                                .from = node,
+                                .to = to,
+                                .member = @intCast(i),
+                                .via = via,
+                            } },
+                            .age = age,
+                            .forward = true,
+                            .to = to,
+                        };
+                    }
+                }
+            }
+        }
+        const edges = best.values();
+        try index.edges.put(alloc, node, edges);
+        return edges;
+    }
+
     /// Cheapest route between two same-class nodes over forest +
     /// alternate edges under `edgeCost` (Dijkstra; deterministic:
     /// adjacency in recording order, ties by discovery order). Null when
@@ -1285,7 +1474,8 @@ pub const ExplainCtx = struct {
         while (queue.pop()) |item| {
             if (item.cost > dist[item.node]) continue;
             if (item.node == n2) break;
-            for (adj[item.node].items) |re| {
+            const regroups = try self.regroupEdges(item.node);
+            for ([_][]const RouteEdge{ adj[item.node].items, regroups }) |list| for (list) |re| {
                 if (re.age >= self.bound or closed.has(re.just, re.age)) continue;
                 const cost = item.cost + try self.edgeCost(re);
                 if (cost >= dist[re.to]) continue;
@@ -1299,7 +1489,7 @@ pub const ExplainCtx = struct {
                 };
                 seq += 1;
                 try queue.push(alloc, .{ .cost = cost, .seq = seq, .node = re.to });
-            }
+            };
         }
         if (n1 != n2 and prev[n2] == null) return null;
         var route: std.ArrayListUnmanaged(Traversed) = .empty;
@@ -1718,6 +1908,10 @@ pub const ExplainCtx = struct {
             .splice => |sp| {
                 return try self.processSplice(current, sp, edge.forward, pos);
             },
+            .regroup => |rg| {
+                std.debug.assert(edge.forward);
+                return try self.processRegroup(current, rg, pos);
+            },
             .image => |img| {
                 // The image nodes as they were built stand over the two
                 // joined terms. The step is the proof that the images
@@ -1909,6 +2103,80 @@ pub const ExplainCtx = struct {
                 );
             },
         }
+    }
+
+    /// A regroup edge (see `regroupEdges`): the member at `member` is
+    /// explained as `via`'s own term, then one `.ac_flatten` step lays
+    /// the flat leaves out as `to`'s members, each by the class it was
+    /// built over. A leaf no member of `to` takes must be the very term
+    /// of one that is taken (a dropped repeat).
+    fn processRegroup(
+        self: *ExplainCtx,
+        current: *const Term,
+        rg: RegroupJust,
+        pos: []const u32,
+    ) error{OutOfMemory}!?*const Term {
+        if (!try self.standsFor(current, rg.from)) return null;
+        const via_term = try self.ownTerm(rg.via);
+        const child = current.children[rg.member] orelse return null;
+        if (!termEql(self.eg, child, via_term)) {
+            const child_pos = try self.pushPos(pos, rg.member);
+            if (!try self.explainTerms(child, via_term, child_pos)) return null;
+        }
+        const kids = try self.allocator().dupe(?*const Term, current.children);
+        kids[rg.member] = via_term;
+        const nested = try self.allocator().create(Term);
+        nested.* = .{ .node = rg.from, .children = kids };
+        var leaves: std.ArrayListUnmanaged(*const Term) = .empty;
+        var classes: std.ArrayListUnmanaged(EClassId) = .empty;
+        const from_born = try self.history.bagMembers(rg.from);
+        for (current.children, 0..) |maybe, j| {
+            if (j == rg.member) continue;
+            try leaves.append(self.allocator(), maybe orelse return null);
+            try classes.append(self.allocator(), from_born[j]);
+        }
+        const via_born = try self.history.bagMembers(rg.via);
+        for (via_term.children, via_born) |maybe, class| {
+            try leaves.append(self.allocator(), maybe orelse return null);
+            try classes.append(self.allocator(), class);
+        }
+        const used = try self.allocator().alloc(bool, leaves.items.len);
+        @memset(used, false);
+        const to_born = try self.history.bagMembers(rg.to);
+        const children = try self.allocator().alloc(?*const Term, to_born.len);
+        for (to_born, children) |class, *slot| {
+            var pick: ?usize = null;
+            for (classes.items, 0..) |leaf_class, k| {
+                if (leaf_class != class) continue;
+                if (!used[k]) {
+                    pick = k;
+                    break;
+                }
+                if (pick == null) pick = k;
+            }
+            const k = pick orelse return null;
+            used[k] = true;
+            slot.* = leaves.items[k];
+        }
+        // A leaf no member took must repeat one that a member did take.
+        for (leaves.items, used) |leaf, taken| {
+            if (taken) continue;
+            const twin = for (leaves.items, used) |other, other_taken| {
+                if (other_taken and termEql(self.eg, leaf, other)) break true;
+            } else false;
+            if (!twin) return null;
+        }
+        const flat = try self.allocator().create(Term);
+        flat.* = .{ .node = rg.to, .children = children };
+        if (!try self.appendStep(.{
+            .source = .ac_flatten,
+            .needs_symm = false,
+            .position = pos,
+            .before = nested,
+            .after = flat,
+            .bindings = &.{},
+        })) return null;
+        return flat;
     }
 
     /// A splice edge: the nested node and its flat twin denote the same

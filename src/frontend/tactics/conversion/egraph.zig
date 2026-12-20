@@ -302,6 +302,19 @@ pub const Justification = union(enum) {
         /// edges of age below this (as a rule premise does).
         fired_at: u32,
     },
+    /// Never recorded: the explainer offers it (see `regroupEdges` in
+    /// `egraph/explain.zig`).
+    regroup: RegroupJust,
+};
+
+/// `from`'s member at `member` written as `via`, a same-head bag of the
+/// member's class: the flat members are then `to`'s, exactly or up to
+/// repeats the checker drops.
+pub const RegroupJust = struct {
+    from: ENodeId,
+    to: ENodeId,
+    member: u32,
+    via: ENodeId,
 };
 
 pub const SpliceJust = struct {
@@ -391,6 +404,7 @@ pub fn justEndpoints(just: Justification) struct { a: ENodeId, b: ENodeId } {
         .pool_equation => |eq| .{ .a = eq.lhs.node, .b = eq.rhs.node },
         .splice => |sp| .{ .a = sp.from, .b = sp.to },
         .image => |img| .{ .a = img.left_arg, .b = img.right_arg },
+        .regroup => |rg| .{ .a = rg.from, .b = rg.to },
     };
 }
 
