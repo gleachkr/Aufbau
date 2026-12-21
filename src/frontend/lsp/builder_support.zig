@@ -282,6 +282,25 @@ fn offsetIn(text: []const u8, slice: []const u8) usize {
     return @intFromPtr(slice.ptr) - @intFromPtr(text.ptr);
 }
 
+/// The names of the bound binders before `args[index]` that its sort
+/// depends on, in order.
+fn depNames(
+    allocator: std.mem.Allocator,
+    names: []const ?[]const u8,
+    args: []const parse.ArgInfo,
+    index: usize,
+) ![]const []const u8 {
+    const arg = args[index];
+    if (arg.bound or arg.deps == 0) return &.{};
+    var deps = std.ArrayListUnmanaged([]const u8).empty;
+    // A bound binder's own mask is its bit.
+    for (args[0..index], 0..) |prior, i| {
+        if (!prior.bound or arg.deps & prior.deps == 0 or i >= names.len) continue;
+        try deps.append(allocator, names[i] orelse continue);
+    }
+    return try deps.toOwnedSlice(allocator);
+}
+
 pub fn bindersFromTerm(
     allocator: std.mem.Allocator,
     document: DocumentId,
@@ -297,6 +316,7 @@ pub fn bindersFromTerm(
         term.arg_names,
         term.args,
         0,
+        false,
     );
     try appendBindersFromArgs(
         allocator,
@@ -306,6 +326,7 @@ pub fn bindersFromTerm(
         term.dummy_names,
         term.dummy_args,
         term.args.len,
+        true,
     );
     return try binders.toOwnedSlice(allocator);
 }
@@ -318,6 +339,7 @@ fn appendBindersFromArgs(
     names: []const ?[]const u8,
     args: []const parse.ArgInfo,
     ordinal_base: usize,
+    dummy: bool,
 ) !void {
     for (args, 0..) |arg, i| {
         if (i >= names.len) continue;
@@ -326,6 +348,8 @@ fn appendBindersFromArgs(
             .name = name,
             .sort_name = arg.sort_name,
             .bound = arg.bound,
+            .dummy = dummy,
+            .deps = try depNames(allocator, names, args, i),
             .range = sourceRangeFromSlice(document, text, name),
             .sort_text = try completionSortText(
                 allocator,
@@ -373,6 +397,11 @@ pub fn bindersFromProofDef(
             .name = name,
             .sort_name = arg.sort_name,
             .bound = arg.bound,
+            .dummy = token.dummy,
+            .deps = if (token.dummy)
+                &.{}
+            else
+                try depNames(allocator, term.arg_names, term.args, arg_index - 1),
             .range = rangeIn(.proof, header_tail, header_span.start, token.text),
             .sort_text = try completionSortText(
                 allocator,
@@ -401,6 +430,7 @@ pub fn bindersFromArgs(
             .name = name,
             .sort_name = arg.sort_name,
             .bound = arg.bound,
+            .deps = try depNames(allocator, names, args, i),
             .range = sourceRangeFromSlice(document, text, name),
             .sort_text = try completionSortText(
                 allocator,
@@ -468,6 +498,7 @@ pub fn bindersFromLemma(
             .name = name,
             .sort_name = arg.sort_name,
             .bound = arg.bound,
+            .deps = try depNames(allocator, names, args, i),
             .range = range,
             .sort_text = try completionSortText(
                 allocator,

@@ -95,12 +95,8 @@ test "global hover shows definition bodies and assertion formulas" {
     const ax_hover = try snapshot.hoverAt(.mm0, ax_offset) orelse {
         return error.MissingAssertionHover;
     };
-    try std.testing.expect(std.mem.containsAtLeast(
-        u8,
-        ax_hover.markdown,
-        1,
-        "2 hypotheses, conclusion sort `wff`",
-    ));
+    // No summary line: the signature says it all.
+    try std.testing.expect(std.mem.startsWith(u8, ax_hover.markdown, "```mm0\n"));
     try std.testing.expect(std.mem.containsAtLeast(
         u8,
         ax_hover.markdown,
@@ -173,7 +169,7 @@ test "sort references in signatures resolve explicitly" {
         u8,
         hover.markdown,
         1,
-        "Sort `wff`.",
+        "```mm0\nprovable sort wff;\n```",
     ));
 }
 
@@ -364,7 +360,7 @@ test "proof rule applications ignore non-rule globals" {
         u8,
         hover.markdown,
         1,
-        "unknown rule `top`",
+        "Unknown rule.",
     ));
     try std.testing.expect(try snapshot.definitionAt(.proof, offset) == null);
 }
@@ -545,7 +541,7 @@ test "local proof defs navigate, hover, complete, and outline" {
         u8,
         hover.markdown,
         1,
-        "Definition `local_top`",
+        "def local_top",
     ));
 
     const outline = snapshot.outline(.proof);
@@ -638,18 +634,8 @@ test "hypothesis refs hover and jump to exact theorem hypothesis" {
     const hover = try snapshot.hoverAt(.proof, offset) orelse {
         return error.MissingHover;
     };
-    try std.testing.expect(std.mem.containsAtLeast(
-        u8,
-        hover.markdown,
-        1,
-        "$ second $",
-    ));
-    try std.testing.expect(std.mem.containsAtLeast(
-        u8,
-        hover.markdown,
-        1,
-        "hypothesis #2",
-    ));
+    // An arrow-form hypothesis has no other reference than the one hovered.
+    try std.testing.expectEqualStrings("```mm0\n$ second $\n```", hover.markdown);
     const def = try snapshot.definitionAt(.proof, offset) orelse {
         return error.MissingDefinition;
     };
@@ -698,7 +684,7 @@ test "named hypothesis refs validate and jump to the theorem binder" {
         u8,
         hover.markdown,
         1,
-        "hypothesis `h2` (#2)",
+        "Hypothesis `#2`.",
     ));
     const def = try snapshot.definitionAt(.proof, named_offset) orelse {
         return error.MissingDefinition;
@@ -718,7 +704,7 @@ test "named hypothesis refs validate and jump to the theorem binder" {
         u8,
         unknown_hover.markdown,
         1,
-        "unknown hypothesis #nope",
+        "Unknown hypothesis: no hypothesis binder has this name.",
     ));
     try std.testing.expect(
         try snapshot.definitionAt(.proof, unknown_offset) == null,
@@ -899,7 +885,7 @@ test "named hypothesis refs resolve in lemma headers" {
         u8,
         hover.markdown,
         1,
-        "hypothesis `hf` (#1)",
+        "Hypothesis `#1`.",
     ));
     const def = try snapshot.definitionAt(.proof, ref_offset) orelse {
         return error.MissingDefinition;
@@ -935,7 +921,7 @@ test "unresolved proof symbols still hover" {
         u8,
         rule_hover.markdown,
         1,
-        "unknown rule `missing`",
+        "Unknown rule.",
     ));
     try std.testing.expect(try snapshot.definitionAt(.proof, rule_offset) == null);
 
@@ -948,7 +934,7 @@ test "unresolved proof symbols still hover" {
         u8,
         line_hover.markdown,
         1,
-        "unknown line `future`",
+        "Unknown proof line.",
     ));
 
     const hyp_offset =
@@ -960,7 +946,7 @@ test "unresolved proof symbols still hover" {
         u8,
         hyp_hover.markdown,
         1,
-        "unknown hypothesis #1",
+        "Unknown hypothesis.",
     ));
     try std.testing.expect(try snapshot.definitionAt(.proof, hyp_offset) == null);
 }
@@ -985,12 +971,7 @@ test "explicit proof bindings resolve to rule binders" {
     const hover = try snapshot.hoverAt(.proof, binding_offset) orelse {
         return error.MissingBindingHover;
     };
-    try std.testing.expect(std.mem.containsAtLeast(
-        u8,
-        hover.markdown,
-        1,
-        "Expected sort: `obj`. Bound variable.",
-    ));
+    try std.testing.expectEqualStrings("```mm0\n{x: obj}\n```", hover.markdown);
 
     const def = try snapshot.definitionAt(.proof, binding_offset) orelse {
         return error.MissingBindingDefinition;
@@ -1006,12 +987,8 @@ test "explicit proof bindings resolve to rule binders" {
     const free_hover = try snapshot.hoverAt(.proof, free_offset) orelse {
         return error.MissingFreeBindingHover;
     };
-    try std.testing.expect(std.mem.containsAtLeast(
-        u8,
-        free_hover.markdown,
-        1,
-        "Expected sort: `wff`. Free variable.",
-    ));
+    // The binder as declared, dependencies included.
+    try std.testing.expectEqualStrings("```mm0\n(p: wff x)\n```", free_hover.markdown);
 }
 
 test "math notation tokens resolve to defining terms" {
@@ -1190,12 +1167,7 @@ test "proof math binder references resolve to theorem binders" {
     const hover = try snapshot.hoverAt(.proof, offset) orelse {
         return error.MissingBinderHover;
     };
-    try std.testing.expect(std.mem.containsAtLeast(
-        u8,
-        hover.markdown,
-        1,
-        "Expected sort: `wff`. Free variable.",
-    ));
+    try std.testing.expectEqualStrings("```mm0\n(p: wff)\n```", hover.markdown);
 }
 
 test "proof @vars dummies hover and jump to pool token" {
@@ -1220,18 +1192,7 @@ test "proof @vars dummies hover and jump to pool token" {
     const hover = try snapshot.hoverAt(.proof, proof_token) orelse {
         return error.MissingVarsHover;
     };
-    try std.testing.expect(std.mem.containsAtLeast(
-        u8,
-        hover.markdown,
-        1,
-        "Theorem-local dummy `x`",
-    ));
-    try std.testing.expect(std.mem.containsAtLeast(
-        u8,
-        hover.markdown,
-        1,
-        "Sort: `obj`",
-    ));
+    try std.testing.expectEqualStrings("`@vars` dummy of sort `obj`.", hover.markdown);
 
     const def = try snapshot.definitionAt(.proof, proof_token) orelse {
         return error.MissingVarsDefinition;
@@ -1249,12 +1210,7 @@ test "proof @vars dummies hover and jump to pool token" {
     const decl_hover = try snapshot.hoverAt(.mm0, vars_token) orelse {
         return error.MissingVarsDeclHover;
     };
-    try std.testing.expect(std.mem.containsAtLeast(
-        u8,
-        decl_hover.markdown,
-        1,
-        "Available in proof-body math.",
-    ));
+    try std.testing.expectEqualStrings("`@vars` dummy of sort `obj`.", decl_hover.markdown);
 }
 
 test "global hover shows the declaration's annotations in full" {
@@ -1412,7 +1368,7 @@ test "global hover renders prose annotations as a doc comment" {
         "--| Truth",
     ));
 
-    // Sorts: summary line, fence, doc.
+    // Sorts: fence, doc.
     const sort_offset =
         (std.mem.indexOf(u8, mm0_text, "sort wff") orelse unreachable) +
         "sort ".len + 1;
@@ -1420,7 +1376,7 @@ test "global hover renders prose annotations as a doc comment" {
         return error.MissingSortHover;
     };
     try std.testing.expectEqualStrings(
-        "Sort `wff`.\n\n```mm0\n--| @vars u v\nprovable sort wff;\n```\n\n" ++
+        "```mm0\n--| @vars u v\nprovable sort wff;\n```\n\n" ++
             "The sort of propositions.",
         sort_hover.markdown,
     );

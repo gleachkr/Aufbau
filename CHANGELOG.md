@@ -90,6 +90,15 @@ This file records notable user-facing changes to Aufbau. The project follows
   the naive CNF for comparison. The CNF laws are enrolled for
   `conversion?`, which wrote the proofs of the gate lemma and the naive
   CNF.
+- Hovers no longer repeat what the source already shows. A declaration's
+  hover is its signature and doc comment, without the summary line that
+  restated its name, hypothesis count and sort. A binder's hover is the
+  binder as declared, with its dependencies (`(p: wff x)`), instead of
+  "Binder `p` for axiom `use`. Expected sort: `wff`. Free variable." A
+  proof line or hypothesis reference shows its formula; a hypothesis
+  reference also shows the hypothesis's other name (`#2` for `#h2`, and
+  the other way round). Inferred holes show only their value, and error
+  hovers no longer repeat the token under the cursor.
 
 ### Fixed
 

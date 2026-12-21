@@ -69,7 +69,6 @@ pub const Builder = struct {
     unknown_prefixes: std.ArrayListUnmanaged(Types.UnknownPrefix) = .empty,
     notation_by_token: NameTable = .{},
     sort_var_by_token: std.StringHashMapUnmanaged(usize) = .empty,
-    sort_names: std.ArrayListUnmanaged([]const u8) = .empty,
     left_delims: [256]bool = @splat(false),
     right_delims: [256]bool = @splat(false),
     mm0_parser: ?parse.MM0Parser = null,
@@ -97,7 +96,6 @@ pub const Builder = struct {
     pub const addTheoremBlockHeader = proof.addTheoremBlockHeader;
     pub const addLemmaBlockHeader = proof.addLemmaBlockHeader;
     pub const parseLemmaAssertion = proof.parseLemmaAssertion;
-    pub const sortNameForId = proof.sortNameForId;
     pub const theoremDeclIndex = proof.theoremDeclIndex;
     pub const sortDeclIndex = proof.sortDeclIndex;
 
@@ -247,7 +245,6 @@ pub const Builder = struct {
         };
         switch (stmt) {
             .sort => |sort| {
-                try self.sort_names.append(self.allocator, sort.name);
                 _ = try self.addGlobalDeclaration(.{
                     .name = sort.name,
                     .kind = .sort,
@@ -324,7 +321,6 @@ pub const Builder = struct {
                         text,
                         stmt_span,
                         assertion,
-                        self.sortNameForId(assertion.concl.sort()),
                         annotations,
                     ),
                     .binders = try bindersFromArgs(
@@ -418,11 +414,7 @@ pub const Builder = struct {
             .name = token,
             .kind = .sort_var,
             .name_range = range,
-            .markdown = try sortVarMarkdown(
-                self.allocator,
-                token,
-                sort_name,
-            ),
+            .markdown = try sortVarMarkdown(self.allocator, sort_name),
         });
         if (self.sort_var_by_token.get(token) == null) {
             try self.sort_var_by_token.put(
@@ -461,13 +453,10 @@ pub const Builder = struct {
             try self.addSymbol(.{
                 .source_range = range,
                 .target_range = range,
-                .markdown = try binderMarkdown(
-                    self.allocator,
-                    decl,
-                    binder,
-                ),
+                .markdown = try binderMarkdown(self.allocator, binder),
             });
         }
+        // A hypothesis name in the signature stands beside its formula.
         for (decl.hypotheses, 1..) |hyp, ordinal| {
             const range = hyp.name_range orelse continue;
             try self.addSymbol(.{
@@ -475,12 +464,8 @@ pub const Builder = struct {
                 .target_range = range,
                 .markdown = try markdown.hypRefMarkdown(
                     self.allocator,
-                    decl.name,
-                    hyp.name,
-                    ordinal,
-                    decl.hyp_count,
-                    true,
-                    hyp.text,
+                    null,
+                    .{ .index = ordinal },
                 ),
             });
         }
@@ -715,13 +700,14 @@ pub const Builder = struct {
                 .name = token.text,
                 .sort_name = token.sort,
                 .bound = true,
+                .dummy = token.dummy,
                 .range = range,
             };
             try dummies.append(self.allocator, dummy);
             try self.addSymbol(.{
                 .source_range = range,
                 .target_range = range,
-                .markdown = try binderMarkdown(self.allocator, decl, dummy),
+                .markdown = try binderMarkdown(self.allocator, dummy),
             });
         }
         try self.addLocalBinders(decl_index, dummies.items);

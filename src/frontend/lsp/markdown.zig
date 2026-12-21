@@ -6,22 +6,17 @@ const Types = @import("types.zig");
 const text_util = @import("../text_util.zig");
 
 const BinderDecl = Types.BinderDecl;
-const Declaration = Types.Declaration;
 const DeclarationKind = Types.DeclarationKind;
 const SourceSpan = source.SourceSpan;
 const trimMathWhitespace = source.trimMathWhitespace;
 
-/// `partial`: the expression still holds unknowns.
+/// A partly inferred expression shows its unknowns, so it needs no caption
+/// of its own.
 pub fn inferredHoleMarkdown(
     allocator: std.mem.Allocator,
     expression: []const u8,
-    partial: bool,
 ) ![]const u8 {
-    return try std.fmt.allocPrint(
-        allocator,
-        "{s}:\n\n```mm0\n$ {s} $\n```",
-        .{ if (partial) "Partly inferred expression" else "Inferred expression", expression },
-    );
+    return try std.fmt.allocPrint(allocator, "```mm0\n$ {s} $\n```", .{expression});
 }
 
 pub fn sortMarkdown(
@@ -41,7 +36,6 @@ fn writeSortMarkdown(
     sort: parse.SortStmt,
     annotations: []const []const u8,
 ) !void {
-    try writer.print("Sort `{s}`.\n\n", .{sort.name});
     try writer.writeAll("```mm0\n");
     try writeAnnotationLines(writer, annotations);
     try writeSortModifiers(writer, sort.modifiers);
@@ -69,11 +63,6 @@ fn writeTermMarkdown(
     term: parse.TermStmt,
     annotations: []const []const u8,
 ) !void {
-    try writer.print("{s} `{s}`, returns `{s}`.\n\n", .{
-        if (term.is_def) "Definition" else "Term",
-        term.name,
-        term.ret_sort_name,
-    });
     try writer.writeAll("```mm0\n");
     try writeAnnotationLines(writer, annotations);
     try writer.print("{s} {s}", .{
@@ -101,13 +90,12 @@ pub fn assertionMarkdown(
     text: []const u8,
     stmt: SourceSpan,
     assertion: parse.AssertionStmt,
-    concl_sort_name: ?[]const u8,
     annotations: []const []const u8,
 ) ![]const u8 {
     return text_util.allocRender(
         allocator,
         writeAssertionMarkdown,
-        .{ allocator, text, stmt, assertion, concl_sort_name, annotations },
+        .{ allocator, text, stmt, assertion, annotations },
     );
 }
 
@@ -117,25 +105,13 @@ fn writeAssertionMarkdown(
     text: []const u8,
     stmt: SourceSpan,
     assertion: parse.AssertionStmt,
-    concl_sort_name: ?[]const u8,
     annotations: []const []const u8,
 ) !void {
     const kind: DeclarationKind = switch (assertion.kind) {
         .axiom => .axiom,
         .theorem => .theorem,
     };
-    try writer.print("{s} `{s}`: {d} {s}", .{
-        declarationTitle(kind),
-        assertion.name,
-        assertion.hyps.len,
-        if (assertion.hyps.len == 1) "hypothesis" else "hypotheses",
-    });
-    if (concl_sort_name) |sort_name| {
-        try writer.print(", conclusion sort `{s}`", .{sort_name});
-    }
-    try writer.writeAll(".");
-    if (assertion.is_local) try writer.writeAll(" Local assertion.");
-    try writer.writeAll("\n\n```mm0\n");
+    try writer.writeAll("```mm0\n");
     try writeAnnotationLines(writer, annotations);
     try writer.print("{s} {s}", .{ kind.label(), assertion.name });
     try writeCompactArgList(writer, assertion.arg_names, assertion.args);
@@ -169,30 +145,15 @@ fn writeAssertionMarkdown(
 pub fn lemmaMarkdown(
     allocator: std.mem.Allocator,
     block: proof_script.ProofBlock,
-    hyp_count: usize,
-    hyp_count_known: bool,
 ) ![]const u8 {
-    return text_util.allocRender(
-        allocator,
-        writeLemmaMarkdown,
-        .{ block, hyp_count, hyp_count_known },
-    );
+    return text_util.allocRender(allocator, writeLemmaMarkdown, .{block});
 }
 
 fn writeLemmaMarkdown(
     writer: *std.Io.Writer,
     block: proof_script.ProofBlock,
-    hyp_count: usize,
-    hyp_count_known: bool,
 ) !void {
-    try writer.print("Local lemma `{s}`.", .{block.name});
-    if (hyp_count_known) {
-        try writer.print(" {d} {s}.", .{
-            hyp_count,
-            if (hyp_count == 1) "hypothesis" else "hypotheses",
-        });
-    }
-    try writer.writeAll("\n\n```auf\n");
+    try writer.writeAll("```auf\n");
     try writeAnnotationLines(writer, block.annotations);
     try writer.print("lemma {s}", .{block.name});
     if (block.header_tail.len != 0) {
@@ -202,105 +163,88 @@ fn writeLemmaMarkdown(
     try writeDocComment(writer, block.annotations);
 }
 
+/// A proof line as a reference to it shows it: its assertion.
 pub fn proofLineMarkdown(
     allocator: std.mem.Allocator,
     line: proof_script.ProofLine,
 ) ![]const u8 {
-    return text_util.allocRender(allocator, writeProofLineMarkdown, .{line});
+    return try std.fmt.allocPrint(
+        allocator,
+        "```mm0\n${s}$\n```",
+        .{line.assertion.text},
+    );
 }
 
-fn writeProofLineMarkdown(
-    writer: *std.Io.Writer,
-    line: proof_script.ProofLine,
-) !void {
-    try writer.writeAll("```auf\n");
-    try writer.print("{s}: ${s}$\n```", .{
-        line.label,
-        line.assertion.text,
-    });
-    try writer.print("\n\nProof line `{s}`.", .{line.label});
-}
+/// The other way to refer to a hypothesis than the one hovered: its
+/// position for a name, its name for a position.
+pub const OtherHypRef = union(enum) {
+    index: usize,
+    name: []const u8,
+};
 
+/// A hypothesis as a reference to it, or its name in a signature, shows it:
+/// its formula (`text`, when it is not already beside the cursor) and the
+/// other way to refer to it. With neither known, the hover only says what
+/// the token is.
 pub fn hypRefMarkdown(
     allocator: std.mem.Allocator,
-    block_name: []const u8,
-    hyp_name: ?[]const u8,
-    hyp_index: usize,
-    hyp_count: usize,
-    hyp_count_known: bool,
-    hyp_text: ?[]const u8,
+    text: ?[]const u8,
+    other: ?OtherHypRef,
 ) ![]const u8 {
     return text_util.allocRender(
         allocator,
         writeHypRefMarkdown,
-        .{ block_name, hyp_name, hyp_index, hyp_count, hyp_count_known, hyp_text },
+        .{ text, other },
     );
 }
 
 fn writeHypRefMarkdown(
     writer: *std.Io.Writer,
-    block_name: []const u8,
-    hyp_name: ?[]const u8,
-    hyp_index: usize,
-    hyp_count: usize,
-    hyp_count_known: bool,
-    hyp_text: ?[]const u8,
+    text: ?[]const u8,
+    other: ?OtherHypRef,
 ) !void {
-    if (hyp_text) |text| {
-        try writer.writeAll("```mm0\n$");
-        try writer.writeAll(text);
-        try writer.writeAll("$\n```\n\n");
-    }
-    if (hyp_name) |name| {
-        try writer.print("hypothesis `{s}` (#{d}) of `{s}`.", .{
-            name,
-            hyp_index,
-            block_name,
-        });
-    } else {
-        try writer.print("hypothesis #{d} of `{s}`.", .{
-            hyp_index,
-            block_name,
-        });
-    }
-    if (hyp_count_known) {
-        try writer.print("\n\n{d} of {d} hypotheses.", .{
-            hyp_index,
-            hyp_count,
-        });
+    if (text) |formula| try writer.print("```mm0\n${s}$\n```", .{formula});
+    if (other) |ref| {
+        if (text != null) try writer.writeAll("\n\n");
+        switch (ref) {
+            .index => |index| try writer.print("Hypothesis `#{d}`.", .{index}),
+            .name => |name| try writer.print("Hypothesis `#{s}`.", .{name}),
+        }
+    } else if (text == null) {
+        try writer.writeAll("Hypothesis.");
     }
 }
 
 pub fn sortVarMarkdown(
     allocator: std.mem.Allocator,
-    token: []const u8,
     sort_name: []const u8,
 ) ![]const u8 {
     return try std.fmt.allocPrint(
         allocator,
-        "Theorem-local dummy `{s}` from the `@vars` pool.\n\n" ++
-            "Sort: `{s}`. Available in proof-body math.",
-        .{ token, sort_name },
+        "`@vars` dummy of sort `{s}`.",
+        .{sort_name},
     );
 }
 
+/// A binder as its declaration writes it: `{x: obj}`, `(a: wff x)`,
+/// `(.d: obj)`.
 pub fn binderMarkdown(
     allocator: std.mem.Allocator,
-    decl: Declaration,
     binder: BinderDecl,
 ) ![]const u8 {
-    return try std.fmt.allocPrint(
-        allocator,
-        "Binder `{s}` for {s} `{s}`.\n\n" ++
-            "Expected sort: `{s}`. {s} variable.",
-        .{
-            binder.name,
-            decl.kind.label(),
-            decl.name,
-            binder.sort_name,
-            if (binder.bound) "Bound" else "Free",
-        },
-    );
+    return text_util.allocRender(allocator, writeBinderMarkdown, .{binder});
+}
+
+fn writeBinderMarkdown(writer: *std.Io.Writer, binder: BinderDecl) !void {
+    const braces = binder.bound and !binder.dummy;
+    try writer.print("```mm0\n{s}{s}{s}: {s}", .{
+        if (braces) "{" else "(",
+        if (binder.dummy) "." else "",
+        binder.name,
+        binder.sort_name,
+    });
+    for (binder.deps) |dep| try writer.print(" {s}", .{dep});
+    try writer.print("{s}\n```", .{if (braces) "}" else ")"});
 }
 
 /// Hover text for the `sorry!` justification, which resolves to no rule.
@@ -324,102 +268,23 @@ pub const open_goal_markdown =
 /// The hover of a named unknown the check has no value for.
 pub fn namedUnknownMarkdown(
     allocator: std.mem.Allocator,
-    name: []const u8,
     sort: []const u8,
 ) ![]const u8 {
     return try std.fmt.allocPrint(
         allocator,
-        "`{s}` is a named unknown of sort `{s}`, not yet fixed.",
-        .{ name, sort },
+        "Named unknown of sort `{s}`, not yet fixed.",
+        .{sort},
     );
 }
 
-pub fn unknownRuleMarkdown(
-    allocator: std.mem.Allocator,
-    name: []const u8,
-) ![]const u8 {
-    return try std.fmt.allocPrint(allocator, "unknown rule `{s}`", .{name});
-}
-
-pub fn unknownLineMarkdown(
-    allocator: std.mem.Allocator,
-    label: []const u8,
-) ![]const u8 {
-    return try std.fmt.allocPrint(allocator, "unknown line `{s}`", .{label});
-}
-
-pub fn namedHypMarkdown(
-    allocator: std.mem.Allocator,
-    block_name: []const u8,
-    hyp_name: []const u8,
-) ![]const u8 {
-    return try std.fmt.allocPrint(
-        allocator,
-        "hypothesis `{s}` of `{s}`.",
-        .{ hyp_name, block_name },
-    );
-}
-
-pub fn unknownHypMarkdown(
-    allocator: std.mem.Allocator,
-    block_name: []const u8,
-    hyp_index: usize,
-) ![]const u8 {
-    return try std.fmt.allocPrint(
-        allocator,
-        "unknown hypothesis #{d} of `{s}`",
-        .{ hyp_index, block_name },
-    );
-}
-
-pub fn unknownNamedHypMarkdown(
-    allocator: std.mem.Allocator,
-    block_name: []const u8,
-    hyp_name: []const u8,
-) ![]const u8 {
-    return try std.fmt.allocPrint(
-        allocator,
-        "unknown hypothesis #{s} of `{s}` — no hypothesis binder has this name",
-        .{ hyp_name, block_name },
-    );
-}
-
-pub fn ambiguousHypMarkdown(
-    allocator: std.mem.Allocator,
-    block_name: []const u8,
-    hyp_name: []const u8,
-) ![]const u8 {
-    return try std.fmt.allocPrint(
-        allocator,
-        "ambiguous hypothesis #{s} of `{s}` — " ++
-            "the name matches more than one hypothesis",
-        .{ hyp_name, block_name },
-    );
-}
-
-pub fn unknownBindingMarkdown(
-    allocator: std.mem.Allocator,
-    binder_name: []const u8,
-    rule_name: []const u8,
-) ![]const u8 {
-    return try std.fmt.allocPrint(
-        allocator,
-        "unknown binder `{s}` for rule `{s}`",
-        .{ binder_name, rule_name },
-    );
-}
-
-pub fn unresolvedBindingMarkdown(
-    allocator: std.mem.Allocator,
-    binder_name: []const u8,
-    rule_name: []const u8,
-) ![]const u8 {
-    return try std.fmt.allocPrint(
-        allocator,
-        "binder `{s}` for unresolved rule `{s}`",
-        .{ binder_name, rule_name },
-    );
-}
+// The error hovers name nothing the cursor is on: the token is the one
+// hovered, and the rule or block it belongs to is on the same line.
+pub const unknown_rule_markdown = "Unknown rule.";
+pub const unknown_line_markdown = "Unknown proof line.";
+pub const unknown_hyp_markdown = "Unknown hypothesis.";
+pub const unknown_named_hyp_markdown = "Unknown hypothesis: no hypothesis binder has this name.";
+pub const ambiguous_hyp_markdown = "Ambiguous hypothesis: the name matches more than one hypothesis.";
+pub const unknown_binding_markdown = "Unknown binder: the rule has no binder of this name.";
 
 fn writeSortModifiers(writer: anytype, modifiers: anytype) !void {
     if (modifiers.strict) try writer.writeAll("strict ");
@@ -428,21 +293,8 @@ fn writeSortModifiers(writer: anytype, modifiers: anytype) !void {
     if (modifiers.free) try writer.writeAll("free ");
 }
 
-fn declarationTitle(kind: DeclarationKind) []const u8 {
-    return switch (kind) {
-        .sort => "Sort",
-        .term => "Term",
-        .def => "Definition",
-        .axiom => "Axiom",
-        .theorem => "Theorem",
-        .lemma => "Local lemma",
-        .sort_var => "Theorem-local dummy",
-    };
-}
-
-/// Every hover has the same shape: a one-line summary, the declaration in a
-/// code fence with its `@directive` annotations, then the doc comment as
-/// markdown prose. A `--|` line is a directive when it starts with `@` and
+/// A declaration's hover is the declaration in a code fence with its
+/// `@directive` annotations, then the doc comment as markdown prose. A `--|` line is a directive when it starts with `@` and
 /// doc text otherwise (the mm0-rs doc-comment convention, which the MM0 spec
 /// calls a "special comment"); the two are interleaved freely in the source
 /// and split here.

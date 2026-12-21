@@ -442,7 +442,7 @@ test "a named unknown highlights its occurrences in its proof, none as a declara
     }
     const hover = (try snapshot.hoverAt(.proof, try wordOffset(text, "?b", 3))).?;
     try std.testing.expectEqualStrings(
-        "`?b` is a named unknown of sort `wff`, not yet fixed.",
+        "Named unknown of sort `wff`, not yet fixed.",
         hover.markdown,
     );
 }

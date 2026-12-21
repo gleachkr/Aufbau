@@ -358,7 +358,8 @@ const hoverOutput = lsp.process({
 const hoverMessage = hoverOutput.map(JSON.parse).find((m) => m.id === 6);
 const hoverText = JSON.stringify(hoverMessage?.result ?? null);
 assert.ok(
-  hoverText.includes("(#1) of") && hoverText.includes("hp"),
+  hoverText.includes("Hypothesis ") && hoverText.includes("#1") &&
+    hoverText.includes("$ p $"),
   "named hypothesis hover did not resolve: " + hoverText,
 );
 // A request with bad params gets an error reply, and the server keeps

@@ -80,11 +80,7 @@ pub fn hoverAt(
                 .start = item.span.start,
                 .end = item.span.end,
             },
-            .markdown = try markdown.inferredHoleMarkdown(
-                allocator,
-                item.expression,
-                item.partial,
-            ),
+            .markdown = try markdown.inferredHoleMarkdown(allocator, item.expression),
         };
     }
     return null;

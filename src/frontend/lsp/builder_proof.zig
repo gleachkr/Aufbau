@@ -114,12 +114,7 @@ pub fn addLemmaBlockHeader(
         .name = block.name,
         .kind = .lemma,
         .name_range = proofSpanRange(block.name_span),
-        .markdown = try lemmaMarkdown(
-            self.allocator,
-            block,
-            hyp_count,
-            maybe_assertion != null,
-        ),
+        .markdown = try lemmaMarkdown(self.allocator, block),
         .binders = binders,
         .hyp_count = hyp_count,
         .hypotheses = try hypothesesFromLemma(
@@ -159,12 +154,6 @@ pub fn parseLemmaAssertion(
         if (isFatalIndexError(err)) return err;
         return null;
     };
-}
-
-pub fn sortNameForId(self: anytype, id: u7) ?[]const u8 {
-    const idx: usize = id;
-    if (idx >= self.sort_names.items.len) return null;
-    return self.sort_names.items[idx];
 }
 
 pub fn theoremDeclIndex(self: anytype, name: []const u8) ?usize {

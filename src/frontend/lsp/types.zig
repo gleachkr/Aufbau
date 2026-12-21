@@ -120,6 +120,11 @@ pub const BinderDecl = struct {
     name: []const u8,
     sort_name: []const u8,
     bound: bool,
+    /// A `.dummy` of a definition.
+    dummy: bool = false,
+    /// The bound binders the sort is written to depend on: `x` in
+    /// `(a: wff x)`.
+    deps: []const []const u8 = &.{},
     range: ?SourceRange = null,
     sort_text: []const u8 = "",
 };

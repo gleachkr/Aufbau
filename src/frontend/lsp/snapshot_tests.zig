@@ -176,7 +176,7 @@ test "a proof body sees only the names declared before it" {
     }
     const unknown = std.mem.indexOfPos(u8, proof_text, first, "later []").?;
     const hover = (try snapshot.hoverAt(.proof, unknown)).?;
-    try std.testing.expect(std.mem.indexOf(u8, hover.markdown, "unknown") != null);
+    try std.testing.expect(std.mem.indexOf(u8, hover.markdown, "Unknown rule.") != null);
 }
 
 test "a snapshot with known bodies answers as one that parsed them" {

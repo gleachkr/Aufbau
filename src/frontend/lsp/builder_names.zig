@@ -149,7 +149,7 @@ fn indexView(
     const tokens = try source.scanSignature(self.allocator, signature);
     var scope = std.ArrayListUnmanaged(BinderDecl).empty;
     var local = std.ArrayListUnmanaged(BinderDecl).empty;
-    for (tokens) |token| {
+    for (tokens, 0..) |token, at| {
         if (token.role != .binder) continue;
         if (findBinderIn(decl.binders, token.text)) |rule_binder| {
             try addBinderUse(self, document, token.text, decl_index, decl.binders);
@@ -161,6 +161,7 @@ fn indexView(
             .name = token.text,
             .sort_name = token.sort,
             .bound = token.bound,
+            .deps = try groupDeps(self.allocator, tokens, at),
             .range = range,
         };
         try scope.append(self.allocator, binder);
@@ -168,7 +169,7 @@ fn indexView(
         if (range) |declared| try self.addSymbol(.{
             .source_range = declared,
             .target_range = declared,
-            .markdown = try binderMarkdown(self.allocator, decl, binder),
+            .markdown = try binderMarkdown(self.allocator, binder),
         });
     }
     for (tokens) |token| switch (token.role) {
@@ -235,8 +236,26 @@ fn addBinderUse(
     try self.addSymbol(.{
         .source_range = range,
         .target_range = binder.range orelse decl.name_range,
-        .markdown = try binderMarkdown(self.allocator, decl, binder),
+        .markdown = try binderMarkdown(self.allocator, binder),
     });
+}
+
+/// The dependencies written after the sort of the group `tokens[at]` names:
+/// `x` for each of `a b` in `(a b: wff x)`.
+fn groupDeps(
+    allocator: std.mem.Allocator,
+    tokens: []const source.SignatureToken,
+    at: usize,
+) ![]const []const u8 {
+    var i = at;
+    while (i < tokens.len and tokens[i].role == .binder) i += 1;
+    if (i >= tokens.len or tokens[i].role != .sort) return &.{};
+    i += 1;
+    var deps = std.ArrayListUnmanaged([]const u8).empty;
+    while (i < tokens.len and tokens[i].role == .dep) : (i += 1) {
+        try deps.append(allocator, tokens[i].text);
+    }
+    return try deps.toOwnedSlice(allocator);
 }
 
 /// An annotation may name a rule declared after it (`@relation` sits on

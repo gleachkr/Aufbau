@@ -130,11 +130,7 @@ pub fn indexMathStringIn(
                 try self.addSymbol(.{
                     .source_range = range,
                     .target_range = binder.range orelse decl.name_range,
-                    .markdown = try binderMarkdown(
-                        self.allocator,
-                        decl,
-                        binder,
-                    ),
+                    .markdown = try binderMarkdown(self.allocator, binder),
                 });
                 continue;
             }

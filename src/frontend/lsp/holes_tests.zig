@@ -222,7 +222,7 @@ fn expectPartlyInferredHover(
         token,
         proof_text[hover.range.start..hover.range.end],
     );
-    try std.testing.expect(std.mem.startsWith(u8, hover.markdown, "Partly inferred expression:"));
+    try std.testing.expect(std.mem.startsWith(u8, hover.markdown, "```mm0\n$ "));
     try std.testing.expect(std.mem.containsAtLeast(u8, hover.markdown, 1, expected));
 }
 

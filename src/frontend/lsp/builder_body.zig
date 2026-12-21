@@ -25,17 +25,9 @@ const RuleResolution = model.RuleResolution;
 const completionSortText = completion.completionSortText;
 const sort_group_proof_reference = completion.sort_group_proof_reference;
 
-const ambiguousHypMarkdown = markdown.ambiguousHypMarkdown;
 const binderMarkdown = markdown.binderMarkdown;
 const hypRefMarkdown = markdown.hypRefMarkdown;
-const namedHypMarkdown = markdown.namedHypMarkdown;
 const proofLineMarkdown = markdown.proofLineMarkdown;
-const unknownBindingMarkdown = markdown.unknownBindingMarkdown;
-const unknownHypMarkdown = markdown.unknownHypMarkdown;
-const unknownNamedHypMarkdown = markdown.unknownNamedHypMarkdown;
-const unknownLineMarkdown = markdown.unknownLineMarkdown;
-const unknownRuleMarkdown = markdown.unknownRuleMarkdown;
-const unresolvedBindingMarkdown = markdown.unresolvedBindingMarkdown;
 
 const findBinder = support.findBinder;
 const proofSpanRange = support.proofSpanRange;
@@ -124,7 +116,7 @@ const BodyBuilder = struct {
             if (!first.found_existing) first.value_ptr.* = .{
                 .source_range = range,
                 .target_range = range,
-                .markdown = try markdown.namedUnknownMarkdown(self.allocator, token.text, unknown.sort),
+                .markdown = try markdown.namedUnknownMarkdown(self.allocator, unknown.sort),
                 .unknown = true,
             };
             var symbol = first.value_ptr.*;
@@ -216,12 +208,8 @@ const BodyBuilder = struct {
             try self.addSymbol(.{
                 .source_range = proofSpanRange(app.rule_span),
                 .target_range = null,
-                .markdown = try unknownRuleMarkdown(
-                    self.allocator,
-                    app.rule_name,
-                ),
+                .markdown = markdown.unknown_rule_markdown,
             });
-            try self.indexUnknownArgBindings(app);
         }
 
         for (app.arg_bindings) |binding| try self.indexMath(binding.formula);
@@ -249,11 +237,7 @@ const BodyBuilder = struct {
                 try self.addSymbol(.{
                     .source_range = proofSpanRange(binding.name_span),
                     .target_range = null,
-                    .markdown = try unknownBindingMarkdown(
-                        self.allocator,
-                        binding.name,
-                        decl.name,
-                    ),
+                    .markdown = markdown.unknown_binding_markdown,
                 });
                 continue;
             };
@@ -263,28 +247,7 @@ const BodyBuilder = struct {
                     binder.range orelse decl.name_range
                 else
                     null,
-                .markdown = try binderMarkdown(
-                    self.allocator,
-                    decl,
-                    binder,
-                ),
-            });
-        }
-    }
-
-    fn indexUnknownArgBindings(
-        self: *BodyBuilder,
-        app: proof_script.RuleApplication,
-    ) !void {
-        for (app.arg_bindings) |binding| {
-            try self.addSymbol(.{
-                .source_range = proofSpanRange(binding.name_span),
-                .target_range = null,
-                .markdown = try unresolvedBindingMarkdown(
-                    self.allocator,
-                    binding.name,
-                    app.rule_name,
-                ),
+                .markdown = try binderMarkdown(self.allocator, binder),
             });
         }
     }
@@ -294,18 +257,14 @@ const BodyBuilder = struct {
         hyp: proof_script.HypRef,
     ) !void {
         const block = self.blockInfo();
-        if (hyp.name) |name| return self.addNamedHypRef(hyp, name);
+        if (hyp.name != null) return self.addNamedHypRef(hyp);
         if (hyp.index == 0 or
             (block.hyp_count_known and hyp.index > block.hyp_count))
         {
             try self.addSymbol(.{
                 .source_range = proofSpanRange(hyp.span),
                 .target_range = null,
-                .markdown = try unknownHypMarkdown(
-                    self.allocator,
-                    block.source.name,
-                    hyp.index,
-                ),
+                .markdown = markdown.unknown_hyp_markdown,
             });
             return;
         }
@@ -313,11 +272,7 @@ const BodyBuilder = struct {
             try self.addSymbol(.{
                 .source_range = proofSpanRange(hyp.span),
                 .target_range = null,
-                .markdown = try unknownHypMarkdown(
-                    self.allocator,
-                    block.source.name,
-                    hyp.index,
-                ),
+                .markdown = markdown.unknown_hyp_markdown,
             });
             return;
         };
@@ -326,17 +281,18 @@ const BodyBuilder = struct {
             decl.hypotheses[hyp.index - 1]
         else
             null;
+        // Hovered by position, the hypothesis's other reference is its name.
+        const other: ?markdown.OtherHypRef = if (hyp_decl) |item|
+            if (item.name) |name| .{ .name = name } else null
+        else
+            null;
         try self.addSymbol(.{
             .source_range = proofSpanRange(hyp.span),
             .target_range = if (hyp_decl) |item| item.range else decl.name_range,
             .markdown = try hypRefMarkdown(
                 self.allocator,
-                block.source.name,
-                null,
-                hyp.index,
-                block.hyp_count,
-                block.hyp_count_known,
                 if (hyp_decl) |item| item.text else null,
+                other,
             ),
         });
     }
@@ -344,7 +300,6 @@ const BodyBuilder = struct {
     fn addNamedHypRef(
         self: *BodyBuilder,
         hyp: proof_script.HypRef,
-        name: []const u8,
     ) !void {
         const block = self.blockInfo();
         const source_range = proofSpanRange(hyp.span);
@@ -352,7 +307,7 @@ const BodyBuilder = struct {
             try self.addSymbol(.{
                 .source_range = source_range,
                 .target_range = null,
-                .markdown = try namedHypMarkdown(self.allocator, block.source.name, name),
+                .markdown = try hypRefMarkdown(self.allocator, null, null),
             });
             return;
         };
@@ -364,7 +319,7 @@ const BodyBuilder = struct {
             try self.addSymbol(.{
                 .source_range = source_range,
                 .target_range = decl.name_range,
-                .markdown = try namedHypMarkdown(self.allocator, block.source.name, name),
+                .markdown = try hypRefMarkdown(self.allocator, null, null),
             });
             return;
         }
@@ -382,11 +337,7 @@ const BodyBuilder = struct {
                 try self.addSymbol(.{
                     .source_range = source_range,
                     .target_range = null,
-                    .markdown = try ambiguousHypMarkdown(
-                        self.allocator,
-                        block.source.name,
-                        name,
-                    ),
+                    .markdown = markdown.ambiguous_hyp_markdown,
                 });
                 return;
             },
@@ -394,11 +345,7 @@ const BodyBuilder = struct {
                 try self.addSymbol(.{
                     .source_range = source_range,
                     .target_range = null,
-                    .markdown = try unknownNamedHypMarkdown(
-                        self.allocator,
-                        block.source.name,
-                        name,
-                    ),
+                    .markdown = markdown.unknown_named_hyp_markdown,
                 });
                 return;
             },
@@ -410,12 +357,8 @@ const BodyBuilder = struct {
             .target_range = item.name_range orelse item.range,
             .markdown = try hypRefMarkdown(
                 self.allocator,
-                block.source.name,
-                name,
-                index + 1,
-                block.hyp_count,
-                block.hyp_count_known,
                 item.text,
+                .{ .index = index + 1 },
             ),
         });
     }
@@ -425,7 +368,7 @@ const BodyBuilder = struct {
             try self.addSymbol(.{
                 .source_range = proofSpanRange(ref.span),
                 .target_range = null,
-                .markdown = try unknownLineMarkdown(self.allocator, ref.label),
+                .markdown = markdown.unknown_line_markdown,
             });
             return;
         };

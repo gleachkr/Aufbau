@@ -557,7 +557,7 @@ test "LSP navigation cache invalidates changed mm0 sibling" {
         u8,
         markdown,
         1,
-        "unknown rule `keep`",
+        "Unknown rule.",
     ));
 }
 
@@ -618,7 +618,7 @@ test "LSP proof unknown rule has hover but no definition" {
         u8,
         markdown,
         1,
-        "unknown rule `missing`",
+        "Unknown rule.",
     ));
 
     const definition = try session.handler.@"textDocument/definition"(arena, .{
@@ -816,7 +816,7 @@ test "LSP finds a named unknown's occurrences in its proof, and renames them" {
         .position = at_b,
     })) orelse return error.ExpectedHover;
     try std.testing.expectEqualStrings(
-        "`?b` is a named unknown of sort `nat`, not yet fixed.",
+        "Named unknown of sort `nat`, not yet fixed.",
         hover.contents.markup_content.value,
     );
 

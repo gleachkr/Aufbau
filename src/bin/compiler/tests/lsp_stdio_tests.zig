@@ -5,7 +5,7 @@ const lsp_server = @import("../lsp.zig");
 const Handler = lsp_server.Handler;
 const pathToUri = lsp_server.pathToUri;
 const Input = @import("../lsp_input.zig").Input;
-const queued_hole_value = "Inferred expression:\n\n```mm0\n$ top $\n```";
+const queued_hole_value = "```mm0\n$ top $\n```";
 
 const queued_mm0_text = "--| @hole _wff\n" ++
     \\provable sort wff;
@@ -354,7 +354,7 @@ test "LSP over stdio shows the hole values of the text a hover is about" {
         try client.hoverFrame(1, client.proof_uri),
     }));
     try client.expect(&.{
-        .{ .answered = .{ .id = 1, .value = "Inferred expression:\n\n```mm0\n$ bot $\n```" } },
+        .{ .answered = .{ .id = 1, .value = "```mm0\n$ bot $\n```" } },
         .{ .published = .{ .version = 2, .count = 0 } },
     });
     try client.expectEnd();

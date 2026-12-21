@@ -2031,12 +2031,11 @@ function statementHoverDom(stmt) {
 }
 
 // Append the rest of a hover markdown below the statement chips. The server's
-// declaration hover has a fixed shape: a one-line summary, the declaration in
-// a code fence with its `@directive` lines ahead of the signature, then the
-// doc comment (the plain `--|` prose) as markdown paragraphs. The signature
-// itself is skipped — the chips above already show the statement — and the
-// rest is laid out as doc, directives, summary: the doc is what a reader
-// wants first; the summary only repeats the caption. Directive lines drop
+// declaration hover is the declaration in a code fence with its `@directive`
+// lines ahead of the signature, then the doc comment (the plain `--|` prose)
+// as markdown paragraphs. The signature itself is skipped — the chips above
+// already show the statement — and the rest is laid out as doc, then
+// directives: the doc is what a reader wants first. Directive lines drop
 // the `--|` comment marker: it is source syntax, and most monospace fonts
 // ligature it into an arrow-like glyph; each one is its own line so a long
 // `@view` wraps with a hanging indent instead of running off the popover.
@@ -2044,15 +2043,12 @@ function appendHoverProse(dom, markdown) {
   const parts = markdown.split(/```[^\n]*\n?/);
   const annotations = [];
   const paragraphs = [];
-  let summary = "";
   parts.forEach((part, i) => {
     if (i % 2 === 1) {
       for (const line of part.split("\n")) {
         const m = /^--\|\s*(.*)$/.exec(line);
         if (m && m[1]) annotations.push(m[1]);
       }
-    } else if (i === 0) {
-      summary = part.trim();
     } else {
       for (const para of part.split(/\n[ \t]*\n/)) {
         if (para.trim()) paragraphs.push(para.trim());
@@ -2089,11 +2085,6 @@ function appendHoverProse(dom, markdown) {
       list.append(el);
     }
     dom.append(list);
-  }
-  if (summary) {
-    const el = document.createElement("div");
-    appendInlineMarkdown(el, summary);
-    dom.append(el);
   }
 }
 
