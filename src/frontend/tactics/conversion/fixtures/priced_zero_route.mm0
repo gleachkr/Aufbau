@@ -1,0 +1,115 @@
+-- A route's price counts what crossing each edge writes, not only the
+-- edge's own line. Both sides below hold a factor 0, so `mul_zero` turns
+-- each into 0 in a line or two. Counting edges alone, the cheapest route
+-- crossed a few splices of the product whose expanded members then had to
+-- be written out one by one (38 lines); priced, the route is 4 lines.
+-- From a generated field batch (the theory is cardano.mm0's field).
+
+delimiter $ ( ) - / $;
+
+provable sort wff;
+sort R;
+
+term bi (a b: wff): wff;
+infixl bi: $↔$ prec 20;
+term eq (a b: R): wff;
+infixl eq: $=$ prec 50;
+term ne (a b: R): wff;
+infixl ne: $≠$ prec 50;
+
+term zero: R;
+notation zero: R = ($0$:max);
+term one: R;
+notation one: R = ($1$:max);
+--| @acui add_assoc add_comm zero _
+term add (a b: R): R;
+infixl add: $+$ prec 64;
+--| @acui mul_assoc mul_comm one _
+term mul (a b: R): R;
+infixl mul: $*$ prec 70;
+term neg (a: R): R;
+prefix neg: $-$ prec 90;
+term inv (a: R): R;
+
+-- ------------------------------------------------------------------
+-- Equality and congruence
+-- ------------------------------------------------------------------
+
+--| @relation wff bi bi_refl bi_trans bi_symm mpbi
+axiom bi_refl (a: wff): $ a ↔ a $;
+axiom bi_trans (a b c: wff): $ a ↔ b $ > $ b ↔ c $ > $ a ↔ c $;
+axiom bi_symm (a b: wff): $ a ↔ b $ > $ b ↔ a $;
+axiom mpbi (a b: wff): $ a ↔ b $ > $ a $ > $ b $;
+
+--| @relation R eq eq_refl eq_trans eq_symm _
+axiom eq_refl (a: R): $ a = a $;
+axiom eq_trans (a b c: R): $ a = b $ > $ b = c $ > $ a = c $;
+axiom eq_symm (a b: R): $ a = b $ > $ b = a $;
+
+--| @congr
+axiom bi_congr (a b c d: wff): $ a ↔ b $ > $ c ↔ d $ > $ (a ↔ c) ↔ (b ↔ d) $;
+--| @congr
+axiom eq_congr (a b c d: R): $ a = b $ > $ c = d $ > $ (a = c) ↔ (b = d) $;
+--| @congr
+axiom ne_congr (a b c d: R): $ a = b $ > $ c = d $ > $ (a ≠ c) ↔ (b ≠ d) $;
+--| @congr
+axiom add_congr (a b c d: R): $ a = b $ > $ c = d $ > $ a + c = b + d $;
+--| @congr
+axiom mul_congr (a b c d: R): $ a = b $ > $ c = d $ > $ a * c = b * d $;
+--| @congr
+axiom neg_congr (a b: R): $ a = b $ > $ -a = -b $;
+--| @congr
+axiom inv_congr (a b: R): $ a = b $ > $ inv a = inv b $;
+
+-- ------------------------------------------------------------------
+-- Field axioms
+-- ------------------------------------------------------------------
+
+--| @conversion assoc
+axiom add_assoc (a b c: R): $ (a + b) + c = a + (b + c) $;
+--| @conversion comm
+axiom add_comm (a b: R): $ a + b = b + a $;
+--| @conversion assoc
+axiom mul_assoc (a b c: R): $ (a * b) * c = a * (b * c) $;
+--| @conversion comm
+axiom mul_comm (a b: R): $ a * b = b * a $;
+
+--| @compute ltr
+axiom add_zero (a: R): $ a + 0 = a $;
+--| @compute ltr
+axiom mul_zero (a: R): $ a * 0 = 0 $;
+--| @compute ltr
+axiom mul_one (a: R): $ a * 1 = a $;
+--| @compute ltr
+axiom add_neg (a: R): $ a + -a = 0 $;
+--| @compute ltr
+axiom distrib (a b c: R): $ a * (b + c) = a * b + a * c $;
+--| @compute ltr
+axiom neg_mul (a b: R): $ (-a) * b = -(a * b) $;
+--| @compute ltr
+axiom neg_neg (a: R): $ -(-a) = a $;
+-- Enrolled as a plain conversion, not a fold: as a fold it would
+-- distribute every negated sum in sight.
+--| @conversion ltr
+axiom neg_add (a b: R): $ -(a + b) = -a + -b $;
+
+--| @conversion ltr
+axiom mul_inv (a: R): $ a ≠ 0 $ > $ a * inv a = 1 $;
+
+--| @conversion unfold
+def div (a b: R): R = $ a * inv b $;
+infixl div: $/$ prec 70;
+
+-- ------------------------------------------------------------------
+-- Numerals. Halves and thirds must exist, so 2 and 3 are nonzero.
+-- ------------------------------------------------------------------
+
+def two: R = $ 1 + 1 $;
+notation two: R = ($2$:max);
+--| @conversion unfold
+def three: R = $ 1 + 1 + 1 $;
+notation three: R = ($3$:max);
+axiom two_ne_zero: $ 2 ≠ 0 $;
+axiom three_ne_zero: $ 3 ≠ 0 $;
+
+theorem g4 (a b c: R) (h1: $ b = ((b / 2) + (b / 2)) $) (h2: $ c = ((2 / c) / (- a)) $): $ (((c / b) * b) * ((c * c) * (0 * a))) = ((b * (c * (inv b))) * ((c * c) * (a * 0))) $;

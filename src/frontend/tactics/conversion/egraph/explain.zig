@@ -393,6 +393,25 @@ pub const ExplainCtx = struct {
     rule_directed: ?[]const bool = null,
     /// Lazily built index for `regroupEdges`.
     regroups: ?Regroups = null,
+    /// Per edge: the price of what crossing it writes first
+    /// (`childPrice`).
+    child_prices: std.AutoHashMapUnmanaged(PriceKey, Price) = .{},
+    /// Per pair of nodes and bound: the price of the cheapest route
+    /// (`distance`).
+    distances: std.AutoHashMapUnmanaged(DistanceKey, Distance) = .{},
+    /// Per node, goal and bound: the `distance` search, kept so that a
+    /// call asking for more takes it on from where the last one stopped.
+    searches: std.AutoHashMapUnmanaged(SearchKey, *Search) = .{},
+    /// Per goal term: its base-cost search backwards, as far as it has
+    /// gone (`toGoal`).
+    backs: std.AutoHashMapUnmanaged(*const Term, *Back) = .{},
+    /// Per class: its nodes, listed once a backward search needs them.
+    class_nodes: ?std.AutoHashMapUnmanaged(EClassId, std.ArrayListUnmanaged(ENodeId)) = null,
+    /// Per bag: the regroup edges to it, once every bag has been asked
+    /// for its own (`regroupsInto`).
+    regroups_into: ?std.AutoHashMapUnmanaged(ENodeId, std.ArrayListUnmanaged(RouteEdge)) = null,
+    /// Per term: `termHash`, worked out once.
+    term_hashes: std.AutoHashMapUnmanaged(*const Term, u64) = .{},
     /// Each term's size, counted once: terms share their parts, so a
     /// term counted as a tree could cost its size many times over.
     sizes: std.AutoHashMapUnmanaged(*const Term, usize) = .{},
@@ -410,6 +429,7 @@ pub const ExplainCtx = struct {
     dijkstra: ?struct {
         dist: []usize,
         prev: []?WeightedPrev,
+        done: []bool,
         touched: std.ArrayListUnmanaged(ENodeId) = .empty,
     } = null,
 
@@ -682,11 +702,13 @@ pub const ExplainCtx = struct {
     };
 
     /// Where the stretch of `path` from `start` ends that runs against
-    /// its rules.
+    /// its rules. A regroup ends it too: `crossBack` crosses a stretch
+    /// turned round, and a regroup is only ever crossed the way it was
+    /// found (`processRegroup`).
     fn stretchEnd(path: []const Traversed, start: usize) usize {
         var end = start;
         for (path[start..], start..) |edge, i| {
-            if (withRule(edge)) break;
+            if (withRule(edge) or edge.just == .regroup) break;
             if (againstRule(edge)) end = i + 1;
         }
         return end;
@@ -1190,13 +1212,15 @@ pub const ExplainCtx = struct {
         return adj;
     }
 
-    /// Emission-cost heuristic for traversing one recorded edge. A
+    /// Emission-cost heuristic for one recorded edge's own line. A
     /// directed rule (a `@compute` fold or a theorem enrolled in a
     /// single orientation) is cheap along its enrolled direction, where
     /// the lowering cites it as it is stated, and expensive against it,
     /// where the lowering must interpose the relation's `symm`.
-    /// Everything else is plain route length.
-    fn edgeCost(self: *ExplainCtx, re: RouteEdge) error{OutOfMemory}!usize {
+    /// Everything else is plain route length. An edge's price adds what
+    /// crossing it writes first (`childPrice`), so this is a lower bound
+    /// on it.
+    fn baseCost(self: *ExplainCtx, re: RouteEdge) error{OutOfMemory}!usize {
         return switch (re.just) {
             .congruence, .splice, .regroup => 1,
             .pool_equation, .image => 2,
@@ -1206,6 +1230,449 @@ pub const ExplainCtx = struct {
                 break :blk if (re.forward) 1 else 6;
             },
         };
+    }
+
+    /// A price worked out as far as a search needed it: exactly, or only
+    /// as a bound from below once it passed the search's limit.
+    const Price = struct {
+        at_least: usize,
+        exact: bool,
+
+        /// Nothing can be written.
+        const none: Price = .{ .at_least = std.math.maxInt(usize), .exact = true };
+
+        fn of(price: usize) Price {
+            return .{ .at_least = price, .exact = true };
+        }
+
+        fn isNone(price: Price) bool {
+            return price.exact and price.at_least == std.math.maxInt(usize);
+        }
+
+        /// A price found before, if it answers a search with `limit`.
+        fn under(price: Price, limit: usize) ?Price {
+            return if (price.exact or price.at_least > limit) price else null;
+        }
+    };
+
+    /// The parts of a price added up, each worked out under what is left
+    /// of the limit; it stops at the first that passes it.
+    const Sum = struct {
+        total: usize = 0,
+        limit: usize,
+        /// Set at the first part priced only from below, or that cannot
+        /// be written.
+        result: ?Price = null,
+
+        fn room(sum: *const Sum) usize {
+            return sum.limit -| sum.total;
+        }
+
+        fn done(sum: *const Sum) bool {
+            return sum.result != null;
+        }
+
+        fn add(sum: *Sum, part: Price) void {
+            if (sum.result != null) return;
+            if (part.isNone()) {
+                sum.result = Price.none;
+                return;
+            }
+            sum.total +|= part.at_least;
+            if (!part.exact) sum.result = .{ .at_least = sum.total, .exact = false };
+        }
+
+        fn price(sum: *const Sum) Price {
+            return sum.result orelse Price.of(sum.total);
+        }
+    };
+
+    const PriceKey = struct { a: ENodeId, b: ENodeId, age: u32, kind: u8, slot: u32, forward: bool };
+    const DistanceKey = struct { from: ENodeId, to: *const Term };
+
+    /// A `distance` worked out under `bound`. An exact price whose route
+    /// rests on nothing younger than `since` holds under every bound from
+    /// `since` up to `bound`: fewer edges price no route lower, and that
+    /// one is still there. A bound from below holds under every lower
+    /// bound.
+    const Distance = struct {
+        price: Price,
+        since: u32,
+        bound: u32,
+
+        fn under(d: Distance, bound: u32, limit: usize) ?Price {
+            if (bound > d.bound) return null;
+            if (d.price.exact and bound < d.since) return null;
+            return d.price.under(limit);
+        }
+    };
+
+    /// The price of the routes crossing an edge writes before its own
+    /// line: a congruence's differing arguments, a conditional rule's
+    /// premises, an image's premise, a splice's expanded members, a
+    /// regroup's member as `via`. Each is the cheapest route between the
+    /// terms the edge's nodes hold, the way the edge is crossed, over
+    /// edges older than what it rests on, so the prices below are of
+    /// older edges and the recursion ends.
+    fn childPrice(self: *ExplainCtx, re: RouteEdge, limit: usize) error{OutOfMemory}!Price {
+        const just = re.just;
+        const ends = justEndpoints(just);
+        const key = PriceKey{
+            .a = ends.a,
+            .b = ends.b,
+            .age = re.age,
+            .kind = @backingInt(just),
+            .slot = if (just == .rule) just.rule.rule_slot else 0,
+            .forward = re.forward,
+        };
+        if (self.child_prices.get(key)) |memo| if (memo.under(limit)) |price| return price;
+        var sum = Sum{ .limit = limit };
+        switch (just) {
+            // Written later, once, where the chain's term is aligned.
+            .pool_equation, .congruence => {},
+            .rule => |r| for (r.premises, self.rules[r.rule_slot].premises) |premise, stated| {
+                if (sum.done()) break;
+                sum.add(switch (premise) {
+                    .equation => |eq| try self.distance(
+                        try self.premiseSide(stated.template.app.args[0], eq.lhs_node, r.subst, r.fired_at),
+                        try self.premiseSide(stated.template.app.args[1], eq.rhs_node, r.subst, r.fired_at),
+                        r.fired_at,
+                        sum.room(),
+                    ),
+                    .fact => |fact| try self.distance(
+                        try self.ownTerm(fact.fact_node),
+                        try self.premiseSide(stated.template, fact.premise_node, r.subst, r.fired_at),
+                        r.fired_at,
+                        sum.room(),
+                    ),
+                });
+            },
+            .image => |img| sum.add(if (re.forward)
+                try self.nodeDistance(img.left, img.right, img.fired_at, sum.room())
+            else
+                try self.nodeDistance(img.right, img.left, img.fired_at, sum.room())),
+            .splice => |sp| if (re.forward) try self.expansionsPrice(&sum, sp.from, sp.members, sp.expansion, re.age),
+            .regroup => |rg| {
+                const member = (try self.ownTerm(rg.from)).children[rg.member].?;
+                sum.add(try self.distance(member, try self.ownTerm(rg.via), re.age, sum.room()));
+            },
+        }
+        const price = sum.price();
+        try self.child_prices.put(self.allocator(), key, price);
+        return price;
+    }
+
+    /// The price of writing the members of bag `node` that a splice
+    /// expanded (`snapshot` and `entries`, as recorded) as the sums they
+    /// expanded through, and so on down. A recorded member pairs with a
+    /// class the node was built over that was one with it then.
+    fn expansionsPrice(
+        self: *ExplainCtx,
+        sum: *Sum,
+        node: ENodeId,
+        snapshot: []const EClassId,
+        entries: []const ?*const SpliceExpansion,
+        bound: u32,
+    ) error{OutOfMemory}!void {
+        const born = try self.history.bagMembers(node);
+        const own = try self.ownTerm(node);
+        const alloc = self.allocator();
+        const used = try alloc.alloc(bool, born.len);
+        defer alloc.free(used);
+        @memset(used, false);
+        const class_node = self.eg.class_node.items;
+        for (snapshot, entries) |class, maybe_exp| {
+            if (sum.done()) return;
+            const idx = for (born, used, 0..) |member, *taken, i| {
+                if (taken.* or !self.history.joined(class_node[member], class_node[class], bound)) continue;
+                taken.* = true;
+                break i;
+            } else return sum.add(Price.none);
+            const exp = maybe_exp orelse continue;
+            const member = own.children[idx].?;
+            const expanded = try self.ownTerm(exp.node);
+            sum.add(try self.distance(member, expanded, bound, sum.room()));
+            try self.expansionsPrice(sum, exp.node, exp.members, exp.entries, bound);
+        }
+    }
+
+    /// A premise side as `explainPremises` renders it, near enough to
+    /// price: a variable is its binding, anything else the instance
+    /// recorded when the rule fired.
+    fn premiseSide(
+        self: *ExplainCtx,
+        template: TemplateExpr,
+        node: ENodeId,
+        subst: []const ?Child,
+        bound: u32,
+    ) error{OutOfMemory}!*const Term {
+        switch (template) {
+            .binder => |b| if (subst[b]) |binding| switch (binding) {
+                .class => |class| {
+                    const found = try self.history.termOfClass(self.eg.class_node.items[class], no_mask, bound, bound);
+                    if (found) |smallest| return smallest.term;
+                },
+                .bound => {},
+            },
+            .app => {},
+        }
+        return try self.ownTerm(node);
+    }
+
+    /// `distance` between two nodes' own terms.
+    fn nodeDistance(self: *ExplainCtx, from: ENodeId, to: ENodeId, bound: u32, limit: usize) error{OutOfMemory}!Price {
+        return try self.distance(try self.ownTerm(from), try self.ownTerm(to), bound, limit);
+    }
+
+    /// What a search may spend on pricing an edge out of a node it
+    /// reached at `at`: enough to tell whether crossing it costs no
+    /// more than `next`, the next price the search has queued. Priced
+    /// past that, the edge would only be put back behind it; its child
+    /// searches resume where they stopped (`Search`), so pricing it
+    /// again covers only the new ground.
+    fn childLimit(at: usize, base: usize, next: usize) usize {
+        return next -| (at +| base);
+    }
+
+    /// A search backwards from the nodes built as one term, over every
+    /// edge at its `baseCost` alone: what crossing an edge writes first
+    /// only adds to that, and a bound only takes edges away, so the price
+    /// it finds from a node is a floor under every `distance` from it to
+    /// the term (`toGoal`).
+    const Back = struct {
+        dist: std.AutoHashMapUnmanaged(ENodeId, usize) = .{},
+        done: std.AutoHashMapUnmanaged(ENodeId, void) = .{},
+        queue: std.PriorityQueue(WeightedItem, void, WeightedItem.order),
+    };
+
+    /// The backward search to `goal`, taken on until every node at most
+    /// `radius` from it is settled.
+    fn backTo(self: *ExplainCtx, goal: *const Term, radius: usize) error{OutOfMemory}!*Back {
+        const alloc = self.allocator();
+        const gop = try self.backs.getOrPut(alloc, goal);
+        if (!gop.found_existing) {
+            const back = try alloc.create(Back);
+            back.* = .{ .queue = .initContext({}) };
+            const class = self.eg.find(self.eg.nodes.items[goal.node].class);
+            const hash = try self.termHash(goal);
+            for ((try self.classNodes(class)).items) |node| {
+                const own = try self.ownTerm(node);
+                if (node != goal.node and (try self.termHash(own) != hash or !termEql(self.eg, own, goal))) continue;
+                try back.dist.put(alloc, node, 0);
+                try back.queue.push(alloc, .{ .cost = 0, .seq = 0, .node = node });
+            }
+            gop.value_ptr.* = back;
+        }
+        const back = gop.value_ptr.*;
+        const adj = try self.routeAdj();
+        while (back.queue.peek()) |top| {
+            if (top.cost > radius) break;
+            const item = back.queue.pop().?;
+            if (item.cost > back.dist.get(item.node).?) continue;
+            if ((try back.done.getOrPut(alloc, item.node)).found_existing) continue;
+            // Every edge into the node: the route edges are listed both
+            // ways, so crossing one into it is its own entry turned round.
+            for (adj[item.node].items) |re| {
+                var into = re;
+                into.forward = !re.forward;
+                try relaxBack(back, alloc, re.to, item.cost +| try self.baseCost(into));
+            }
+            for (try self.regroupsInto(item.node)) |re| {
+                try relaxBack(back, alloc, re.just.regroup.from, item.cost +| try self.baseCost(re));
+            }
+        }
+        return back;
+    }
+
+    fn relaxBack(back: *Back, alloc: std.mem.Allocator, node: ENodeId, cost: usize) error{OutOfMemory}!void {
+        const known = try back.dist.getOrPut(alloc, node);
+        if (known.found_existing and known.value_ptr.* <= cost) return;
+        known.value_ptr.* = cost;
+        try back.queue.push(alloc, .{ .cost = cost, .seq = 0, .node = node });
+    }
+
+    /// A floor under the price from `node` to the goal of `back`, as far
+    /// as `back` has gone: exact for a settled node, else what everything
+    /// unsettled is known to cost at least. It never falls as `back` goes
+    /// further, and no edge lowers it by more than the edge costs.
+    fn toGoal(back: *const Back, node: ENodeId) usize {
+        if (back.done.contains(node)) return back.dist.get(node).?;
+        return if (back.queue.peek()) |top| top.cost else std.math.maxInt(usize);
+    }
+
+    fn classNodes(self: *ExplainCtx, class: EClassId) error{OutOfMemory}!*std.ArrayListUnmanaged(ENodeId) {
+        const alloc = self.allocator();
+        if (self.class_nodes == null) {
+            var lists: std.AutoHashMapUnmanaged(EClassId, std.ArrayListUnmanaged(ENodeId)) = .{};
+            for (self.eg.nodes.items, 0..) |stored, idx| {
+                const gop = try lists.getOrPut(alloc, self.eg.find(stored.class));
+                if (!gop.found_existing) gop.value_ptr.* = .empty;
+                try gop.value_ptr.append(alloc, @intCast(idx));
+            }
+            self.class_nodes = lists;
+        }
+        return self.class_nodes.?.getPtr(class).?;
+    }
+
+    /// The regroup edges to `node`. Every bag is asked for its own once:
+    /// a regroup's two bags are one term up to the head's laws, but the
+    /// graph need not have joined their classes.
+    fn regroupsInto(self: *ExplainCtx, node: ENodeId) error{OutOfMemory}![]const RouteEdge {
+        if (self.opts.repeats_absorbed.len == 0) return &.{};
+        if (self.regroups_into == null) {
+            const alloc = self.allocator();
+            var into: std.AutoHashMapUnmanaged(ENodeId, std.ArrayListUnmanaged(RouteEdge)) = .{};
+            for (0..self.eg.nodes.items.len) |from| for (try self.regroupEdges(@intCast(from))) |re| {
+                const gop = try into.getOrPut(alloc, re.to);
+                if (!gop.found_existing) gop.value_ptr.* = .empty;
+                try gop.value_ptr.append(alloc, re);
+            };
+            self.regroups_into = into;
+        }
+        return if (self.regroups_into.?.get(node)) |list| list.items else &.{};
+    }
+
+    /// A hash of a term that agrees with `termEql`.
+    fn termHash(self: *ExplainCtx, term: *const Term) error{OutOfMemory}!u64 {
+        if (self.term_hashes.get(term)) |known| return known;
+        var h = std.hash.Wyhash.init(0);
+        switch (self.eg.nodes.items[term.node].node) {
+            .leaf => |leaf| std.hash.autoHash(&h, .{ @as(u8, 0), leaf }),
+            .bag => |bag| {
+                std.hash.autoHash(&h, .{ @as(u8, 1), bag.term_id });
+                for (term.children) |child| std.hash.autoHash(&h, try self.termHash(child.?));
+            },
+            .app => |app| {
+                std.hash.autoHash(&h, .{ @as(u8, 2), app.term_id });
+                for (app.children, term.children) |slot, child| switch (slot) {
+                    .bound => |leaf| std.hash.autoHash(&h, .{ @as(u8, 3), leaf }),
+                    .class => std.hash.autoHash(&h, try self.termHash(child.?)),
+                };
+            },
+        }
+        const hash = h.final();
+        try self.term_hashes.put(self.allocator(), term, hash);
+        return hash;
+    }
+
+    const SearchKey = struct { from: ENodeId, to: *const Term, bound: u32 };
+
+    /// A `distance` search, as far as it has gone.
+    const Search = struct {
+        /// Per node: the price of the cheapest route there, and the
+        /// youngest edge it rests on.
+        dist: std.AutoHashMapUnmanaged(ENodeId, Reached) = .{},
+        done: std.AutoHashMapUnmanaged(ENodeId, void) = .{},
+        queue: std.PriorityQueue(WeightedItem, void, WeightedItem.order),
+        seq: usize = 0,
+        /// The price once the goal is reached, or `Price.none` once
+        /// nothing is left to reach.
+        found: ?Price = null,
+        /// The youngest edge the route to the goal rests on.
+        since: u32 = 0,
+
+        const Reached = struct { cost: usize, since: u32 };
+    };
+
+    /// The price of the cheapest route from term `from_term` to term
+    /// `goal` over edges older than `bound` (as `weightedPath` finds it),
+    /// ending at any node built as `goal`, worked out up to `limit`.
+    /// `Price.none` when they were not one class then.
+    fn distance(
+        self: *ExplainCtx,
+        from_term: *const Term,
+        goal: *const Term,
+        bound: u32,
+        limit: usize,
+    ) error{OutOfMemory}!Price {
+        if (termEql(self.eg, from_term, goal)) return Price.of(0);
+        const from = from_term.node;
+        const to = goal.node;
+        if (!self.history.joined(from, to, bound)) return Price.none;
+        const key = DistanceKey{ .from = from, .to = goal };
+        if (self.distances.get(key)) |memo| if (memo.under(bound, limit)) |price| return price;
+        const floor = toGoal(try self.backTo(goal, limit), from);
+        // Not even every edge at its own line's price leads there.
+        if (floor == std.math.maxInt(usize)) return Price.none;
+        if (floor > limit) return .{ .at_least = floor, .exact = false };
+        const alloc = self.allocator();
+        const gop = try self.searches.getOrPut(alloc, .{ .from = from, .to = goal, .bound = bound });
+        if (!gop.found_existing) {
+            const search = try alloc.create(Search);
+            search.* = .{ .queue = .initContext({}) };
+            try search.dist.put(alloc, from, .{ .cost = 0, .since = 0 });
+            try search.queue.push(alloc, .{ .cost = floor, .seq = 0, .node = from });
+            gop.value_ptr.* = search;
+        }
+        const search = gop.value_ptr.*;
+        const price = try self.searchOn(search, goal, bound, limit);
+        try self.distances.put(alloc, key, .{ .price = price, .since = search.since, .bound = bound });
+        return price;
+    }
+
+    /// Take `search` on until it reaches `goal` or everything left
+    /// costs more than `limit`. Items are queued by the price at them
+    /// (`at`) plus `toGoal` from where they lead (A*): a floor under any
+    /// route through them, so the first goal node to come up is reached
+    /// at its price, and nodes that cannot be on a route within `limit`
+    /// never come up. The backward search may have gone further since an
+    /// item was queued; its floor then only rose, so the item is queued
+    /// again at the new one when it comes up. A search never resumes
+    /// itself: what it prices runs under bounds older than its own.
+    fn searchOn(self: *ExplainCtx, search: *Search, goal: *const Term, bound: u32, limit: usize) error{OutOfMemory}!Price {
+        if (search.found) |price| return price;
+        const adj = try self.routeAdj();
+        const alloc = self.allocator();
+        const queue = &search.queue;
+        const back = try self.backTo(goal, limit);
+        while (queue.peek()) |top| {
+            // Only what cannot lead to the goal is left.
+            if (top.cost == std.math.maxInt(usize)) break;
+            if (top.cost > limit) return .{ .at_least = top.cost, .exact = false };
+            var item = queue.pop().?;
+            const ahead = toGoal(back, if (item.edge) |re| re.to else item.node);
+            const key = item.at +| (if (item.edge) |re| try self.baseCost(re) +| item.known else 0) +| ahead;
+            if (key > item.cost) {
+                item.cost = key;
+                try queue.push(alloc, item);
+                continue;
+            }
+            if (item.edge) |re| {
+                if (search.done.contains(re.to)) continue;
+                const base = try self.baseCost(re);
+                const next = if (queue.peek()) |after| @min(after.cost, limit) else limit;
+                const child = try self.childPrice(re, childLimit(item.at +| ahead, base, next));
+                if (child.isNone()) continue;
+                const cost = item.at +| base +| child.at_least;
+                if (!child.exact) {
+                    try queue.push(alloc, .{ .cost = cost +| ahead, .seq = item.seq, .node = item.node, .edge = re, .at = item.at, .known = child.at_least });
+                    continue;
+                }
+                const reached = try search.dist.getOrPut(alloc, re.to);
+                if (reached.found_existing and cost >= reached.value_ptr.cost) continue;
+                reached.value_ptr.* = .{ .cost = cost, .since = @max(search.dist.get(item.node).?.since, re.age + 1) };
+                try queue.push(alloc, .{ .cost = cost +| ahead, .seq = item.seq, .node = re.to, .at = cost });
+                continue;
+            }
+            const reached = search.dist.get(item.node).?;
+            if (item.at > reached.cost) continue;
+            if ((try search.done.getOrPut(alloc, item.node)).found_existing) continue;
+            if (item.node == goal.node or termEql(self.eg, try self.ownTerm(item.node), goal)) {
+                search.since = reached.since;
+                search.found = Price.of(item.at);
+                return search.found.?;
+            }
+            const regroups = try self.regroupEdges(item.node);
+            for ([_][]const RouteEdge{ adj[item.node].items, regroups }) |list| for (list) |re| {
+                if (re.age >= bound or search.done.contains(re.to)) continue;
+                const lower = item.at +| try self.baseCost(re);
+                if (search.dist.get(re.to)) |known| if (lower >= known.cost) continue;
+                search.seq += 1;
+                try queue.push(alloc, .{ .cost = lower +| toGoal(back, re.to), .seq = search.seq, .node = item.node, .edge = re, .at = item.at });
+            };
+        }
+        search.found = Price.none;
+        return Price.none;
     }
 
     /// Per rule slot: enrolled in one direction only. Both orientations
@@ -1234,6 +1701,9 @@ pub const ExplainCtx = struct {
         just: Justification,
         age: u32,
         forward: bool,
+        /// The discovery number of the edge: of two routes of one price,
+        /// the one through the edge discovered first is kept.
+        seq: usize,
     };
 
     const WeightedItem = struct {
@@ -1242,6 +1712,15 @@ pub const ExplainCtx = struct {
         /// equal-cost pops settle in discovery order.
         seq: usize,
         node: ENodeId,
+        /// An edge out of `node` queued at its own line's price (`cost`
+        /// is `at`, the price at `node`, plus `baseCost`): what crossing
+        /// it writes first is priced only when it comes up, so only
+        /// edges that may lie on a cheapest route are priced whole.
+        edge: ?RouteEdge = null,
+        at: usize = 0,
+        /// For an `edge`: what crossing it writes first is known to cost
+        /// at least this much.
+        known: usize = 0,
 
         fn order(_: void, a: @This(), b: @This()) std.math.Order {
             if (a.cost != b.cost) return std.math.order(a.cost, b.cost);
@@ -1263,9 +1742,31 @@ pub const ExplainCtx = struct {
         vias: std.AutoHashMapUnmanaged(ViaKey, []const ENodeId) = .{},
         /// Per node: its regroup edges, once asked for.
         edges: std.AutoHashMapUnmanaged(ENodeId, []const RouteEdge) = .{},
+        /// The vias that regroup a member of a class into a built bag's
+        /// set, by the set the rest of the bag leaves (see `regroupHits`).
+        hits: std.HashMapUnmanaged(HitsKey, []const RegroupHit, HitsContext, std.hash_map.default_max_load_percentage) = .{},
     };
 
     const ViaKey = struct { class: EClassId, head: u32 };
+
+    /// A member's class under a head, and the classes the rest of its
+    /// bag holds (sorted, each once).
+    const HitsKey = struct { head: u32, class: EClassId, rest: []const EClassId };
+
+    const HitsContext = struct {
+        pub fn hash(_: HitsContext, key: HitsKey) u64 {
+            var h = std.hash.Wyhash.init(0);
+            std.hash.autoHash(&h, .{ key.head, key.class });
+            h.update(std.mem.sliceAsBytes(key.rest));
+            return h.final();
+        }
+        pub fn eql(_: HitsContext, a: HitsKey, b: HitsKey) bool {
+            return a.head == b.head and a.class == b.class and std.mem.eql(EClassId, a.rest, b.rest);
+        }
+    };
+
+    /// A via whose classes and the rest's make up the set of `targets`.
+    const RegroupHit = struct { via: ENodeId, targets: []const ENodeId };
 
     fn regroupIndex(self: *ExplainCtx) error{OutOfMemory}!*Regroups {
         if (self.regroups == null) {
@@ -1293,17 +1794,21 @@ pub const ExplainCtx = struct {
     }
 
     /// A head and a sorted list of classes taken as a set (repeats count
-    /// once).
+    /// once): the sum of the classes' own hashes, so the key of a set one
+    /// class away from a known one is worked out without listing it.
     fn setKey(head: u32, classes: []const EClassId) u64 {
-        var h = std.hash.Wyhash.init(0);
-        std.hash.autoHash(&h, head);
+        var key = std.hash.Wyhash.hash(1, std.mem.asBytes(&head));
         var prev: ?EClassId = null;
         for (classes) |c| {
             if (prev != null and prev.? == c) continue;
-            std.hash.autoHash(&h, c);
+            key +%= classKey(c);
             prev = c;
         }
-        return h.final();
+        return key;
+    }
+
+    fn classKey(class: EClassId) u64 {
+        return std.hash.Wyhash.hash(0, std.mem.asBytes(&class));
     }
 
     /// Whether two sorted lists of classes hold the same classes,
@@ -1362,14 +1867,43 @@ pub const ExplainCtx = struct {
         return vias.items;
     }
 
+    /// The vias of `class` under `head` (in `viasOf` order) that, merged
+    /// with the classes `rest` of the rest of a bag, give the set of some
+    /// built bags, with those bags. It depends on the rest's classes
+    /// only, so bags that differ in repeats or in the member share it.
+    fn regroupHits(self: *ExplainCtx, head: u32, class: EClassId, rest: []const EClassId) error{OutOfMemory}![]const RegroupHit {
+        const index = try self.regroupIndex();
+        if (index.hits.get(.{ .head = head, .class = class, .rest = rest })) |known| return known;
+        const alloc = self.allocator();
+        const rest_key = setKey(head, rest);
+        var hits: std.ArrayListUnmanaged(RegroupHit) = .empty;
+        for (try self.viasOf(class, head)) |via| {
+            var key = rest_key;
+            var prev: ?EClassId = null;
+            for (index.born[via]) |c| {
+                if (prev != null and prev.? == c) continue;
+                prev = c;
+                if (std.sort.binarySearch(EClassId, rest, c, orderClass) == null) key +%= classKey(c);
+            }
+            const targets = index.by_set.get(key) orelse continue;
+            try hits.append(alloc, .{ .via = via, .targets = targets.items });
+        }
+        try index.hits.put(alloc, .{ .head = head, .class = class, .rest = try alloc.dupe(EClassId, rest) }, hits.items);
+        return hits.items;
+    }
+
+    fn orderClass(a: EClassId, b: EClassId) std.math.Order {
+        return std.math.order(a, b);
+    }
+
     /// The regroup edges out of bag `node`: one of its members written as
     /// a same-head bag of that member's class (`via`) leaves flat members
     /// of the classes another bag `to` was built over, with repeats the
     /// checker drops (`ExplainOptions.repeats_absorbed`). The two sides
     /// are then one term up to the head's laws, so crossing the edge
     /// explains the member as `via` and writes one rearrangement
-    /// (`processRegroup`): it rests on the member's join with `via`
-    /// alone, and is usable from just after it. The graph
+    /// (`processRegroup`): it rests on the member's join with `via`, and
+    /// is usable from just after it, once the three nodes are built. The graph
     /// records no such edge: a splice expands a member through one sum
     /// of its class only (`bag_node_index`), so a sum reached by
     /// expanding through any other is joined, if at all, by a detour.
@@ -1377,52 +1911,65 @@ pub const ExplainCtx = struct {
     /// out explaining the member as `via`, and routes through such
     /// edges came out longer.
     fn regroupEdges(self: *ExplainCtx, node: ENodeId) error{OutOfMemory}![]const RouteEdge {
+        const stored = self.eg.nodes.items[node];
+        if (stored.born != .bag or
+            std.mem.indexOfScalar(u32, self.opts.repeats_absorbed, stored.born.bag.term_id) == null) return &.{};
         const index = try self.regroupIndex();
         if (index.edges.get(node)) |known| return known;
         const alloc = self.allocator();
         // One edge per target, the earliest usable.
         var best: std.AutoArrayHashMapUnmanaged(ENodeId, RouteEdge) = .{};
-        const stored = self.eg.nodes.items[node];
-        if (stored.born == .bag and
-            std.mem.indexOfScalar(u32, self.opts.repeats_absorbed, stored.born.bag.term_id) != null)
-        {
-            const head = stored.born.bag.term_id;
-            const sorted = index.born[node];
-            const born = try self.history.bagMembers(node);
-            const class_node = self.eg.class_node.items;
-            var flat: std.ArrayListUnmanaged(EClassId) = .empty;
-            for (born, 0..) |member, i| {
-                // A repeated member gives the same edges again.
-                if (std.mem.indexOfScalar(EClassId, born[0..i], member) != null) continue;
-                for (try self.viasOf(self.eg.find(member), head)) |via| {
-                    if (via == node) continue;
-                    const via_born = index.born[via];
-                    try flat.resize(alloc, sorted.len - 1 + via_born.len);
-                    regroupedClasses(flat.items, sorted, member, via_born);
-                    const targets = index.by_set.get(setKey(head, flat.items)) orelse continue;
-                    // Usable only after the join it rests on, never while
-                    // explaining that join.
-                    const age = (self.history.joinAge(via, class_node[member]) orelse 0) + 1;
-                    for (targets.items) |to| {
-                        if (to == node) continue;
-                        if (self.eg.nodes.items[to].born.bag.term_id != head) continue;
-                        const to_born = index.born[to];
-                        if (!sameClassSet(flat.items, to_born)) continue;
-                        if (std.mem.eql(EClassId, flat.items, to_born)) continue;
-                        const gop = try best.getOrPut(alloc, to);
-                        if (gop.found_existing and gop.value_ptr.age <= age) continue;
-                        gop.value_ptr.* = .{
-                            .just = .{ .regroup = .{
-                                .from = node,
-                                .to = to,
-                                .member = @intCast(i),
-                                .via = via,
-                            } },
-                            .age = age,
-                            .forward = true,
+        const head = stored.born.bag.term_id;
+        const sorted = index.born[node];
+        const born = try self.history.bagMembers(node);
+        const class_node = self.eg.class_node.items;
+        const nodes = self.eg.nodes.items;
+        var flat: std.ArrayListUnmanaged(EClassId) = .empty;
+        var rest: std.ArrayListUnmanaged(EClassId) = .empty;
+        for (born, 0..) |member, i| {
+            // A repeated member gives the same edges again.
+            if (std.mem.indexOfScalar(EClassId, born[0..i], member) != null) continue;
+            // The classes left once one copy of the member is taken out.
+            const single = std.mem.count(EClassId, sorted, &.{member}) == 1;
+            rest.clearRetainingCapacity();
+            for (sorted) |c| {
+                if (single and c == member) continue;
+                if (rest.items.len > 0 and rest.items[rest.items.len - 1] == c) continue;
+                try rest.append(alloc, c);
+            }
+            for (try self.regroupHits(head, self.eg.find(member), rest.items)) |hit| {
+                const via = hit.via;
+                if (via == node) continue;
+                const via_born = index.born[via];
+                try flat.resize(alloc, sorted.len - 1 + via_born.len);
+                regroupedClasses(flat.items, sorted, member, via_born);
+                // Usable only after the join it rests on, never while
+                // explaining that join, and once its nodes are built.
+                const rests = @max(
+                    (self.history.joinAge(via, class_node[member]) orelse 0) + 1,
+                    nodes[node].built,
+                    nodes[via].built,
+                );
+                for (hit.targets) |to| {
+                    if (to == node) continue;
+                    const age = @max(rests, nodes[to].built);
+                    if (best.get(to)) |known| if (known.age <= age) continue;
+                    if (nodes[to].born.bag.term_id != head) continue;
+                    const to_born = index.born[to];
+                    if (!sameClassSet(flat.items, to_born)) continue;
+                    if (std.mem.eql(EClassId, flat.items, to_born)) continue;
+                    const gop = try best.getOrPut(alloc, to);
+                    gop.value_ptr.* = .{
+                        .just = .{ .regroup = .{
+                            .from = node,
                             .to = to,
-                        };
-                    }
+                            .member = @intCast(i),
+                            .via = via,
+                        } },
+                        .age = age,
+                        .forward = true,
+                        .to = to,
+                    };
                 }
             }
         }
@@ -1432,9 +1979,11 @@ pub const ExplainCtx = struct {
     }
 
     /// Cheapest route between two same-class nodes over forest +
-    /// alternate edges under `edgeCost` (Dijkstra; deterministic:
-    /// adjacency in recording order, ties by discovery order). Null when
-    /// unreachable.
+    /// alternate edges, each priced at its own line (`baseCost`) plus
+    /// what crossing it writes first (`childPrice`) (Dijkstra; an edge is
+    /// priced whole only when it comes up; of two routes of one price the
+    /// one through the edge discovered first is kept, so the route does
+    /// not depend on how far edges were priced). Null when unreachable.
     fn weightedPath(
         self: *ExplainCtx,
         n1: ENodeId,
@@ -1448,16 +1997,20 @@ pub const ExplainCtx = struct {
             self.dijkstra = .{
                 .dist = try alloc.alloc(usize, adj.len),
                 .prev = try alloc.alloc(?WeightedPrev, adj.len),
+                .done = try alloc.alloc(bool, adj.len),
             };
             @memset(self.dijkstra.?.dist, std.math.maxInt(usize));
             @memset(self.dijkstra.?.prev, null);
+            @memset(self.dijkstra.?.done, false);
         }
         const scratch = &self.dijkstra.?;
         const dist = scratch.dist;
         const prev = scratch.prev;
+        const done = scratch.done;
         for (scratch.touched.items) |node| {
             dist[node] = std.math.maxInt(usize);
             prev[node] = null;
+            done[node] = false;
         }
         scratch.touched.clearRetainingCapacity();
         for (left) |node| {
@@ -1472,13 +2025,22 @@ pub const ExplainCtx = struct {
         var seq: usize = 0;
         try queue.push(alloc, .{ .cost = 0, .seq = seq, .node = n1 });
         while (queue.pop()) |item| {
-            if (item.cost > dist[item.node]) continue;
-            if (item.node == n2) break;
-            const regroups = try self.regroupEdges(item.node);
-            for ([_][]const RouteEdge{ adj[item.node].items, regroups }) |list| for (list) |re| {
-                if (re.age >= self.bound or closed.has(re.just, re.age)) continue;
-                const cost = item.cost + try self.edgeCost(re);
-                if (cost >= dist[re.to]) continue;
+            if (item.edge) |re| {
+                if (done[re.to]) continue;
+                const base = try self.baseCost(re);
+                const next = if (queue.peek()) |after| after.cost else std.math.maxInt(usize);
+                const child = try self.childPrice(re, childLimit(item.at, base, next));
+                if (child.isNone()) continue;
+                const cost = item.at +| base +| child.at_least;
+                if (!child.exact) {
+                    try queue.push(alloc, .{ .cost = cost, .seq = item.seq, .node = item.node, .edge = re, .at = item.at, .known = child.at_least });
+                    continue;
+                }
+                if (cost > dist[re.to]) continue;
+                if (cost == dist[re.to]) {
+                    const held = prev[re.to] orelse continue;
+                    if (held.seq <= item.seq) continue;
+                }
                 if (dist[re.to] == std.math.maxInt(usize)) try scratch.touched.append(alloc, re.to);
                 dist[re.to] = cost;
                 prev[re.to] = .{
@@ -1486,9 +2048,21 @@ pub const ExplainCtx = struct {
                     .just = re.just,
                     .age = re.age,
                     .forward = re.forward,
+                    .seq = item.seq,
                 };
+                try queue.push(alloc, .{ .cost = cost, .seq = item.seq, .node = re.to });
+                continue;
+            }
+            if (item.cost > dist[item.node] or done[item.node]) continue;
+            done[item.node] = true;
+            if (item.node == n2) break;
+            const regroups = try self.regroupEdges(item.node);
+            for ([_][]const RouteEdge{ adj[item.node].items, regroups }) |list| for (list) |re| {
+                if (re.age >= self.bound or closed.has(re.just, re.age) or done[re.to]) continue;
+                const lower = item.cost +| try self.baseCost(re);
+                if (lower >= dist[re.to]) continue;
                 seq += 1;
-                try queue.push(alloc, .{ .cost = cost, .seq = seq, .node = re.to });
+                try queue.push(alloc, .{ .cost = lower, .seq = seq, .node = item.node, .edge = re, .at = item.cost });
             };
         }
         if (n1 != n2 and prev[n2] == null) return null;

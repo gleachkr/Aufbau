@@ -1,0 +1,3 @@
+g4
+---
+goal: $ (((c / b) * b) * ((c * c) * (0 * a))) = ((b * (c * (inv b))) * ((c * c) * (a * 0))) $ by conversion?

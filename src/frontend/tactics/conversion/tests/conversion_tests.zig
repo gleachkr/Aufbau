@@ -1645,6 +1645,24 @@ test "conversion? keeps a repeat the checker would not drop" {
     try expectConversionCompiles(&arena, mm0_src, regroup_proof, found.items[0]);
 }
 
+test "conversion? prices an edge by what crossing it writes" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // Both sides hold a factor 0. Counting edges alone, the cheapest route
+    // crossed splices of the product whose expanded members were then
+    // written out one by one (38 lines); priced by what each crossing
+    // writes, `mul_zero` takes each side to 0 and the chain is 4 lines.
+    const mm0_src = @embedFile("../fixtures/priced_zero_route.mm0");
+    const proof_src = @embedFile("../fixtures/priced_zero_route.auf");
+
+    var found = try conversionSuggestions(&arena, mm0_src, proof_src, .{});
+    defer found.deinit();
+    try std.testing.expectEqual(types.SearchStatus.found, found.status);
+    try std.testing.expectEqual(@as(usize, 4), std.mem.count(u8, found.items[0].replacement, " by "));
+
+    try expectConversionCompiles(&arena, mm0_src, proof_src, found.items[0]);
+}
+
 test "conversion? crosses a bare-binder rewrite recorded at a bag of another class" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
