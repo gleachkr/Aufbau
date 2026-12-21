@@ -428,7 +428,7 @@ test "LSP code action writes the fixed named unknowns throughout the proof" {
     const arena = session.arena();
     try session.handler.putDocument(mm0_uri, mm0_text, 1);
     try session.open(proof_uri, proof_text);
-    const title = "Fill in the fixed unknowns";
+    const title = "Fill in available unknowns";
 
     // Offered on any line of the proof, the one naming no fixed unknown too.
     const l0 = std.mem.indexOf(u8, proof_text, "l0:").?;
@@ -473,7 +473,7 @@ test "LSP offers no fixed-unknowns fill in a proof without named unknowns" {
     try session.handler.putDocument(mm0_uri, mm0_text, 1);
     try session.handler.putDocument(proof_uri, proof_text, 1);
     const l1 = std.mem.indexOf(u8, proof_text, "l1:").?;
-    try std.testing.expect((try codeActionTitled(&session.handler, arena, proof_uri, proof_text, l1, "Fill in the fixed unknowns")) == null);
+    try std.testing.expect((try codeActionTitled(&session.handler, arena, proof_uri, proof_text, l1, "Fill in available unknowns")) == null);
     // The line's own fill is still offered.
     _ = (try fillHolesAction(&session.handler, arena, proof_uri, proof_text, l1)) orelse
         return error.ExpectedFillAction;
@@ -508,7 +508,7 @@ test "LSP writes and shows a fixed context without its empty members" {
     try session.handler.putDocument(proof_uri, proof_text, 1);
 
     const l2 = std.mem.indexOf(u8, proof_text, "l2:").?;
-    const action = (try codeActionTitled(&session.handler, arena, proof_uri, proof_text, l2, "Fill in the fixed unknowns")) orelse
+    const action = (try codeActionTitled(&session.handler, arena, proof_uri, proof_text, l2, "Fill in available unknowns")) orelse
         return error.ExpectedFixedUnknownsAction;
     const edits = action.edit.?.changes.?.map.get(proof_uri) orelse return error.ExpectedCodeActionEdit;
     try std.testing.expectEqual(@as(usize, 4), edits.len);

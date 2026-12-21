@@ -7,7 +7,7 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Added
 
-- The language server offers a **Fill in the fixed unknowns** code action
+- The language server offers a **Fill in available unknowns** code action
   anywhere in a proof that names an unknown. It writes every named unknown
   the proof has fixed as its value, on every line and explicit binding that
   names it, in one edit, and leaves the open ones as they are: after `ax`

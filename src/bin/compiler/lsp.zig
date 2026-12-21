@@ -715,7 +715,7 @@ pub const Handler = struct {
         var changes: std.json.ArrayHashMap([]const types.TextEdit) = .{};
         try changes.map.put(arena, uri.?, edits);
         return .{
-            .title = "Fill in the fixed unknowns",
+            .title = "Fill in available unknowns",
             .kind = .@"refactor.rewrite",
             .edit = .{ .changes = changes },
         };

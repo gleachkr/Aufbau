@@ -697,7 +697,7 @@ source name, such as an anonymous dummy, since no text would parse back
 to it. Both come from `HoleInferenceSink`, which the check memo records
 and replays with the block.
 
-Anywhere in a proof that names an unknown, the **Fill in the fixed
+Anywhere in a proof that names an unknown, the **Fill in available
 unknowns** action writes every name the proof has fixed as its value,
 wherever the proof names it, in one edit: each assertion and explicit
 binding that names one is reprinted with the fixed names written in and
