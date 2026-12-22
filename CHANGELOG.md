@@ -90,6 +90,13 @@ This file records notable user-facing changes to Aufbau. The project follows
   the naive CNF for comparison. The CNF laws are enrolled for
   `conversion?`, which wrote the proofs of the gate lemma and the naive
   CNF.
+- `conversion?` chooses among the routes between two terms by what each
+  step writes, counting the premises a conditional rule needs and the
+  sums a step spells out, where it counted steps. On the ring and field
+  benchmarks (2,609 goals) it finds 1,889 proofs instead of 1,880 and
+  loses none. The proofs both versions find have about the same total
+  length; 18 of them differ, the most from 39 lines to 5 and from 23 to
+  45.
 - An anonymous hole that the proof's other lines fix only in part is
   filled with what its line's rule concludes there, as written; those
   lines only help infer the rule's variables. It used to be filled in an
@@ -118,9 +125,20 @@ This file records notable user-facing changes to Aufbau. The project follows
   have many members. Since 0.0.21 it went back over every match of a rule
   it had already tried before reaching the next one, uncharged, so a miss
   on Cardano's longer sums took 9 to 19 seconds instead of 2.
-- `conversion?` writes out a step by a rule such as `x + 0 = x` where `x`
-  stands for a sum or a product. It could find such a conversion and then
-  report that no proof chain could be extracted from it.
+- `conversion?` writes out steps it could find but not put into a proof,
+  so that it missed the goal or took a detour: a step by a rule such as
+  `x + 0 = x` where `x` stands for a sum or a product, a step by a rule
+  whose variable repeats (`p + p = p`) over two different terms it has
+  proved equal, and a chain that comes back to a sum it has passed. In a
+  Kleene algebra `★p · ★p ≤ ★p` was missed after 2 seconds; with `+` an
+  `@acui` sum it is now proved in 41 lines, and without `@acui` in 73. On
+  1,086 random goals about small idempotent sums it finds 840 proofs
+  instead of 761; it misses 6 that 0.0.21 found.
+- `conversion?` writes a conditional `@conversion` rule's premise in the
+  rule's own shape when its sides are sums. It was written grouped as the
+  search held it, as `★p + (r + p · r) = r` for the rule's
+  `(★p + p · r) + r = r`, which the checker rejects when `+` is
+  associative and commutative only for `conversion?`.
 - The language server no longer crashes, or garbles the file names in
   later diagnostics, after running out of memory partway through a
   message. The browser server now says when it could not handle a message
@@ -140,8 +158,9 @@ This file records notable user-facing changes to Aufbau. The project follows
   such as transitivity `g ⊢ a = b > h ⊢ b = c > g , h ⊢ a = c`. The
   middle term is written as a named unknown (`?b`). This holds whether
   the goal fixes the split or leaves it open, as `not_elim` on
-  `¬ b , b ⊢ ⊥` does. Such a rule was left out, and the checker reads the context split modulo order now, so an
-  inline step under one can also leave out more of its bindings.
+  `¬ b , b ⊢ ⊥` does. Such a rule was left out. The checker also
+  reads the context split modulo order now, so an inline step under such
+  a rule can leave out more of its bindings.
 - The rules offered on an open goal `?` include those with a `@view`
   whose own conclusion waits on their premises, such as ∀E (`all_elim`,
   concluding `[x := t] p`): on `∀ x P x , Q a ⊢ P a` it offers

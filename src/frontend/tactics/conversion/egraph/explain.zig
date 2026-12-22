@@ -638,27 +638,32 @@ pub const ExplainCtx = struct {
             if (againstRule(path[i])) {
                 const stretch = path[i..stretchEnd(path, i)];
                 const last = if (i + stretch.len == path.len) to else null;
-                if (try self.crossBack(&hand, stretch, last, pos)) {
+                if (try self.crossBack(&hand, stretch, last, &left, pos)) {
                     i += stretch.len;
                     continue;
                 }
             } else {
                 const landing = self.fixedLanding(to, path[i..]);
                 if (try self.cross(&hand, path[i], landing, &left, pos)) {
-                    i += 1;
-                    if (nodeShapeEql(self.eg, hand.term.node, hand.vertex)) continue;
+                    if (nodeShapeEql(self.eg, hand.term.node, hand.vertex)) {
+                        i += 1;
+                        continue;
+                    }
                     // The rule wrote what the term showed, which is not the
                     // node the route went on from: go on from there.
                     const node = hand.term.node;
-                    if (try self.wentBack(&left, hand.term)) return false;
-                    path = (try self.findRoute(node, to.node, left.keys(), &closed)) orelse return false;
-                    hand = .{ .term = hand.term, .vertex = node, .bound = self.bound };
-                    i = 0;
-                    continue;
+                    if (!try self.wentBack(&left, hand.term)) {
+                        if (try self.findRoute(node, to.node, left.keys(), &closed)) |onward| {
+                            path = onward;
+                            hand = .{ .term = hand.term, .vertex = node, .bound = self.bound };
+                            i = 0;
+                            continue;
+                        }
+                    }
                 }
             }
-            // The edge cannot be crossed from here: go round it, if there
-            // is another way.
+            // The edge cannot be crossed from here, or leads nowhere: go
+            // round it, if there is another way.
             hand = before;
             self.steps.shrinkRetainingCapacity(mark);
             // A route made of fused edges may offer the same one again.
@@ -704,12 +709,14 @@ pub const ExplainCtx = struct {
 
     /// Cross a stretch that runs against its rules: walk it from its far
     /// end, with the rules, and flip the steps. `to` is the term the
-    /// whole route has to come to, where the stretch ends the route.
+    /// whole route has to come to, where the stretch ends the route. The
+    /// nodes between the two ends join `left`: the chain passes them.
     fn crossBack(
         self: *ExplainCtx,
         hand: *Hand,
         stretch: []const Traversed,
         to: ?*const Term,
+        left: *Left,
         pos: []const u32,
     ) error{OutOfMemory}!bool {
         const first = stretch[0];
@@ -720,6 +727,7 @@ pub const ExplainCtx = struct {
         const far = if (given) to.? else try self.ownTerm(vertex);
         const mark = self.steps.items.len;
         var back = Hand{ .term = far, .vertex = vertex, .bound = self.bound, .unmoved = true };
+        var passed: Left = .empty;
         var i = stretch.len;
         while (i > 0) {
             i -= 1;
@@ -729,6 +737,7 @@ pub const ExplainCtx = struct {
                 .forward = !stretch[i].forward,
             };
             if (!try self.cross(&back, flipped, null, &.empty, pos)) return false;
+            if (i > 0) try passed.put(self.allocator(), back.vertex, try self.sizeOf(back.term));
         }
         const written = try self.allocator().dupe(Step, self.steps.items[mark..]);
         self.steps.shrinkRetainingCapacity(mark);
@@ -742,6 +751,7 @@ pub const ExplainCtx = struct {
         }
         std.mem.reverse(Step, written);
         for (written) |step| try self.steps.append(self.allocator(), flipStep(step));
+        for (passed.keys(), passed.values()) |node, size| try left.put(self.allocator(), node, size);
         hand.* = .{ .term = far, .vertex = vertex, .bound = last.age };
         return true;
     }
@@ -2697,14 +2707,17 @@ pub const ExplainCtx = struct {
             subst,
             binder_masks,
         )) orelse return null;
-        if (self.eg.nodes.items[term.node].node != .bag) {
-            return .{ .term = term, .matched = &.{} };
-        }
-        // The instance is the whole term, whatever its head: the product
-        // that `x + 0 = x` writes for `x` leaves none of its factors over.
+        return .{ .term = term, .matched = try self.wholeOf(term) };
+    }
+
+    /// The members a bare binder's instance covers: the instance is the
+    /// whole term, whatever its head, so the product that `x + 0 = x`
+    /// writes for `x` leaves none of its factors over.
+    fn wholeOf(self: *ExplainCtx, term: *const Term) error{OutOfMemory}![]const u32 {
+        if (self.eg.nodes.items[term.node].node != .bag) return &.{};
         const all = try self.allocator().alloc(u32, term.children.len);
         for (all, 0..) |*slot, idx| slot.* = @intCast(idx);
-        return .{ .term = term, .matched = all };
+        return all;
     }
 
     /// A bare-binder side of an extension-free firing that cannot be laid
@@ -2867,6 +2880,7 @@ pub const ExplainCtx = struct {
                         subst,
                         binder_masks,
                     )) orelse return null;
+                    if (pattern_in == .binder) matched_before = try self.wholeOf(lhs);
                 }
                 if (after_is_bag) {
                     const rendered = (try self.renderBag(
@@ -2891,6 +2905,7 @@ pub const ExplainCtx = struct {
                         subst,
                         binder_masks,
                     )) orelse return null;
+                    if (pattern_out == .binder) matched_after = try self.wholeOf(rhs);
                 }
                 // Both endpoints must state the same extension: the
                 // lowering rejoins the before side's leftovers onto the
@@ -3121,7 +3136,7 @@ pub const ExplainCtx = struct {
                 pm,
                 subst,
                 binder_masks,
-                flat.items.len - pm_idx - 1,
+                flat.items[pm_idx + 1 ..],
                 whole,
             )) {
                 return null;
@@ -3149,7 +3164,7 @@ pub const ExplainCtx = struct {
         pm: TemplateExpr,
         subst: []const ?Child,
         binder_masks: []const u32,
-        reserve: usize,
+        later: []const TemplateExpr,
         whole: bool,
     ) error{OutOfMemory}!bool {
         // A structured member is matched against the bag's own members:
@@ -3191,7 +3206,8 @@ pub const ExplainCtx = struct {
                 matched,
                 binder,
                 binder_masks,
-                reserve,
+                later,
+                whole,
                 class,
             )) return true;
             // What it claimed before it failed is free again: `b + -b`
@@ -3216,7 +3232,8 @@ pub const ExplainCtx = struct {
             matched,
             binder,
             binder_masks,
-            reserve,
+            later,
+            whole,
             class,
         );
     }
@@ -3229,6 +3246,11 @@ pub const ExplainCtx = struct {
     /// recorded as the binder's edge-scoped term so every other
     /// rendering of the binder in this edge matches it member-wise.
     /// A claim that fails may leave members taken (`unclaim`).
+    ///
+    /// `later` is what of the pattern has yet to claim its members. When
+    /// the firing carried no extension (`whole`), a bag that leaves just
+    /// enough for that goes first: read as a smaller one, `p + 0` over
+    /// `x + x + x + 0` would leave an `x` over.
     fn claimResidualBinder(
         self: *ExplainCtx,
         bag: ENode.Bag,
@@ -3236,7 +3258,8 @@ pub const ExplainCtx = struct {
         matched: *std.ArrayListUnmanaged(u32),
         binder: usize,
         binder_masks: []const u32,
-        reserve: usize,
+        later: []const TemplateExpr,
+        whole: bool,
         class: EClassId,
     ) error{OutOfMemory}!bool {
         const mask_id = binder_masks[binder];
@@ -3256,12 +3279,17 @@ pub const ExplainCtx = struct {
         for (children) |child| {
             if (child == null) unclaimed += 1;
         }
-        candidate: for (class_members.items) |cand_id| {
+        var copies: usize = 1;
+        for (later) |pm| copies += @intFromBool(pm == .binder and pm.binder == binder);
+        const others = later.len + 1 - copies;
+        for ([_]bool{ true, false }) |exact| candidate: for (class_members.items) |cand_id| {
             if (self.eg.nodes.items[cand_id].born != .bag) continue;
             if (!self.knownIn(cand_id, class)) continue;
             const sub = try self.bagOf(cand_id);
             if (sub.term_id != bag.term_id) continue;
-            if (sub.members.len + reserve > unclaimed) continue;
+            if (sub.members.len + later.len > unclaimed) continue;
+            const covers = whole and sub.members.len * copies + others == unclaimed;
+            if (covers != exact) continue;
             const mark = matched.items.len;
             const sub_terms = try self.allocator().alloc(
                 ?*const Term,
@@ -3293,7 +3321,7 @@ pub const ExplainCtx = struct {
                 overrides[binder] = term;
             }
             return true;
-        }
+        };
         return false;
     }
 

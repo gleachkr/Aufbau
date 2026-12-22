@@ -1,0 +1,57 @@
+-- A Kleene-algebra-like theory of small idempotent sums: `+` is
+-- associative, commutative and idempotent with unit 0 (`@acui`), and `*`
+-- is associative with unit 1. Under idempotence a class soon holds many
+-- sums over the same members, some containing the class itself, which is
+-- what `tests/idempotent_sum_tests.zig` exercises. Its goals came from
+-- random ones that a proof chain could not be written out for.
+
+delimiter $ ( ) $;
+provable sort wff;
+sort prog;
+term zero: prog;
+notation zero: prog = ($0$:max);
+term one: prog;
+notation one: prog = ($1$:max);
+--| @acui plus_assoc plus_comm zero plus_idem
+term plus (p q: prog): prog;
+infixl plus: $+$ prec 40;
+term seq (p q: prog): prog;
+infixl seq: $*$ prec 50;
+term f (p: prog): prog;
+term g (p q: prog): prog;
+term eq (p q: prog): wff;
+infixl eq: $=$ prec 20;
+--| @relation prog eq eq_refl eq_trans eq_symm _
+axiom eq_refl (p: prog): $ p = p $;
+axiom eq_trans (p q r: prog): $ p = q $ > $ q = r $ > $ p = r $;
+axiom eq_symm (p q: prog): $ p = q $ > $ q = p $;
+--| @congr
+axiom plus_congr (a b c d: prog): $ a = b $ > $ c = d $ > $ a + c = b + d $;
+--| @congr
+axiom seq_congr (a b c d: prog): $ a = b $ > $ c = d $ > $ a * c = b * d $;
+--| @congr
+axiom f_congr (a b: prog): $ a = b $ > $ f a = f b $;
+--| @congr
+axiom g_congr (a b c d: prog): $ a = b $ > $ c = d $ > $ g a c = g b d $;
+--| @conversion assoc
+axiom plus_assoc (p q r: prog): $ (p + q) + r = p + (q + r) $;
+--| @conversion comm
+axiom plus_comm (p q: prog): $ p + q = q + p $;
+--| @conversion ltr
+axiom plus_zero (p: prog): $ p + 0 = p $;
+--| @conversion ltr
+axiom plus_idem (p: prog): $ p + p = p $;
+--| @conversion assoc
+axiom seq_assoc (p q r: prog): $ (p * q) * r = p * (q * r) $;
+--| @conversion ltr
+axiom seq_one (p: prog): $ p * 1 = p $;
+--| @conversion ltr
+axiom one_seq (p: prog): $ 1 * p = p $;
+--| @conversion ltr
+axiom distl (p q r: prog): $ p * (q + r) = p * q + p * r $;
+--| @conversion ltr
+axiom fdist (p q: prog): $ f (p + q) = f p + f q $;
+--| @conversion ltr
+axiom gabs (a b c: prog): $ a + b + c = c $ > $ g a b + c = c $;
+--| @conversion ltr
+axiom gg (a: prog): $ g a a + a = a $;

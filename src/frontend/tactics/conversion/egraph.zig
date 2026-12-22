@@ -753,7 +753,7 @@ pub const EGraph = struct {
     /// Sub-bag claims of the bag assignment in progress (pushed and
     /// popped by `assignSubBagMember`); reset per `matchRuleBag` call.
     subbag_stack: std.ArrayListUnmanaged(SubBagClaim) = .empty,
-    /// The members the first multi-member copy of a binder took in the
+    /// The members the first copy of a binder took in the
     /// bag assignment in progress, by root (pushed and popped by
     /// `applyBinderSubset` and `assignPreboundBinder`); reset per
     /// `matchRuleBag` call.
@@ -4247,9 +4247,9 @@ pub const EGraph = struct {
             }
             self.ac_budget_remaining -= 1;
             // The rule instance shows every copy of the binder as one
-            // term. A copy over other members than the binder's first
-            // multi-member copy is another bag of the class (`1 + x` and
-            // `1 + y` with `x`, `y` apart): the matched node cannot show
+            // term. A copy over other members than the binder's first copy
+            // is another term of the class (`1 + x` and `1 + y` with `x`,
+            // `y` apart, or `a` and `a + 0`): the matched node cannot show
             // the instance, so the claim regroups into one member of the
             // node's nested twin, as a dissolved member's does.
             const roots = try self.sortedRoots(scratch, sub.members);
@@ -4259,6 +4259,11 @@ pub const EGraph = struct {
             defer self.subbag_stack.shrinkRetainingCapacity(claimed);
             if (self.firstCopy(binder_idx)) |first| {
                 if (allow_extension and !std.mem.eql(EClassId, first, roots)) {
+                    // As for a dissolved member, a claim of the bag's own
+                    // class would make the twin contain itself.
+                    if (self.match_bag) |matched| {
+                        if (self.find(class) == self.find(self.nodes.items[matched].class)) continue;
+                    }
                     try self.subbag_stack.append(self.allocator, .{
                         .class = self.find(class),
                         .node = node_id,
@@ -4520,8 +4525,8 @@ pub const EGraph = struct {
         }
     }
 
-    /// The member roots of `binder`'s first multi-member copy in the bag
-    /// assignment in progress; null before it has one.
+    /// The member roots of `binder`'s first copy in the bag assignment in
+    /// progress; null before it has one.
     fn firstCopy(self: *const EGraph, binder: usize) ?[]const EClassId {
         for (self.copy_stack.items) |copy| {
             if (copy.binder == binder) return copy.roots;
@@ -4592,23 +4597,17 @@ pub const EGraph = struct {
             defer subst[binder_idx] = null;
             const copied = self.copy_stack.items.len;
             defer self.copy_stack.shrinkRetainingCapacity(copied);
-            if (chosen.len > 1) {
-                const members = try scratch.alloc(EClassId, chosen.len);
-                for (chosen, 0..) |member_idx, i| members[i] = bag.members[member_idx];
-                try self.copy_stack.append(self.allocator, .{
-                    .binder = binder_idx,
-                    .roots = try self.sortedRoots(scratch, members),
-                });
-            }
+            const members = try scratch.alloc(EClassId, chosen.len);
+            for (chosen, members) |member_idx, *member| member.* = bag.members[member_idx];
+            try self.copy_stack.append(self.allocator, .{
+                .binder = binder_idx,
+                .roots = try self.sortedRoots(scratch, members),
+            });
             const saved_landing = self.ac_landing;
             defer self.ac_landing = saved_landing;
             if (allow_extension and chosen.len > 1) {
                 if (self.ac_active_target) |target| {
                     if (target == .binder and target.binder == binder_idx) {
-                        const members = try scratch.alloc(EClassId, chosen.len);
-                        for (chosen, 0..) |member_idx, i| {
-                            members[i] = bag.members[member_idx];
-                        }
                         self.ac_landing = members;
                     }
                 }
