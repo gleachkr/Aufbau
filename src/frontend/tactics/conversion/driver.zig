@@ -542,9 +542,6 @@ pub fn run(
         return result;
     }
 
-    const explain_opts: egraph.ExplainOptions = .{
-        .repeats_absorbed = try repeatsAbsorbed(work, context, call.frame),
-    };
     // Prototype for every lowering attempt (the goal's own sides and the
     // pool references); nothing in it is attempt-specific, and every
     // mutable field is still at its empty default when the copies are
@@ -651,7 +648,7 @@ pub fn run(
                     rules.items,
                     sides.lhs,
                     sides.rhs,
-                    explain_opts,
+                    .{},
                 )) |steps| {
                     const lowered = try lowerBothOrientations(
                         lowerer_proto,
@@ -712,7 +709,7 @@ pub fn run(
                 rules.items,
                 ref_term,
                 extract_goal,
-                explain_opts,
+                .{},
             )) orelse {
                 result.convertible_unlowered = true;
                 noteExplainBlocked(&result, context, &congr, &eg);
@@ -796,30 +793,6 @@ const RuleRestrictions = struct {
     bound_slots: std.ArrayListUnmanaged(u32) = .empty,
     restrictions: std.ArrayListUnmanaged(egraph.Restriction) = .empty,
 };
-
-/// The `@acui` heads with an idempotence law whose proof lines the
-/// checker reads modulo ACUI (the relation lines are stated in has a
-/// transport, as `Lowerer.acuiAbsorbs` asks): a line may drop a repeated
-/// member of such a sum without saying so.
-fn repeatsAbsorbed(
-    work: std.mem.Allocator,
-    context: *const Context,
-    frame: u32,
-) ![]const u32 {
-    var heads: std.ArrayListUnmanaged(u32) = .empty;
-    var combiners = context.registry.acui_by_head.iterator();
-    while (combiners.next()) |entry| {
-        if (entry.value_ptr.idem_name == null) continue;
-        const head = entry.key_ptr.*;
-        const sort_name = context.env.terms.items[head].ret_sort_name;
-        const relation = context.registry.resolveRelationAt(context.env, sort_name, frame) orelse continue;
-        const line_sort = context.env.terms.items[relation.rel_term_id].ret_sort_name;
-        const line_relation = context.registry.resolveRelationAt(context.env, line_sort, frame) orelse continue;
-        if (line_relation.transport_id == null) continue;
-        try heads.append(work, head);
-    }
-    return heads.items;
-}
 
 fn ruleRestrictions(
     work: std.mem.Allocator,
