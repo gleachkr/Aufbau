@@ -1,0 +1,46 @@
+-- Unfolding does not let a visible hypothesis stand for one the rule's
+-- conclusion lacks: `Q b` is not `dd a`.
+import "lib/iff.mm0";
+
+--| @hole _ctx
+sort ctx;
+term ctx_eq (g h: ctx): wff;
+term emp: ctx;
+--| @acui ctx_assoc ctx_comm emp ctx_idem
+term join (g h: ctx): ctx;
+infixl join: $,$ prec 5;
+
+--| @relation ctx ctx_eq ctx_refl ctx_trans ctx_sym _
+axiom ctx_refl (g: ctx): $ ctx_eq g g $;
+axiom ctx_trans (g h i: ctx):
+  $ ctx_eq g h $ > $ ctx_eq h i $ > $ ctx_eq g i $;
+axiom ctx_sym (g h: ctx): $ ctx_eq g h $ > $ ctx_eq h g $;
+axiom ctx_assoc (g h i: ctx):
+  $ ctx_eq ((g , h) , i) (g , (h , i)) $;
+axiom ctx_comm (g h: ctx): $ ctx_eq (g , h) (h , g) $;
+axiom ctx_idem (g: ctx): $ ctx_eq (g , g) g $;
+axiom ctx_unit (g: ctx): $ ctx_eq (emp , g) g $;
+
+--| @congr
+axiom join_congr (g1 g2 h1 h2: ctx):
+  $ ctx_eq g1 g2 $ > $ ctx_eq h1 h2 $ > $ ctx_eq (g1 , h1) (g2 , h2) $;
+
+sort obj;
+term Q (a: obj): wff;
+term hyp (p: wff): ctx;
+def dd (a: obj): wff = $ Q a $;
+--| @congr
+axiom hyp_congr (p q: wff): $ p <-> q $ > $ ctx_eq (hyp p) (hyp q) $;
+
+--| @auto judgement c
+term pf (g: ctx) (c: wff): wff;
+
+--| @congr
+axiom pf_congr (g1 g2: ctx) (c1 c2: wff):
+  $ ctx_eq g1 g2 $ > $ c1 <-> c2 $ > $ pf g1 c1 <-> pf g2 c2 $;
+
+axiom weaken (G H: ctx) (c: wff): $ pf G c $ > $ pf (G , H) c $;
+axiom conclude (G H: ctx) (a: obj): $ pf G (Q a) $ > $ pf H (Q a) $ > $ pf (G , H) (Q a) $;
+
+theorem other_hypothesis (g h: ctx) (a b: obj):
+  $ pf (g , hyp (dd a)) (Q a) $ > $ pf h (Q a) $ > $ pf (g , hyp (Q b) , h) (dd a) $;

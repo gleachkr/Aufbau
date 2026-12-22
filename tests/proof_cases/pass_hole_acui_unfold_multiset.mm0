@@ -1,0 +1,52 @@
+-- Where the copies of a hypothesis count, each visible one takes a member of
+-- its own from the rule's conclusion, spelled as the line spells it or not.
+import "lib/iff.mm0";
+
+--| @hole _ctx
+sort ctx;
+term ctx_eq (g h: ctx): wff;
+term emp: ctx;
+--| @acui ctx_assoc ctx_comm emp _
+term join (g h: ctx): ctx;
+infixl join: $,$ prec 5;
+
+--| @relation ctx ctx_eq ctx_refl ctx_trans ctx_sym _
+axiom ctx_refl (g: ctx): $ ctx_eq g g $;
+axiom ctx_trans (g h i: ctx):
+  $ ctx_eq g h $ > $ ctx_eq h i $ > $ ctx_eq g i $;
+axiom ctx_sym (g h: ctx): $ ctx_eq g h $ > $ ctx_eq h g $;
+axiom ctx_assoc (g h i: ctx):
+  $ ctx_eq ((g , h) , i) (g , (h , i)) $;
+axiom ctx_comm (g h: ctx): $ ctx_eq (g , h) (h , g) $;
+axiom ctx_unit (g: ctx): $ ctx_eq (emp , g) g $;
+
+--| @congr
+axiom join_congr (g1 g2 h1 h2: ctx):
+  $ ctx_eq g1 g2 $ > $ ctx_eq h1 h2 $ > $ ctx_eq (g1 , h1) (g2 , h2) $;
+
+sort obj;
+term P (a: obj): ctx;
+term Q (a: obj): wff;
+term hyp (p: wff): ctx;
+def dd (a: obj): wff = $ Q a $;
+--| @congr
+axiom hyp_congr (p q: wff): $ p <-> q $ > $ ctx_eq (hyp p) (hyp q) $;
+
+--| @auto judgement c
+term pf (g: ctx) (c: wff): wff;
+
+--| @congr
+axiom pf_congr (g1 g2: ctx) (c1 c2: wff):
+  $ ctx_eq g1 g2 $ > $ c1 <-> c2 $ > $ pf g1 c1 <-> pf g2 c2 $;
+
+axiom weaken (G H: ctx) (c: wff): $ pf G c $ > $ pf (G , H) c $;
+-- `@freshen` may rename inside `G` and `H`, so only the check of the line, not
+-- the solving of its holes before it, reads the context off the premises.
+--| @freshen G x
+--| @freshen H x
+axiom conclude {x: obj} (G H: ctx) (c: wff):
+  $ pf (G , P x) c $ > $ pf H c $ > $ pf (G , H) c $;
+
+theorem two_copies {x: obj} (g h: ctx) (a: obj) (c: wff):
+  $ pf (g , hyp (Q a) , P x) c $ > $ pf (h , hyp (dd a)) c $ >
+  $ pf (g , h , hyp (Q a) , hyp (Q a)) c $;

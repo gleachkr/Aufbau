@@ -1,0 +1,51 @@
+-- A line with a hole is held to the same equality as one without: its visible
+-- parts may differ from the rule's conclusion by the order of the context and
+-- by unfolding, both at once.
+import "lib/iff.mm0";
+
+--| @hole _ctx
+sort ctx;
+term ctx_eq (g h: ctx): wff;
+term emp: ctx;
+--| @acui ctx_assoc ctx_comm emp ctx_idem
+term join (g h: ctx): ctx;
+infixl join: $,$ prec 5;
+
+--| @relation ctx ctx_eq ctx_refl ctx_trans ctx_sym _
+axiom ctx_refl (g: ctx): $ ctx_eq g g $;
+axiom ctx_trans (g h i: ctx):
+  $ ctx_eq g h $ > $ ctx_eq h i $ > $ ctx_eq g i $;
+axiom ctx_sym (g h: ctx): $ ctx_eq g h $ > $ ctx_eq h g $;
+axiom ctx_assoc (g h i: ctx):
+  $ ctx_eq ((g , h) , i) (g , (h , i)) $;
+axiom ctx_comm (g h: ctx): $ ctx_eq (g , h) (h , g) $;
+axiom ctx_idem (g: ctx): $ ctx_eq (g , g) g $;
+axiom ctx_unit (g: ctx): $ ctx_eq (emp , g) g $;
+
+--| @congr
+axiom join_congr (g1 g2 h1 h2: ctx):
+  $ ctx_eq g1 g2 $ > $ ctx_eq h1 h2 $ > $ ctx_eq (g1 , h1) (g2 , h2) $;
+
+sort obj;
+term Q (a: obj): wff;
+term hyp (p: wff): ctx;
+def dd (a: obj): wff = $ Q a $;
+--| @congr
+axiom hyp_congr (p q: wff): $ p <-> q $ > $ ctx_eq (hyp p) (hyp q) $;
+
+--| @auto judgement c
+term pf (g: ctx) (c: wff): wff;
+
+--| @congr
+axiom pf_congr (g1 g2: ctx) (c1 c2: wff):
+  $ ctx_eq g1 g2 $ > $ c1 <-> c2 $ > $ pf g1 c1 <-> pf g2 c2 $;
+
+axiom conclude (G H: ctx) (a: obj): $ pf G (Q a) $ > $ pf H (Q a) $ > $ pf (G , H) (Q a) $;
+axiom weaken (G H: ctx) (c: wff): $ pf G c $ > $ pf (G , H) c $;
+
+-- The line reorders the context and keeps `dd a` folded in the conclusion.
+theorem folded_conclusion (g h: ctx) (a: obj):
+  $ pf g (Q a) $ > $ pf h (Q a) $ > $ pf (g , h) (dd a) $;
+-- The line states one hypothesis twice, unfolded and folded.
+theorem both_spellings (g: ctx) (a: obj) (c: wff):
+  $ pf (g , hyp (dd a)) c $ > $ pf (g , hyp (dd a)) c $;

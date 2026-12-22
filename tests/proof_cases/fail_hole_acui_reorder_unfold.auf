@@ -1,0 +1,4 @@
+other_hypothesis
+----------------
+l1: $ pf (h , (hyp (Q b) , (g , _ctx))) (dd a) $ by conclude [#1, #2]
+l2: $ pf (g , hyp (Q b) , h) (dd a) $ by weaken [l1]

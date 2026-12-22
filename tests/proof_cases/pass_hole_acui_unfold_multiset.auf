@@ -1,0 +1,4 @@
+two_copies
+----------
+l1: $ pf (hyp (Q a) , (hyp (Q a) , (h , _ctx))) c $ by conclude [#1, #2]
+l2: $ pf (g , h , hyp (Q a) , hyp (Q a)) c $ by weaken [l1]

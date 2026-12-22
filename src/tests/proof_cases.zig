@@ -383,6 +383,19 @@ const proof_cases = [_]ProofCase{
     // Under idempotence a member holding a hole may be another copy of a
     // visible member, when nothing is left over for it.
     .{ .stem = "pass_hole_acui_open_repeat", .outcome = .pass },
+    // The visible parts may differ from the rule's conclusion by the order
+    // of the context and by unfolding, both at once; not by a member.
+    .{ .stem = "pass_hole_acui_reorder_unfold", .outcome = .pass },
+    .{
+        .stem = "fail_hole_acui_reorder_unfold",
+        .outcome = .{ .fail = error.HoleConclusionMismatch },
+    },
+    // Where copies count, each visible one takes a member of its own.
+    .{ .stem = "pass_hole_acui_unfold_multiset", .outcome = .pass },
+    .{
+        .stem = "fail_hole_acui_unfold_multiset",
+        .outcome = .{ .fail = error.HoleConclusionMismatch },
+    },
     // A context only a later line fixes, as a whole, while the line's own
     // rule leaves its members' split open; in either order of equations.
     .{ .stem = "pass_hole_forced_later_line", .outcome = .pass },

@@ -1,0 +1,9 @@
+folded_conclusion
+-----------------
+l1: $ pf (h , (g , _ctx)) (dd a) $ by conclude [#1, #2]
+l2: $ pf (g , h) (dd a) $ by weaken [l1]
+
+both_spellings
+--------------
+l1: $ pf (hyp (Q a) , (g , (hyp (dd a) , _ctx))) c $ by weaken [#1]
+l2: $ pf (g , hyp (dd a)) c $ by weaken [l1]

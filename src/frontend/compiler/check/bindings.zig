@@ -1000,11 +1000,14 @@ fn validateHoleyAssertionAgainstCandidate(
         }
     }
 
-    // The visible parts can equal the candidate only up to ACUI: a context
+    // The visible parts can equal the candidate only up to ACUI (a context
     // the rule rebuilt from a child's conclusion comes back in the child's
-    // association and member order, not the line's. Keep the line's visible
-    // structure when both canonicalize to one expression; the conclusion line
-    // then bridges it to the raw conclusion like any normalized one.
+    // association and member order, not the line's) or after unfolding a
+    // definition the line keeps folded: `img f _set` against the rule's
+    // `sep z B (R f z)`. Keep the line's visible structure when the filled
+    // line meets the candidate; the conclusion line then bridges it to the
+    // raw conclusion. (The fill of `expected_line` is null here when it
+    // differs from `normalized_line`.)
     var acui_report = Holes.ConcreteMatchReport{};
     const normalized_fill = if (normalized_line == expected_line and can_materialize)
         null
@@ -1018,21 +1021,7 @@ fn validateHoleyAssertionAgainstCandidate(
             &acui_report,
         );
     if (normalized_fill) |materialized_line| {
-        if (try canonicalizer.canonicalize(materialized_line) ==
-            try canonicalizer.canonicalize(normalized_line))
-        {
-            return materialized_line;
-        }
-    }
-
-    // The visible parts can equal the candidate only after unfolding a
-    // definition the line keeps folded: `img f _set` against the rule's
-    // `sep z B (R f z)`. The fill sees through the definition; keep it when
-    // the filled line is the candidate up to unfolding. (The fill of
-    // `expected_line` is null here when it differs from `normalized_line`.)
-    if (normalized_fill) |filled| {
-        if (try Holes.keepIfConverts(theorem, env, normalized_line, filled)) |line_expr|
-            return line_expr;
+        if (try Holes.meets(&canonicalizer, normalized_line, materialized_line)) return materialized_line;
     }
 
     const general_report = if (hole_report.failure) |failure|
@@ -1064,7 +1053,7 @@ fn validateHoleyAssertionAgainstCandidate(
 }
 
 /// The out-of-order fill of the line's ACUI combinations, when the
-/// positional fill does not equal `candidate` modulo ACUI and the
+/// positional fill does not meet `candidate` (`Holes.meets`) and the
 /// out-of-order one does.
 /// Null leaves the positional fill to the later checks, as before.
 fn fillAcuiIfPositionalMisses(
@@ -1078,10 +1067,8 @@ fn fillAcuiIfPositionalMisses(
     positional: ?ExprId,
 ) !?ExprId {
     if (!registry.hasStructuralCombiners()) return null;
-    const canonical_candidate = try canonicalizer.canonicalize(candidate);
     if (positional) |materialized_line| {
-        const canonical = try canonicalizer.canonicalize(materialized_line);
-        if (canonical == canonical_candidate) return null;
+        if (try Holes.meets(canonicalizer, candidate, materialized_line)) return null;
     }
     const framed_line = try Holes.materializeSurfaceModuloAcui(
         parser,
@@ -1093,8 +1080,7 @@ fn fillAcuiIfPositionalMisses(
         candidate,
         null,
     ) orelse return null;
-    const canonical = try canonicalizer.canonicalize(framed_line);
-    return if (canonical == canonical_candidate) framed_line else null;
+    return if (try Holes.meets(canonicalizer, candidate, framed_line)) framed_line else null;
 }
 
 pub fn parseBindings(

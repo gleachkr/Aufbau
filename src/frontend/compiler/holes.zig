@@ -627,7 +627,7 @@ fn materializeAgainstUnfolded(
 /// `filled` when it is `candidate` up to unfolding. A fill takes the line's
 /// hole-free parts as written, so a fill through a definition can disagree
 /// with the candidate where the def's body put them.
-pub fn keepIfConverts(
+fn keepIfConverts(
     theorem: *TheoremContext,
     env: *const GlobalEnv,
     candidate: ExprId,
@@ -636,6 +636,36 @@ pub fn keepIfConverts(
     if (!try Inference.canConvertTransparent(theorem.allocator, theorem, env, candidate, filled))
         return null;
     return filled;
+}
+
+/// Whether a line stating `lhs` where its rule gives `rhs` checks when it
+/// has no holes: the two agree modulo ACUI, rewriting and unfolding, in any
+/// mix (`Matching.convertTo`, without the proof). The visible parts of a
+/// line with holes are held to the same test, so a line can order a context
+/// its own way and also keep a definition folded.
+pub fn meets(canonicalizer: *Canonicalizer, lhs: ExprId, rhs: ExprId) !bool {
+    if (lhs == rhs) return true;
+    const lhs_normal = try canonicalizer.canonicalize(lhs);
+    const rhs_normal = try canonicalizer.canonicalize(rhs);
+    if (lhs_normal == rhs_normal) return true;
+    // Past their normal forms, two exprs meet only through a definition.
+    const support = try canonicalizer.support();
+    if (!support.isDefBearing(lhs) and !support.isDefBearing(rhs) and
+        !support.isDefBearing(lhs_normal) and !support.isDefBearing(rhs_normal)) return false;
+    // Unfolding needs no `@congr` rules, which a common target does.
+    if (try Inference.canConvertTransparent(
+        canonicalizer.allocator,
+        canonicalizer.theorem,
+        canonicalizer.env,
+        rhs,
+        lhs,
+    )) return true;
+    // An error only rules this way out, as a rung's does in `convertTo`.
+    const met = canonicalizer.buildCommonTargetWithFreshBudget(lhs_normal, rhs_normal) catch |err| {
+        if (err == error.OutOfMemory) return err;
+        return false;
+    };
+    return met != null;
 }
 
 /// The fill of `holey` from `candidate` (`materializeSurfaceWithCandidate`,
@@ -781,8 +811,7 @@ const AcuiFill = struct {
             // A part without holes must be its candidate, as written: a
             // pairing is chosen by what fits.
             const written = try self.theorem.internParsedExpr(holey);
-            if (try self.same(written, candidate)) return written;
-            return try keepIfConverts(self.theorem, self.env, candidate, written);
+            return if (try meets(self.canonicalizer, written, candidate)) written else null;
         }
         switch (holey.*) {
             .variable => unreachable,
@@ -900,11 +929,6 @@ const AcuiFill = struct {
         );
     }
 
-    /// A visible member's value as the candidate's members are read.
-    fn visibleValue(self: *AcuiFill, bag: *const Bag, idx: usize) !ExprId {
-        return try self.canonicalizer.canonicalize(bag.member_fills[idx]);
-    }
-
     /// Sequence: the members before the bare hole fill from the candidate's
     /// first ones, those after it from its last ones; the hole takes the
     /// run between. Without a bare hole the counts agree.
@@ -915,40 +939,47 @@ const AcuiFill = struct {
         const tail = items.len - (placed.len - bag.before);
         for (placed, 0..) |idx, k| {
             const item = if (k < bag.before) items[k] else items[tail + (k - bag.before)];
-            if (!bag.isOpen(idx)) {
-                if (try self.visibleValue(bag, idx) != item) return false;
-                continue;
-            }
             bag.member_fills[idx] = (try self.fill(bag.members[idx], item)) orelse return false;
         }
         return try self.fillFrame(bag, items[bag.before..tail]);
     }
 
     /// Commutative: visible members take their copies of the candidate's
-    /// members, and each open member is paired with one of the rest.
+    /// members, and each other member is paired with one of the rest: those
+    /// holding a hole, and visible ones the candidate spells another way
+    /// (`meets`).
     fn pairMembers(self: *AcuiFill, bag: *Bag, items: []const ExprId) !bool {
         const allocator = self.theorem.allocator;
         var visible = AcuiBag.ExprBag{};
         var open: std.ArrayListUnmanaged(usize) = .empty;
         defer open.deinit(allocator);
+        const idempotent = bag.combiner.law.isIdempotent();
         for (bag.placed.items) |idx| {
-            if (bag.isOpen(idx)) {
+            const literal = if (bag.isOpen(idx)) null else blk: {
+                const value = try self.canonicalizer.canonicalize(bag.member_fills[idx]);
+                const copies = std.mem.countScalar(ExprId, items, value);
+                const taken = if (idempotent) 0 else std.mem.countScalar(ExprId, visible.slice(), value);
+                break :blk if (taken < copies) value else null;
+            };
+            if (literal) |value| {
+                if (!visible.append(value)) return false;
+            } else {
                 try open.append(allocator, idx);
-            } else if (!visible.append(try self.visibleValue(bag, idx))) return false;
+            }
         }
         var rest = (try Views.subtractMembers(
             allocator,
             self.theorem,
             items,
             visible.slice(),
-            bag.combiner.law.isIdempotent(),
+            idempotent,
             true,
         )) orelse return false;
         defer rest.deinit(allocator);
         // Under idempotence an open member may also be another copy of a
         // member a visible one took: those follow the rest, taken already.
         const left_over = rest.items.len;
-        if (bag.combiner.law.isIdempotent()) for (visible.slice()) |value| {
+        if (idempotent) for (visible.slice()) |value| {
             if (std.mem.indexOfScalar(ExprId, rest.items, value) == null) {
                 try rest.append(allocator, value);
             }
@@ -960,7 +991,7 @@ const AcuiFill = struct {
             .bag = bag,
             .open = open.items,
             .rest = rest.items,
-            .idempotent = bag.combiner.law.isIdempotent(),
+            .idempotent = idempotent,
             .fits = try allocator.alloc(?ExprId, open.items.len * rest.items.len),
             .compat = try allocator.alloc(bool, open.items.len * rest.items.len),
             .taken = try allocator.alloc(usize, rest.items.len),

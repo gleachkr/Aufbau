@@ -669,8 +669,8 @@ pub const Unknowns = struct {
 };
 
 /// `surface` filled from `checked` modulo the ACUI combiners
-/// (`Holes.materializeSurfaceModuloAcui`), when the fill is `checked`
-/// modulo them.
+/// (`Holes.materializeSurfaceModuloAcui`), when the fill meets `checked`
+/// (`Holes.meets`).
 fn fillModuloAcui(
     parser: *MM0Parser,
     theorem: *TheoremContext,
@@ -691,7 +691,7 @@ fn fillModuloAcui(
         checked,
         names,
     )) orelse return null;
-    return if (try sameValue(canonicalizer, fill, checked)) fill else null;
+    return if (try Holes.meets(canonicalizer, checked, fill)) fill else null;
 }
 
 /// Walk `surface` and its `fill` (which has the surface's shape) together,

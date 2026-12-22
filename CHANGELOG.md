@@ -102,6 +102,12 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Fixed
 
+- A line with a hole in its context may state the context in another order
+  than its rule's conclusion and also differ from it by unfolding a
+  definition, as a line without holes may: `$ ∃ y p , G , … ⇒ a ∊ ccnv S $`
+  where the rule concludes `a ∊ {z | …}`, or a context that states one
+  hypothesis both folded and unfolded. Such a line used to fail with "the
+  visible parts of the statement do not match the rule's conclusion".
 - `auto?` keeps to its time budget again on goals whose sums or contexts
   have many members. Since 0.0.21 it went back over every match of a rule
   it had already tried before reaching the next one, uncharged, so a miss
