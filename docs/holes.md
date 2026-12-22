@@ -147,8 +147,10 @@ Nothing on `l1` fixes `?h`; `imp_intro` on `l2` does, so `l1` checks as
 
 A named unknown may also stand where a term takes a bound variable
 (`∃ ?x ?p`), and the proof must fix it as a variable: one of the
-theorem's, or a name from the sort's `@vars`. An anonymous hole may not
-stand there, since nothing else could name the variable it stands for.
+theorem's, or a name from the sort's `@vars`. Lines that fix it as
+anything else clash, as lines that give a name two values do. An anonymous
+hole may not stand there, since nothing else could name the variable it
+stands for.
 
 A rule's bound variable can face only holes on the line that applies it:
 with `le_unfold (g: ctx) (a b: nat) {k: nat}: $ g ⊢ a ≤ b $ > $ g ⊢ ∃ k

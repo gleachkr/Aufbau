@@ -734,7 +734,7 @@ pub const LineWalk = struct {
             .concrete => return parsed,
             .holey => |surface| surface,
         };
-        if (try self.unknowns.internBound(self.theorem, surface)) |concrete| {
+        if (try self.unknowns.internBound(self.theorem, &self.theory.env, surface)) |concrete| {
             return .{ .concrete = concrete };
         }
         const written = try self.unknowns.substitute(

@@ -2242,6 +2242,72 @@ test "a clash between no two terms names only the line" {
     try expectHasNote(diag, "the proof does not solve ?x: the lines up to l1 give the named unknowns values that disagree");
 }
 
+test "a name a term binds cannot stand for a regular variable" {
+    const mm0_src =
+        \\delimiter $ ( ) $;
+        \\--| @hole _wff
+        \\provable sort wff;
+        \\--| @unknown ?
+        \\sort set;
+        \\term imp (a b: wff): wff;
+        \\infixr imp: $->$ prec 25;
+        \\term all {x: set} (p: wff x): wff;
+        \\prefix all: $A.$ prec 41;
+        \\term P (a: set): wff;
+        \\axiom id (a: wff): $ a -> a $;
+        \\axiom k (a b: wff): $ a $ > $ b $ > $ a $;
+        \\theorem t (b: set): $ P b -> P b $;
+    ;
+    // `P b -> P ?x` makes `?x` the theorem's `b`, which `A. ?x` cannot
+    // bind: before that line, on it, after it, and in a binding.
+    const cases = [_]struct { proof: []const u8, line: []const u8, clash: []const u8 }{
+        .{ .line = "l1", .clash = "l2", .proof =
+        \\t
+        \\---
+        \\
+        \\l1: $ (A. ?x (P ?x)) -> A. ?x (P ?x) $ by id
+        \\l2: $ P b -> P ?x $ by id
+        \\l3: $ P b -> P b $ by k [l2, l1]
+        },
+        .{ .line = "l1", .clash = "l1", .proof =
+        \\t
+        \\---
+        \\
+        \\l1: $ (A. ?x (P b)) -> A. ?x (P ?x) $ by id
+        \\l2: $ P b -> P b $ by id
+        \\l3: $ P b -> P b $ by k [l2, l1]
+        },
+        .{ .line = "l2", .clash = "l2", .proof =
+        \\t
+        \\---
+        \\
+        \\l1: $ P b -> P ?x $ by id
+        \\l2: $ (A. ?x (P ?x)) -> A. ?x (P ?x) $ by id
+        \\l3: $ P b -> P b $ by k [l1, l2]
+        },
+        .{ .line = "l2", .clash = "l2", .proof =
+        \\t
+        \\---
+        \\
+        \\l1: $ P b -> P ?x $ by id
+        \\l2: $ _wff -> _wff $ by id (a := $ A. ?x (P ?x) $)
+        \\l3: $ P b -> P b $ by k [l1, l2]
+        },
+    };
+    for (cases) |case| {
+        var compiler = Compiler.initWithProof(std.testing.allocator, mm0_src, case.proof);
+        try std.testing.expectError(error.MissingBinderAssignment, compiler.check());
+        const diag = compiler.diagnostics.last_diagnostic orelse return error.ExpectedDiagnostic;
+        try std.testing.expectEqualStrings(case.line, diag.line_label.?);
+        var buffer: [160]u8 = undefined;
+        try expectHasNote(diag, try std.fmt.bufPrint(
+            &buffer,
+            "the proof does not solve ?x: the lines up to {s} give the named unknowns values that disagree (?x cannot equal b)",
+            .{case.clash},
+        ));
+    }
+}
+
 test "a substitution no rewrite can take to the other side's head is a clash" {
     // l1 is `sb x ?t (A. y P x)`, which only `sb_all` could take to l2's
     // `A.`, with `?t` avoiding `y`; but then l2's `sb y ?s (P ?t)` is

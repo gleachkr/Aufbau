@@ -289,6 +289,9 @@ const Solver = struct {
     names: std.StringArrayHashMapUnmanaged(ExprId) = .empty,
     /// Each anonymous hole's variable, by where the hole is written.
     places: std.AutoArrayHashMapUnmanaged(usize, ExprId) = .empty,
+    /// The names' variables written where a term takes a bound variable
+    /// (`∃ ?x ?p`): each must come to stand for one (`checkBoundPlaces`).
+    bound_places: std.AutoArrayHashMapUnmanaged(ExprId, void) = .empty,
     /// The app nodes the walk of a value under way has entered, and the
     /// resolved form of those `resolveFully` has left: a value is a shared
     /// term, and each of its nodes is visited once.
@@ -404,6 +407,7 @@ const Solver = struct {
         const allocator = self.inputs.allocator;
         self.names.deinit(allocator);
         self.places.deinit(allocator);
+        self.bound_places.deinit(allocator);
         self.variables.deinit(allocator);
         self.seen.set.deinit(allocator);
         self.resolved.deinit(allocator);
@@ -440,10 +444,13 @@ const Solver = struct {
         defer holey.deinit(allocator);
         var any = false;
         for (lines) |line| {
+            const places = self.bound_places.count();
             if (try self.readStatement(line)) {
                 try holey.put(allocator, line.label, {});
                 any = true;
             }
+            // Its statement stands for what cites it, but asks nothing.
+            if (self.skips(line)) self.bound_places.shrinkRetainingCapacity(places);
             if (applicationMayHold(parser, line.application)) any = true;
         }
         if (!any) return;
@@ -455,7 +462,7 @@ const Solver = struct {
         for (lines) |line| {
             if (!holey.contains(line.label) and !citesAny(line.application, &holey) and
                 !applicationMayHold(parser, line.application)) continue;
-            if (self.skipped) |skipped| if (skipped.contains(line.label)) continue;
+            if (self.skips(line)) continue;
             const statement = self.statements.get(line.label) orelse continue;
             try self.application(line.application, statement);
         }
@@ -470,6 +477,12 @@ const Solver = struct {
         std.mem.reverse([2]ExprId, self.work.items);
         try self.settle();
         try self.decideChoices();
+    }
+
+    /// Whether what `line` asks of the names is left out (`reportClash`).
+    fn skips(self: *const Solver, line: ProofLine) bool {
+        const skipped = self.skipped orelse return false;
+        return skipped.contains(line.label);
     }
 
     /// Read `line`'s statement, and keep it for the walk: whether it holds
@@ -540,6 +553,26 @@ const Solver = struct {
             if (kept == self.postponed.items.len) break;
             self.postponed.shrinkRetainingCapacity(kept);
             try self.drain();
+        }
+        try self.checkBoundPlaces();
+    }
+
+    /// Clash when a name written where a term takes a bound variable has
+    /// come to stand for anything else. A value that may still be equal to
+    /// a variable (it unfolds, rewrites or loses units) is let stand.
+    fn checkBoundPlaces(self: *Solver) !void {
+        const theorem = self.inputs.theorem;
+        for (self.bound_places.keys()) |variable| {
+            const value = self.resolve(variable);
+            const misfit = switch (theorem.interner.node(value).*) {
+                .placeholder => false,
+                .variable => !try Unknowns.isBoundVariable(theorem, value),
+                .app => |app| !self.flexibleHead(app.term_id),
+            };
+            if (!misfit) continue;
+            // The run ends here; unbound, the name is shown as itself.
+            if (!self.in_trial) self.variables.getPtr(variable).?.binding = null;
+            return self.clash(variable, value);
         }
     }
 
@@ -1125,8 +1158,9 @@ const Solver = struct {
             .term => |term| {
                 const args = try theorem.allocator.alloc(ExprId, term.args.len);
                 defer theorem.allocator.free(args);
-                for (term.args, args) |arg, *out| {
+                for (term.args, self.inputs.theory.env.terms.items[term.id].args, args) |arg, info, *out| {
                     out.* = (try self.internSurface(arg)) orelse return null;
+                    if (info.bound and arg.* == .hole) try self.bound_places.put(self.inputs.allocator, out.*, {});
                 }
                 return try theorem.interner.internApp(term.id, args);
             },

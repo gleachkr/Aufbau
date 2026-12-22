@@ -152,8 +152,9 @@ pub const Unknowns = struct {
     /// `.fixed`). Every other hole is a fresh placeholder, one per name;
     /// `names` maps each placeholder that stands for a name (these, and the
     /// open parts of the shapes) to it. A value is written without the units
-    /// its bags carry (`AcuiBag.withoutUnits`). Null when nothing is written
-    /// in, or a hole's sort is unknown.
+    /// its bags carry (`AcuiBag.withoutUnits`), and not at all where it
+    /// cannot stand (`canStand`). Null when nothing is written in, or a
+    /// hole's sort is unknown.
     pub fn writeKnown(
         self: *const Unknowns,
         allocator: std.mem.Allocator,
@@ -173,6 +174,7 @@ pub const Unknowns = struct {
             env,
             registry,
             surface,
+            false,
             which,
             names,
             &minted,
@@ -194,6 +196,7 @@ pub const Unknowns = struct {
         env: *const GlobalEnv,
         registry: *const RewriteRegistry,
         expr: *const Expr,
+        binds: bool,
         which: Which,
         names: *std.AutoHashMapUnmanaged(PlaceholderId, []const u8),
         minted: *std.StringHashMapUnmanaged(ExprId),
@@ -208,7 +211,7 @@ pub const Unknowns = struct {
                         // A bound value can hold a placeholder (`substitute`).
                         const fixed = known_value.complete and
                             !theorem.containsPlaceholder(known_value.value);
-                        if (which == .any or fixed) {
+                        if ((which == .any or fixed) and try canStand(theorem, known_value.value, binds)) {
                             any_known.* = true;
                             return try AcuiBag.withoutUnits(allocator, theorem, registry, env, known_value.value);
                         }
@@ -226,13 +229,14 @@ pub const Unknowns = struct {
             .term => |term| {
                 const args = try allocator.alloc(ExprId, term.args.len);
                 defer allocator.free(args);
-                for (term.args, args) |arg, *out| {
+                for (term.args, env.terms.items[term.id].args, args) |arg, info, *out| {
                     out.* = (try self.writeKnownExpr(
                         allocator,
                         theorem,
                         env,
                         registry,
                         arg,
+                        info.bound,
                         which,
                         names,
                         minted,
@@ -250,7 +254,8 @@ pub const Unknowns = struct {
     /// an anonymous hole likewise, but for `Form.conclusion`.
     /// The same pointer when nothing is known of any hole in `surface`. A
     /// bound value that cannot be written as surface syntax (it holds a
-    /// placeholder) leaves its name a hole; `record` then checks the
+    /// placeholder), or cannot stand where its name does (`canStand`),
+    /// leaves the name a hole; `record` then checks the
     /// line's fill against it. A line with a shape written in no longer
     /// shows its name: `record` reads the names off the line as written
     /// by the user (`writesShape`).
@@ -268,12 +273,12 @@ pub const Unknowns = struct {
         if (!fills_places and !(fills_names and hasNamed(surface))) return surface;
         try self.refreshVarSurfaces(allocator, theorem);
         if (self.theorem == theorem) {
-            return try self.substituteExpr(allocator, theorem, parser, surface, form, &self.written, &self.line_forms);
+            return try self.substituteExpr(allocator, theorem, parser, surface, false, form, &self.written, &self.line_forms);
         }
         // A probe's clone: what it interns is its own.
         var written: Written = .empty;
         defer written.deinit(allocator);
-        return try self.substituteExpr(allocator, theorem, parser, surface, form, &written, null);
+        return try self.substituteExpr(allocator, theorem, parser, surface, false, form, &written, null);
     }
 
     /// What `surfaceOf` wrote of each node, holes or not: a value shared
@@ -292,14 +297,26 @@ pub const Unknowns = struct {
 
     /// `surface` interned with each hole written as its value: the line it
     /// states once every hole in it has one. Null when a hole is left: one
-    /// with no value, or a name whose value holds a placeholder. The values go in as they are interned, so a
+    /// with no value, or a name whose value holds a placeholder or cannot
+    /// stand there (`canStand`). The values go in as they are interned, so a
     /// value shared between lines is never spelled out.
     pub fn internBound(
         self: *const Unknowns,
         theorem: *TheoremContext,
+        env: *const GlobalEnv,
         surface: *const Expr,
     ) !?ExprId {
         if (self.bound.count() == 0 and self.placed.count() == 0) return null;
+        return self.internBoundExpr(theorem, env, surface, false);
+    }
+
+    fn internBoundExpr(
+        self: *const Unknowns,
+        theorem: *TheoremContext,
+        env: *const GlobalEnv,
+        surface: *const Expr,
+        binds: bool,
+    ) !?ExprId {
         switch (surface.*) {
             .variable => return try theorem.internParsedExpr(surface),
             .hole => |hole| {
@@ -307,13 +324,14 @@ pub const Unknowns = struct {
                     return self.placed.get(placeOf(hole) orelse return null);
                 };
                 const value = self.bound.get(name) orelse return null;
-                return if (theorem.containsPlaceholder(value)) null else value;
+                if (theorem.containsPlaceholder(value)) return null;
+                return if (try canStand(theorem, value, binds)) value else null;
             },
             .term => |term| {
                 const args = try theorem.allocator.alloc(ExprId, term.args.len);
                 defer theorem.allocator.free(args);
-                for (term.args, args) |arg, *out| {
-                    out.* = (try self.internBound(theorem, arg)) orelse return null;
+                for (term.args, env.terms.items[term.id].args, args) |arg, info, *out| {
+                    out.* = (try self.internBoundExpr(theorem, env, arg, info.bound)) orelse return null;
                 }
                 return try theorem.interner.internApp(term.id, args);
             },
@@ -342,6 +360,7 @@ pub const Unknowns = struct {
         theorem: *TheoremContext,
         parser: *const MM0Parser,
         expr: *const Expr,
+        binds: bool,
         form: Form,
         written: *Written,
         forms: ?*Holes.LineForms,
@@ -363,18 +382,20 @@ pub const Unknowns = struct {
                         .statement, .conclusion => stated,
                         .binding => (try self.told(theorem, name)).?.value,
                     };
+                    if (!try canStand(theorem, value, binds)) return expr;
                     return (try self.surfaceOf(allocator, theorem, parser, value, false, written, forms)) orelse expr;
                 }
                 if (!self.partial.contains(name)) return expr;
                 const shape = (try self.known(theorem, name)).?;
+                if (!try canStand(theorem, shape.value, binds)) return expr;
                 return (try self.surfaceOf(allocator, theorem, parser, shape.value, true, written, forms)) orelse expr;
             },
             .term => |term| {
                 const args = try allocator.alloc(*const Expr, term.args.len);
                 var changed = false;
                 var deps: u55 = 0;
-                for (term.args, args) |arg, *out| {
-                    out.* = try self.substituteExpr(allocator, theorem, parser, arg, form, written, forms);
+                for (term.args, parser.core.terms.items[term.id].args, args) |arg, info, *out| {
+                    out.* = try self.substituteExpr(allocator, theorem, parser, arg, info.bound, form, written, forms);
                     if (out.* != arg) changed = true;
                     deps |= out.*.deps();
                 }
@@ -751,6 +772,21 @@ fn readFills(
 fn sameValue(canonicalizer: *Canonicalizer, lhs: ExprId, rhs: ExprId) !bool {
     if (lhs == rhs) return true;
     return (try canonicalizer.canonicalize(lhs)) == (try canonicalizer.canonicalize(rhs));
+}
+
+/// Whether `value` can be written for a name: anywhere, except that a place
+/// where a term takes a bound variable (`binds`) needs one, or an open part,
+/// which may turn out to be one.
+fn canStand(theorem: *const TheoremContext, value: ExprId, binds: bool) !bool {
+    return !binds or theorem.interner.node(value).* == .placeholder or
+        try isBoundVariable(theorem, value);
+}
+
+/// Whether `id` is a bound variable: a theorem's own, or a dummy.
+pub fn isBoundVariable(theorem: *const TheoremContext, id: ExprId) !bool {
+    if (theorem.interner.node(id).* != .variable) return false;
+    const leaf = (try theorem.currentLeafInfo(id)) orelse return false;
+    return leaf.bound;
 }
 
 /// Where an anonymous hole is written, which tells it from every other
