@@ -1,0 +1,43 @@
+delimiter $ ( ) , $;
+--| @hole _wff
+provable sort wff;
+--| @hole _ctx
+sort ctx;
+--| @vars k m
+sort obj;
+term ex {x: obj} (p: wff x): wff; prefix ex: $E.$ prec 41;
+term P (a: obj): wff;
+term q: wff;
+term r: wff;
+term bi (a b: wff): wff;
+--| @relation wff bi bi_refl bi_trans bi_sym bi_mp
+axiom bi_refl (a: wff): $ bi a a $;
+axiom bi_trans (a b c: wff): $ bi a b $ > $ bi b c $ > $ bi a c $;
+axiom bi_sym (a b: wff): $ bi a b $ > $ bi b a $;
+axiom bi_mp (a b: wff): $ bi a b $ > $ a $ > $ b $;
+term ctx_eq (g h: ctx): wff;
+--| @relation ctx ctx_eq ctx_refl ctx_trans ctx_sym _
+axiom ctx_refl (g: ctx): $ ctx_eq g g $;
+axiom ctx_trans (g h i: ctx): $ ctx_eq g h $ > $ ctx_eq h i $ > $ ctx_eq g i $;
+axiom ctx_sym (g h: ctx): $ ctx_eq g h $ > $ ctx_eq h g $;
+term emp: ctx;
+--| @acui ctx_assoc ctx_comm emp ctx_idem
+term join (g h: ctx): ctx;
+infixl join: $,$ prec 5;
+axiom ctx_assoc (g h i: ctx): $ ctx_eq ((g , h) , i) (g , (h , i)) $;
+axiom ctx_comm (g h: ctx): $ ctx_eq (g , h) (h , g) $;
+axiom ctx_idem (g: ctx): $ ctx_eq (g , g) g $;
+axiom ctx_unit (g: ctx): $ ctx_eq (emp , g) g $;
+--| @congr
+axiom join_congr (g1 g2 h1 h2: ctx): $ ctx_eq g1 g2 $ > $ ctx_eq h1 h2 $ > $ ctx_eq (g1 , h1) (g2 , h2) $;
+term hyp (p: wff): ctx;
+coercion hyp: wff > ctx;
+--| @congr
+axiom hyp_congr (p q: wff): $ bi p q $ > $ ctx_eq (hyp p) (hyp q) $;
+term nd (g: ctx) (c: wff): wff;
+infixl nd: $|-$ prec 0;
+--| @congr
+axiom nd_congr (g h: ctx) (c d: wff): $ ctx_eq g h $ > $ bi c d $ > $ bi (g |- c) (h |- d) $;
+term R (a b: obj): wff;
+axiom le_l (H: ctx) (a: obj) {k: obj}: $ P a $ > $ H , E. k (R a k) |- q $;
+theorem u (a: obj) {x: obj}: $ P a $ > $ r , E. x (R a x) |- q $;

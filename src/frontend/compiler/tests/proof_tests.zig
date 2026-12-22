@@ -678,6 +678,30 @@ test "compiler leaves a hidden bound rule variable open without an @vars pool" {
     try std.testing.expectError(error.MissingBinderAssignment, compiler.compileMmb(std.testing.allocator));
 }
 
+test "compiler leaves a hidden bound rule variable an argument may depend on open" {
+    // `A. x (P x)` and the vacuous `A. k (P x)` both follow from `P x`.
+    const mm0_src =
+        \\delimiter $ ( ) $;
+        \\--| @hole _wff
+        \\provable sort wff;
+        \\--| @vars k m
+        \\sort obj;
+        \\term all {x: obj} (p: wff x): wff; prefix all: $A.$ prec 41;
+        \\term P (a: obj): wff;
+        \\axiom gen {x: obj} (p: wff x): $ p $ > $ A. x p $;
+        \\axiom keep (a: wff): $ a $ > $ a $;
+        \\theorem t {x: obj}: $ P x $ > $ P x $;
+    ;
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ _wff $ by gen [#1]
+        \\l2: $ P x $ by keep [#1]
+    ;
+    var compiler = Compiler.initWithProof(std.testing.allocator, mm0_src, proof_src);
+    try std.testing.expectError(error.MissingBinderAssignment, compiler.compileMmb(std.testing.allocator));
+}
+
 test "compiler stops inline proofs nested past its stack guard" {
     // The deepest nesting the parser accepts is deeper than the checker's
     // stack allows in any build mode.

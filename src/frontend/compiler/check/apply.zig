@@ -1674,6 +1674,8 @@ const NodeInference = struct {
         if (n.line_assertion == .holey) {
             const hidden = try hiddenBoundBinders(
                 n.context.allocator,
+                env,
+                registry,
                 n.rule,
                 n.context.sort_vars,
                 n.line_assertion.holey.surface,

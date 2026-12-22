@@ -1,0 +1,6 @@
+u
+---
+
+l1: $ E. x (R a x) , _ctx |- q $ by le_l [#1]
+l2: $ E. x (R a x) , r , _ctx |- q $ by le_l [#1]
+l3: $ r , E. x (R a x) |- q $ by le_l [#1]

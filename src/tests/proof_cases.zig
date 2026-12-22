@@ -383,6 +383,9 @@ const proof_cases = [_]ProofCase{
     // Under idempotence a member holding a hole may be another copy of a
     // visible member, when nothing is left over for it.
     .{ .stem = "pass_hole_acui_open_repeat", .outcome = .pass },
+    // `le_l`'s bound `k` is `x` on each line, wherever the line writes the
+    // member that shows it, so no `@vars` name is picked for it.
+    .{ .stem = "pass_hole_acui_reorder_bound", .outcome = .pass },
     // The visible parts may differ from the rule's conclusion by the order
     // of the context and by unfolding, both at once; not by a member.
     .{ .stem = "pass_hole_acui_reorder_unfold", .outcome = .pass },

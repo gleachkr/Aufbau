@@ -155,12 +155,15 @@ stands for.
 A rule's bound variable can face only holes on the line that applies it:
 with `le_unfold (g: ctx) (a b: nat) {k: nat}: $ g ⊢ a ≤ b $ > $ g ⊢ ∃ k
 (a + k = b) $`, the line `$ g ⊢ ∃ ?x ?φp $ by le_unfold [#1]` has `?x`
-where `k` is and `?φp` around its other place, and no premise mentions
-`k`. Nothing then fixes `k`, and any variable the line doesn't use does as
-well as another, so the checker names it as for `@fresh`, from its sort's
-`@vars` pool (`hiddenBoundBinders`): `?x` becomes `k` and `?φp` becomes
-`a + k = b`. A sort with no pool leaves the variable to be named, by an
-explicit binding or another line.
+where `k` is and `?φp` around its other place, no premise mentions `k`,
+and no argument of the rule may depend on it. Nothing then fixes `k`, and
+any variable the line doesn't use does as well as another, so the checker
+names it as for `@fresh`, from its sort's `@vars` pool
+(`hiddenBoundBinders`): `?x` becomes `k` and `?φp` becomes `a + k = b`. A
+sort with no pool leaves the variable to be named, by an explicit binding
+or another line. So does an argument that may depend on it: with `gen {x:
+nat} (p: wff x): $ p $ > $ ∀ x p $`, `$ _wff $ by gen [#1]` from `P x`
+could state `∀ x P x` or `∀ k P x`, which are not renamings of each other.
 
 ### Validity rules
 

@@ -49,6 +49,7 @@ const Idents = @import("../../idents.zig");
 const OpenTerms = @import("../inference/open_terms.zig");
 const InlineHints = @import("./inline_hints.zig");
 const AcuiSupport = @import("../../acui_support.zig");
+const AcuiBag = @import("../../acui_bag.zig");
 const addFallbackFailureNote = DiagNotes.addFallbackFailureNote;
 const concreteMatchFailureSpan = DiagNotes.concreteMatchFailureSpan;
 const setHoleyInferenceDiagnostic = DiagNotes.setHoleyInferenceDiagnostic;
@@ -1396,12 +1397,17 @@ pub fn applyFreshBindings(
 
 /// The bound variables of `rule` nothing can fix, as `@fresh` binders for
 /// `applyFreshBindings`: `given` leaves each open, no premise mentions it,
-/// and the line `surface` has a hole wherever the conclusion has it (`∃ ?x
-/// ?φ` against `∃ k (a + k = b)`). Any variable the line doesn't use names
-/// such a one, up to renaming, so one comes from its sort's `@vars` pool. A
-/// sort without a pool keeps its variables open.
+/// no argument may depend on it, and the line `surface` has a hole wherever
+/// the conclusion has it (`∃ ?x ?φ` against `∃ k (a + k = b)`). Any variable
+/// the line doesn't use names such a one, up to renaming, so one comes from
+/// its sort's `@vars` pool. An argument that may depend on it would choose
+/// between different statements: with `p` given as `P x`, `∀ x p` is `∀ x
+/// P x` or, under another name, the vacuous `∀ k P x`. A sort without a pool
+/// keeps its variables open.
 pub fn hiddenBoundBinders(
     allocator: std.mem.Allocator,
+    env: *const GlobalEnv,
+    registry: *const RewriteRegistry,
     rule: *const RuleDecl,
     sort_vars: *const SortVarRegistry,
     surface: *const Expr,
@@ -1409,34 +1415,93 @@ pub fn hiddenBoundBinders(
 ) ![]const FreshDecl {
     var hidden: std.ArrayListUnmanaged(FreshDecl) = .empty;
     errdefer hidden.deinit(allocator);
+    const reader: FacingReader = .{ .env = env, .registry = registry };
     for (rule.args, given, 0..) |arg, binding, idx| {
         if (!arg.bound or binding != null) continue;
         if (sort_vars.getPool(arg.sort_name) == null) continue;
+        const depended_on = for (rule.args) |other| {
+            if (!other.bound and other.deps & arg.deps != 0) break true;
+        } else false;
+        if (depended_on) continue;
         const in_premise = for (rule.hyps) |hyp| {
             if (Rules.templateMentionsBinder(hyp, idx)) break true;
         } else false;
-        if (in_premise or !onlyUnderHoles(rule.concl, surface, idx)) continue;
+        if (in_premise or reader.read(rule.concl, surface, idx) != .holes) continue;
         try hidden.append(allocator, .{ .target_arg_idx = idx });
     }
     return try hidden.toOwnedSlice(allocator);
 }
 
-/// Whether `surface` has a hole wherever `template` has binder `idx`.
-fn onlyUnderHoles(template: TemplateExpr, surface: *const Expr, idx: usize) bool {
-    if (surface.* == .hole) return true;
-    return switch (template) {
-        .binder => |binder| binder != idx,
-        .app => |app| {
-            if (!Rules.templateMentionsBinder(template, idx)) return true;
-            const term = switch (surface.*) {
-                .term => |term| term,
-                else => return false,
-            };
-            if (term.id != app.term_id or term.args.len != app.args.len) return false;
-            for (app.args, term.args) |arg, part| {
-                if (!onlyUnderHoles(arg, part, idx)) return false;
-            }
-            return true;
-        },
-    };
-}
+/// What a line has where a rule's conclusion has one of its binders.
+const Facing = enum {
+    /// Only holes.
+    holes,
+    /// Something that fixes the binder, or may once it unfolds or rewrites.
+    visible,
+    /// The line is no instance of the conclusion there.
+    apart,
+};
+
+const FacingReader = struct {
+    env: *const GlobalEnv,
+    registry: *const RewriteRegistry,
+
+    /// What `surface` has where `template` has binder `idx`.
+    fn read(self: FacingReader, template: TemplateExpr, surface: *const Expr, idx: usize) Facing {
+        if (surface.* == .hole or !Rules.templateMentionsBinder(template, idx)) return .holes;
+        const app = switch (template) {
+            .binder => return .visible,
+            .app => |app| app,
+        };
+        if (app.args.len == 2 and AcuiBag.lawOf(self.registry, app.term_id) != null) {
+            return self.readBag(app.term_id, template, surface, idx);
+        }
+        const term = switch (surface.*) {
+            .term => |term| term,
+            else => return .apart,
+        };
+        if (term.id != app.term_id or term.args.len != app.args.len) {
+            return if (self.undecided(term.id) or self.undecided(app.term_id)) .visible else .apart;
+        }
+        var facing: Facing = .holes;
+        for (app.args, term.args) |arg, part| switch (self.read(arg, part, idx)) {
+            .holes => {},
+            .visible => facing = .visible,
+            .apart => return .apart,
+        };
+        return facing;
+    }
+
+    /// `read` for a `template` under the `@acui` combiner `head`. The line
+    /// may write its members in another order, so each of the template's
+    /// that mentions the binder faces every member of the line.
+    fn readBag(self: FacingReader, head: u32, template: TemplateExpr, surface: *const Expr, idx: usize) Facing {
+        if (!Rules.templateMentionsBinder(template, idx)) return .holes;
+        const parts = AcuiBag.Spine.raw(head).splitTemplate(template) orelse
+            return self.readMember(head, template, surface, idx);
+        const left = self.readBag(head, parts[0], surface, idx);
+        const right = self.readBag(head, parts[1], surface, idx);
+        if (left == .apart or right == .apart) return .apart;
+        return if (left == .visible or right == .visible) .visible else .holes;
+    }
+
+    /// What the members of `surface` that may be the template's `member`
+    /// have where it has the binder.
+    fn readMember(self: FacingReader, head: u32, member: TemplateExpr, surface: *const Expr, idx: usize) Facing {
+        if (surface.* != .term or surface.term.id != head) return self.read(member, surface, idx);
+        var facing: Facing = .apart;
+        for (surface.term.args) |part| switch (self.readMember(head, member, part, idx)) {
+            .holes => facing = .holes,
+            .visible => return .visible,
+            .apart => {},
+        };
+        return facing;
+    }
+
+    /// Whether an application of `term_id` may equal one of another head: a
+    /// definition unfolds and a `@rewrite` head rewrites.
+    fn undecided(self: FacingReader, term_id: u32) bool {
+        return self.env.openableDef(term_id) != null or
+            self.registry.getRewriteRules(term_id).len != 0;
+    }
+};
