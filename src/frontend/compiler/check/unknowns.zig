@@ -38,10 +38,12 @@ pub const Unknowns = struct {
     /// that fixed it states it. This also holds a shape whose every open
     /// part sat under a substitution, which `partial` cannot show.
     reduced: std.StringHashMapUnmanaged(ExprId) = .empty,
-    /// What the pre-pass found for an anonymous hole, by where the hole is
-    /// written (`placeOf`): its value, or the shape forced on it, with its
-    /// open parts as placeholders.
+    /// The value the pre-pass found for an anonymous hole, by where the
+    /// hole is written (`placeOf`).
     placed: std.AutoHashMapUnmanaged(usize, ExprId) = .empty,
+    /// The shape the pre-pass forced on an anonymous hole it did not
+    /// solve, as `partial` holds a name's.
+    placed_shapes: std.AutoHashMapUnmanaged(usize, ExprId) = .empty,
     /// The statements the pre-pass read, by the address of their text:
     /// the walk takes them from here instead of reading them again.
     statements: std.AutoHashMapUnmanaged(usize, Holes.ParsedAssertion) = .empty,
@@ -82,6 +84,7 @@ pub const Unknowns = struct {
         self.partial.deinit(allocator);
         self.reduced.deinit(allocator);
         self.placed.deinit(allocator);
+        self.placed_shapes.deinit(allocator);
         self.statements.deinit(allocator);
         self.open.deinit(allocator);
         self.var_surfaces.deinit(allocator);
@@ -241,10 +244,11 @@ pub const Unknowns = struct {
         }
     }
 
-    /// `surface` with what is known of each name written in: a bound name
+    /// `surface` with what is known of each hole written in: a bound name
     /// as its value, and a name the pre-pass forced a shape on as that
-    /// shape, its open parts holes (named where they stand for a name).
-    /// The same pointer when nothing is known of any name in `surface`. A
+    /// shape, its open parts holes (named where they stand for a name);
+    /// an anonymous hole likewise, but for `Form.conclusion`.
+    /// The same pointer when nothing is known of any hole in `surface`. A
     /// bound value that cannot be written as surface syntax (it holds a
     /// placeholder) leaves its name a hole; `record` then checks the
     /// line's fill against it. A line with a shape written in no longer
@@ -258,8 +262,10 @@ pub const Unknowns = struct {
         surface: *const Expr,
         form: Form,
     ) !*const Expr {
-        if (self.bound.count() == 0 and self.partial.count() == 0 and self.placed.count() == 0) return surface;
-        if (self.placed.count() == 0 and !hasNamed(surface)) return surface;
+        const fills_places = self.placed.count() != 0 or
+            (form != .conclusion and self.placed_shapes.count() != 0);
+        const fills_names = self.bound.count() != 0 or self.partial.count() != 0;
+        if (!fills_places and !(fills_names and hasNamed(surface))) return surface;
         try self.refreshVarSurfaces(allocator, theorem);
         if (self.theorem == theorem) {
             return try self.substituteExpr(allocator, theorem, parser, surface, form, &self.written, &self.line_forms);
@@ -279,7 +285,10 @@ pub const Unknowns = struct {
     /// Which form of a solved name `substitute` writes: a statement takes
     /// it as the rule that fixed it states it, a binding with its
     /// substitutions carried out, as inference would find the variable.
-    pub const Form = enum { statement, binding };
+    /// `conclusion` is a statement as its rule's conclusion is held to it
+    /// (`Holes.HoleyLine.stated`): an anonymous hole with only a shape
+    /// stays a hole.
+    pub const Form = enum { statement, conclusion, binding };
 
     /// `surface` interned with each hole written as its value: the line it
     /// states once every hole in it has one. Null when a hole is left: one
@@ -295,8 +304,7 @@ pub const Unknowns = struct {
             .variable => return try theorem.internParsedExpr(surface),
             .hole => |hole| {
                 const name = hole.name orelse {
-                    const value = self.placed.get(placeOf(hole) orelse return null) orelse return null;
-                    return if (theorem.containsPlaceholder(value)) null else value;
+                    return self.placed.get(placeOf(hole) orelse return null);
                 };
                 const value = self.bound.get(name) orelse return null;
                 return if (theorem.containsPlaceholder(value)) null else value;
@@ -342,12 +350,17 @@ pub const Unknowns = struct {
             .variable => return expr,
             .hole => |hole| {
                 const name = hole.name orelse {
-                    const value = self.placed.get(placeOf(hole) orelse return expr) orelse return expr;
-                    return (try self.surfaceOf(allocator, theorem, parser, value, true, written, forms)) orelse expr;
+                    const place = placeOf(hole) orelse return expr;
+                    if (self.placed.get(place)) |value| {
+                        return (try self.surfaceOf(allocator, theorem, parser, value, false, written, forms)) orelse expr;
+                    }
+                    if (form == .conclusion) return expr;
+                    const shape = self.placed_shapes.get(place) orelse return expr;
+                    return (try self.surfaceOf(allocator, theorem, parser, shape, true, written, forms)) orelse expr;
                 };
                 if (self.bound.get(name)) |stated| {
                     const value = switch (form) {
-                        .statement => stated,
+                        .statement, .conclusion => stated,
                         .binding => (try self.told(theorem, name)).?.value,
                     };
                     return (try self.surfaceOf(allocator, theorem, parser, value, false, written, forms)) orelse expr;

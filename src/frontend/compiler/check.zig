@@ -579,12 +579,21 @@ pub const LineWalk = struct {
             .concrete => null,
         };
         const parsed_assertion = try self.writeBoundUnknowns(written_assertion);
-        const line_assertion = try LineAssertion.fromParsed(
+        var line_assertion = try LineAssertion.fromParsed(
             self.theorem,
             &self.theory.env,
             parsed_assertion,
             &self.unknowns.line_forms,
         );
+        if (line_assertion == .holey and self.unknowns.placed_shapes.count() != 0) {
+            line_assertion.holey.stated = try self.unknowns.substitute(
+                allocator,
+                self.theorem,
+                &self.theory.parser,
+                written_assertion.holey,
+                .conclusion,
+            );
+        }
 
         // Analysis checks past a search placeholder: the line is admitted
         // like `sorry!` when its assertion is concrete, so later lines can

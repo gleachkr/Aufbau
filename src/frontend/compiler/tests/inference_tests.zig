@@ -997,6 +997,70 @@ fn expectSameProofAsGiven(
     try std.testing.expectEqualSlices(u8, given, inferred);
 }
 
+test "a context hole known in part states the rule's own conclusion" {
+    // `#3` fixes only that `cut`'s `H` in `l1` holds `g`, `h` and `hyp p`:
+    // under the idempotent law it may hold `hyp q` too. That much helps
+    // inference, but the line used to state it, in an order of its own, and
+    // so proved it from what `cut` concludes.
+    const allocator = std.testing.allocator;
+    const mm0_src =
+        \\delimiter $ ( ) $;
+        \\provable sort wff;
+        \\--| @hole _ctx
+        \\sort ctx;
+        \\term bi (a b: wff): wff;
+        \\--| @relation wff bi bi_refl bi_trans bi_sym bi_mp
+        \\axiom bi_refl (a: wff): $ bi a a $;
+        \\axiom bi_trans (a b c: wff): $ bi a b $ > $ bi b c $ > $ bi a c $;
+        \\axiom bi_sym (a b: wff): $ bi a b $ > $ bi b a $;
+        \\axiom bi_mp (a b: wff): $ bi a b $ > $ a $ > $ b $;
+        \\term ctx_eq (g h: ctx): wff;
+        \\--| @relation ctx ctx_eq ctx_refl ctx_trans ctx_sym _
+        \\axiom ctx_refl (g: ctx): $ ctx_eq g g $;
+        \\axiom ctx_trans (g h i: ctx): $ ctx_eq g h $ > $ ctx_eq h i $ > $ ctx_eq g i $;
+        \\axiom ctx_sym (g h: ctx): $ ctx_eq g h $ > $ ctx_eq h g $;
+        \\term emp: ctx;
+        \\--| @acui ctx_assoc ctx_comm emp ctx_idem
+        \\term join (g h: ctx): ctx;
+        \\infixl join: $,$ prec 5;
+        \\axiom ctx_assoc (g h i: ctx): $ ctx_eq ((g , h) , i) (g , (h , i)) $;
+        \\axiom ctx_comm (g h: ctx): $ ctx_eq (g , h) (h , g) $;
+        \\axiom ctx_idem (g: ctx): $ ctx_eq (g , g) g $;
+        \\axiom ctx_unit (g: ctx): $ ctx_eq (emp , g) g $;
+        \\--| @congr
+        \\axiom join_congr (g1 g2 h1 h2: ctx):
+        \\  $ ctx_eq g1 g2 $ > $ ctx_eq h1 h2 $ > $ ctx_eq (g1 , h1) (g2 , h2) $;
+        \\term hyp (p: wff): ctx;
+        \\--| @congr
+        \\axiom hyp_congr (p q: wff): $ bi p q $ > $ ctx_eq (hyp p) (hyp q) $;
+        \\term pf (g: ctx) (c: wff): wff;
+        \\--| @congr
+        \\axiom pf_congr (g h: ctx) (c d: wff): $ ctx_eq g h $ > $ bi c d $ > $ bi (pf g c) (pf h d) $;
+        \\axiom cut (G H: ctx) (p c: wff): $ pf G p $ > $ pf (H , hyp p) c $ > $ pf (G , H) c $;
+        \\theorem t (g h: ctx) (p q c: wff):
+        \\  $ pf (g , h) p $ > $ pf (g , h) q $ >
+        \\  $ pf (g , (h , (hyp p , hyp q))) c $ > $ pf (g , h) c $;
+        \\
+    ;
+    const with_hole = try compileVerified(allocator, mm0_src,
+        \\t
+        \\---
+        \\l1: $ pf _ctx c $ by cut [#2, #3]
+        \\l2: $ pf (g , h) c $ by cut [#1, l1]
+        \\
+    );
+    defer allocator.free(with_hole);
+    const spelled_out = try compileVerified(allocator, mm0_src,
+        \\t
+        \\---
+        \\l1: $ pf ((g , h) , (g , (h , hyp p))) c $ by cut [#2, #3]
+        \\l2: $ pf (g , h) c $ by cut [#1, l1]
+        \\
+    );
+    defer allocator.free(spelled_out);
+    try std.testing.expectEqualSlices(u8, spelled_out, with_hole);
+}
+
 test "an inferred context remainder keeps its source's member order" {
     // `unmark` takes `x10` out of a context written in reverse of its
     // sorted order, leaving the rest to `g`. Rebuilt sorted, `g` made the

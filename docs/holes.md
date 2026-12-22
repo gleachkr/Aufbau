@@ -103,10 +103,12 @@ before its line is checked, so with `theorem t: $ P $` the proof
 l1: $ _wff $ by exact?
 ```
 
-searches for `P`. A hole the pre-pass forces only in part is written as
+searches for `P`. A hole the pre-pass forces only in part is read as
 its forced shape, the open parts holes again, as a named unknown is (see
-**How names are solved**): a context hole whose line a later
-`G , p ⊢ …` premise cites is checked as `_ctx , p`. Whatever is left open
+**How names are solved**), to infer the rule's variables: for a context
+hole whose line a later `G , p ⊢ …` premise cites, they are inferred from
+`_ctx , p`. The line still states what the rule concludes at the hole, in
+the rule's own order and with its repeated members. Whatever is left open
 is filled by the line's own check, as described under **Elaboration**:
 only that check may fill a hole by preference (the smallest context, the
 unit) where the lines force nothing, since no other line shares the hole.

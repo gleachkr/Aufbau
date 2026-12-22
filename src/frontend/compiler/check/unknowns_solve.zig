@@ -99,8 +99,13 @@ fn readValues(solver: *Solver, out: *Unknowns.Unknowns) !void {
     while (places.next()) |entry| {
         const value = try solver.resolveFullyIn(entry.value_ptr.*);
         if (solver.isVariable(value)) continue;
-        const shown = try solver.shapeShown(value, &read_out);
-        if (!solver.isVariable(shown)) try out.placed.put(inputs.allocator, entry.key_ptr.*, shown);
+        const place = entry.key_ptr.*;
+        if (try solver.mentionsVariable(value, &read_out)) {
+            const shown = try solver.shapeShown(value, &read_out);
+            if (!solver.isVariable(shown)) try out.placed_shapes.put(inputs.allocator, place, shown);
+        } else {
+            try out.placed.put(inputs.allocator, place, value);
+        }
     }
     var it = solver.names.iterator();
     while (it.next()) |entry| {

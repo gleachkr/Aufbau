@@ -99,7 +99,7 @@ pub fn resolveLineAssertionForBindings(
                 registry,
                 assertion,
                 line,
-                holey.surface,
+                holey.stated,
                 expected_line,
             );
         },
@@ -772,6 +772,7 @@ pub fn inferCandidateBindings(
                     } };
                     const whole_line = Holes.HoleyLine{
                         .surface = &whole_hole,
+                        .stated = &whole_hole,
                         .interned = null,
                     };
                     // A holey hint that failed as a whole may still fix some
@@ -907,7 +908,7 @@ pub fn elaborateCandidateLine(
             registry,
             assertion,
             line,
-            holey.surface,
+            holey.stated,
             raw_conclusion,
         ),
     };

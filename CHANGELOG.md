@@ -90,6 +90,12 @@ This file records notable user-facing changes to Aufbau. The project follows
   the naive CNF for comparison. The CNF laws are enrolled for
   `conversion?`, which wrote the proofs of the gate lemma and the naive
   CNF.
+- An anonymous hole that the proof's other lines fix only in part is
+  filled with what its line's rule concludes there, as written; those
+  lines only help infer the rule's variables. It used to be filled in an
+  order of its own, which the proof then converted to. `smullyan`'s
+  compiled proofs are 9% smaller, and those of Lean0's larger files up to
+  1%.
 - Hovers no longer repeat what the source already shows. A declaration's
   hover is its signature and doc comment, without the summary line that
   restated its name, hypothesis count and sort. A binder's hover is the

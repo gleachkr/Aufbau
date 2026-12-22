@@ -106,11 +106,18 @@ pub const ParsedAssertion = union(enum) {
 /// that show the same part then intern it once between them.
 pub const LineForms = std.AutoHashMapUnmanaged(*const Expr, ExprId);
 
-/// A holey assertion in both forms: as written, for diagnostics and fills,
-/// and interned once with a line hole for each hole (`internWithLineHoles`),
-/// for the matchers.
+/// A holey assertion as the check reads it: `surface` and its interned form
+/// to infer the rule's variables from, `stated` to hold the rule's
+/// conclusion to.
 pub const HoleyLine = struct {
+    /// The line with all the pre-pass found written in.
     surface: *const Expr,
+    /// `surface` without the shapes the pre-pass forced on anonymous holes:
+    /// such a hole stands for whatever the rule concludes there. A shape
+    /// spells a context its own way, so a line held to one would need a
+    /// conversion proof from the rule's conclusion.
+    stated: *const Expr,
+    /// `surface` with a line hole for each hole (`internWithLineHoles`).
     /// Null for a whole-line hole: it constrains nothing, and minting a line
     /// hole for it would cost every unhinted inline step.
     interned: ?ExprId,
@@ -122,9 +129,10 @@ pub const HoleyLine = struct {
         surface: *const Expr,
         known: ?*const LineForms,
     ) !HoleyLine {
-        if (surface.* == .hole) return .{ .surface = surface, .interned = null };
+        if (surface.* == .hole) return .{ .surface = surface, .stated = surface, .interned = null };
         return .{
             .surface = surface,
+            .stated = surface,
             .interned = try SurfaceExpr.internHoleyKnown(theorem, env, surface, known, {}, mintLineHole) orelse
                 return error.UnknownSort,
         };
