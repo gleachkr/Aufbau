@@ -367,6 +367,67 @@ test "the search core deepens past a memo hit with no limit" {
     try std.testing.expectEqual(@as(usize, 0), limited.items.len);
 }
 
+// `r` matches `W (D a)` twice, unfolding `D a` each time. Its first match,
+// `s := x`, leads through `h1` to another unfolding of `D a`, made while
+// the first is in use, whose bag lists `F x` after `F a`. Taken up again
+// for its second match, `s := a`, `r` must meet the first unfolding.
+test "an enumeration taken up again meets the unfolding it met before" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var suggestions = try suggestionsAtNeedle(&arena,
+        \\delimiter $ ( ) $;
+        \\provable sort wff;
+        \\--| @vars x y z u v
+        \\sort obj;
+        \\term bi (a b: wff): wff;
+        \\--| @relation wff bi bi_refl bi_trans bi_sym bi_mp
+        \\axiom bi_refl (a: wff): $ bi a a $;
+        \\axiom bi_trans (a b c: wff): $ bi a b $ > $ bi b c $ > $ bi a c $;
+        \\axiom bi_sym (a b: wff): $ bi a b $ > $ bi b a $;
+        \\axiom bi_mp (a b: wff): $ bi a b $ > $ a $ > $ b $;
+        \\term tt: wff;
+        \\--| @acui an_assoc an_comm tt _
+        \\term an (a b: wff): wff;
+        \\infixl an: $&$ prec 30;
+        \\axiom an_assoc (a b c: wff): $ bi ((a & b) & c) (a & (b & c)) $;
+        \\axiom an_comm (a b: wff): $ bi (a & b) (b & a) $;
+        \\axiom an_unit (a: wff): $ bi (tt & a) a $;
+        \\--| @congr
+        \\axiom an_congr (a b c d: wff): $ bi a b $ > $ bi c d $ > $ bi (a & c) (b & d) $;
+        \\term ex {x: obj} (p: wff x): wff;
+        \\prefix ex: $E.$ prec 20;
+        \\--| @congr
+        \\axiom ex_congr {x: obj} (p q: wff x): $ bi p q $ > $ bi (E. x p) (E. x q) $;
+        \\term F (a: obj): wff;
+        \\term G (a: obj): wff;
+        \\term H (a b: obj): wff;
+        \\term K (a: wff): wff;
+        \\term W (a: wff): wff;
+        \\--| @congr
+        \\axiom W_congr (p q: wff): $ bi p q $ > $ bi (W p) (W q) $;
+        \\term Bot: wff;
+        \\def D (a: obj) {.x: obj}: wff = $ E. x (F x & F a & G a) $;
+        \\axiom h1 (a b: obj): $ K (D b) $ > $ H a b $;
+        \\axiom k1 {z: obj} (s s2: obj z) (t: obj): $ Bot $ > $ K (E. z (F s & F s2 & G t)) $;
+        \\--| @auto eager
+        \\axiom r {x: obj} (s s2: obj x) (t: obj): $ H s t $ > $ W (E. x (F s & F s2 & G t)) $;
+        \\term T1: wff; term T2: wff; term T3: wff;
+        \\axiom t3: $ T3 $;
+        \\axiom t2: $ T3 $ > $ T2 $;
+        \\axiom t1: $ T2 $ > $ T1 $;
+        \\axiom h2 (a: obj): $ T1 $ > $ H a a $;
+        \\theorem t (a: obj): $ W (D a) $;
+    ,
+        \\t
+        \\---
+        \\l1: $ W (D a) $ by auto?
+    , "auto?", .{ .generate = .{ .enabled = true } });
+    defer suggestions.deinit();
+    try expectOffered(suggestions.items, &.{
+        "r (x := $ u $, s2 := $ u $) [h2 (a := $ a $) [t1 [t2 [t3 []]]]]",
+    });
+}
+
 // `weak`'s premise holds the share `g`, which binds to the whole context
 // while `d` is unbound: the goal again, one step deeper. The hole keeps the
 // premise from a memo key, so only the repeat stops it, and with nothing

@@ -115,8 +115,8 @@ const Pair = struct { a: ExprId, b: ExprId };
 
 /// One unfolding of an expression (`Terms.unfold`): its result, with the
 /// wvars from `dummies` on, `count` of them, as its dummies, and the
-/// expression's older unfoldings.
-const Unfolded = struct { result: ExprId, dummies: u32, count: u32, next: ?*const Unfolded };
+/// expression's next unfolding, made when this one was in use.
+const Unfolded = struct { result: ExprId, dummies: u32, count: u32, next: ?*Unfolded = null };
 
 pub const Terms = struct {
     allocator: std.mem.Allocator,
@@ -146,10 +146,10 @@ pub const Terms = struct {
     /// unfolded.
     lossy: []bool = &.{},
     canonical_memo: ExprMap = .{},
-    /// One-step unfoldings of definition applications, newest first; an
+    /// One-step unfoldings of definition applications, oldest first; an
     /// expression's only one is itself when its body is past what the core
     /// reads. They live in `template_arena`.
-    unfold_memo: std.AutoHashMapUnmanaged(ExprId, *const Unfolded) = .empty,
+    unfold_memo: std.AutoHashMapUnmanaged(ExprId, *Unfolded) = .empty,
     /// Whether an expression holds an application of a definition the core
     /// can unfold.
     defs: ExprFlags = .{},
@@ -294,21 +294,23 @@ pub const Terms = struct {
     /// distinct from its siblings. An expression unfolds with the same
     /// dummies wherever it appears while no step has used them; once one
     /// has, it unfolds again with fresh ones, since each use of a
-    /// definition picks its dummies apart. Null when `expr` applies no such
-    /// definition or its body is past what the core reads.
+    /// definition picks its dummies apart. The oldest unfolding not in use
+    /// is taken, so that an enumeration taken up again (`Choices`) meets the
+    /// one it met before, whatever the search has unfolded since: a newer
+    /// one may hold its bags' members in another order. Null when `expr`
+    /// applies no such definition or its body is past what the core reads.
     pub fn unfold(self: *Terms, expr: ExprId) Error!?ExprId {
         const app = switch (self.theorem.interner.node(expr).*) {
             .app => |app| app,
             .variable, .placeholder => return null,
         };
         const def = self.context.env.openableDef(app.term_id) orelse return null;
-        const known = self.unfold_memo.get(expr);
-        if (known) |newest| {
-            if (newest.result == expr) return null;
-            var at: ?*const Unfolded = newest;
-            while (at) |cell| : (at = cell.next) {
-                if (self.untouched(cell)) return cell.result;
-            }
+        var last: ?*Unfolded = null;
+        var at = self.unfold_memo.get(expr);
+        while (at) |cell| : (at = cell.next) {
+            if (cell.result == expr) return null;
+            if (self.untouched(cell)) return cell.result;
+            last = cell;
         }
         const values = try self.allocator.alloc(ExprId, app.args.len + def.dummy_args.len);
         defer self.allocator.free(values);
@@ -324,7 +326,7 @@ pub const Terms = struct {
         const result = self.instantiate(def.body.?, values) catch |err| switch (err) {
             error.Unsupported => {
                 const cell = try self.template_arena.allocator().create(Unfolded);
-                cell.* = .{ .result = expr, .dummies = first, .count = 0, .next = null };
+                cell.* = .{ .result = expr, .dummies = first, .count = 0 };
                 try self.unfold_memo.put(self.allocator, expr, cell);
                 return null;
             },
@@ -332,8 +334,8 @@ pub const Terms = struct {
         };
         for (first..self.wvars.count()) |idx| self.wvars.vars.items[idx].introduced_at = result;
         const cell = try self.template_arena.allocator().create(Unfolded);
-        cell.* = .{ .result = result, .dummies = first, .count = self.wvars.count() - first, .next = known };
-        try self.unfold_memo.put(self.allocator, expr, cell);
+        cell.* = .{ .result = result, .dummies = first, .count = self.wvars.count() - first };
+        if (last) |older| older.next = cell else try self.unfold_memo.put(self.allocator, expr, cell);
         return result;
     }
 
