@@ -351,9 +351,9 @@ line fixed.
 - inside `.mm0` source — holes are a proof-side feature only;
 - anonymous holes in bound-variable positions of a binder (e.g.
   `sb a _wff x` where the second argument is a bound variable); a named
-  unknown may stand there (below);
+  unknown may stand there (see named unknowns above);
 - in refs (only the assertion may contain holes);
-- in a binding for a bound binder (a hole is not a bound variable).
+- an anonymous hole in a binding for a bound binder, for the same reason.
 
 A line whose holes can be filled in more than one non-structural way is
 rejected as ambiguous. Structural ACUI contexts have a ranked preference

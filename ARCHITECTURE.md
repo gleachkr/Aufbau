@@ -489,7 +489,7 @@ the joined `.mm0` so mm0-c remains the oracle for multi-file inputs.
 The language server builds the same joins as *units*
 (`bin/compiler/lsp/unit.zig`): its resolver looks a spec up (lexically,
 relative to the importing file's path) among the open documents first, then
-on disk (never on wasm, where the host opens library files as documents).
+on disk (on wasm, among the files the page gives with `setFiles`).
 The compiler and the navigation index run over the joined texts; the unit
 maps editor positions forward through the source map's inverse and index
 ranges and diagnostic spans back to (file, span), so diagnostics publish

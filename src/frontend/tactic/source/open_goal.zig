@@ -425,7 +425,6 @@ fn cited(site: Site, rule: *const RuleDecl, binder: usize) bool {
     return false;
 }
 
-/// How often `template` mentions binder `idx`.
 /// Whether `template` mentions a binder `binders` marks.
 fn mentionsAny(template: TemplateExpr, binders: []const bool) bool {
     for (binders, 0..) |marked, idx| {
