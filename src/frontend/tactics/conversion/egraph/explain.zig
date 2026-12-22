@@ -3056,7 +3056,6 @@ pub const ExplainCtx = struct {
     /// (`ring_tests`).
     fn bareBinderSide(
         self: *ExplainCtx,
-        head: u32,
         binder: usize,
         subst: []const ?Child,
         binder_masks: []const u32,
@@ -3066,15 +3065,14 @@ pub const ExplainCtx = struct {
             subst,
             binder_masks,
         )) orelse return null;
-        const matched: []const u32 = switch (self.eg.nodes.items[term.node].node) {
-            .bag => |bag| if (bag.term_id == head) blk: {
-                const all = try self.allocator().alloc(u32, term.children.len);
-                for (all, 0..) |*slot, idx| slot.* = @intCast(idx);
-                break :blk all;
-            } else &.{},
-            else => &.{},
-        };
-        return .{ .term = term, .matched = matched };
+        if (self.eg.nodes.items[term.node].node != .bag) {
+            return .{ .term = term, .matched = &.{} };
+        }
+        // The instance is the whole term, whatever its head: the product
+        // that `x + 0 = x` writes for `x` leaves none of its factors over.
+        const all = try self.allocator().alloc(u32, term.children.len);
+        for (all, 0..) |*slot, idx| slot.* = @intCast(idx);
+        return .{ .term = term, .matched = all };
     }
 
     /// A bare-binder side of an extension-free firing that cannot be laid
@@ -3087,7 +3085,6 @@ pub const ExplainCtx = struct {
     /// `★ p`). Null for any other side.
     fn unanchoredBareSide(
         self: *ExplainCtx,
-        node_id: ENodeId,
         pattern: TemplateExpr,
         subst: []const ?Child,
         binder_masks: []const u32,
@@ -3095,12 +3092,7 @@ pub const ExplainCtx = struct {
     ) error{OutOfMemory}!?RenderedBag {
         if (has_extension) return null;
         return switch (pattern) {
-            .binder => |b| try self.bareBinderSide(
-                self.eg.nodes.items[node_id].node.bag.term_id,
-                b,
-                subst,
-                binder_masks,
-            ),
+            .binder => |b| try self.bareBinderSide(b, subst, binder_masks),
             .app => null,
         };
     }
@@ -3229,7 +3221,6 @@ pub const ExplainCtx = struct {
                         true,
                         !has_extension,
                     )) orelse (try self.unanchoredBareSide(
-                        before_node,
                         pattern_in,
                         subst,
                         binder_masks,
@@ -3254,7 +3245,6 @@ pub const ExplainCtx = struct {
                         true,
                         !has_extension,
                     )) orelse (try self.unanchoredBareSide(
-                        after_node,
                         pattern_out,
                         subst,
                         binder_masks,
@@ -3285,14 +3275,8 @@ pub const ExplainCtx = struct {
                     try self.extensionOf(rhs, matched_after),
                 );
                 if (!agree and !has_extension) {
-                    // The step's head: an endpoint that is no bag (the
-                    // binding's creating node) has none of its own.
-                    const head = self.eg.nodes.items[
-                        if (before_is_bag) before_node else after_node
-                    ].node.bag.term_id;
                     if (pattern_out == .binder) {
                         const side = (try self.bareBinderSide(
-                            head,
                             pattern_out.binder,
                             subst,
                             binder_masks,
@@ -3301,7 +3285,6 @@ pub const ExplainCtx = struct {
                         matched_after = side.matched;
                     } else if (pattern_in == .binder) {
                         const side = (try self.bareBinderSide(
-                            head,
                             pattern_in.binder,
                             subst,
                             binder_masks,
@@ -3569,6 +3552,7 @@ pub const ExplainCtx = struct {
         const self_member_last = whole and
             self.eg.sameClass(class, self.eg.nodes.items[bag_node].class);
         if (self_member_last) {
+            const mark = matched.items.len;
             if (try self.claimResidualBinder(
                 bag,
                 children,
@@ -3578,6 +3562,9 @@ pub const ExplainCtx = struct {
                 reserve,
                 class,
             )) return true;
+            // What it claimed before it failed is free again: `b + -b`
+            // over `(b + -b) + 0` claims a member for `b`, none for `-b`.
+            unclaim(children, matched, mark);
         }
         for (bag.members, 0..) |member, idx| {
             if (children[idx] != null) continue;
@@ -3609,6 +3596,7 @@ pub const ExplainCtx = struct {
     /// and keep the first full claim. The winning decomposition is
     /// recorded as the binder's edge-scoped term so every other
     /// rendering of the binder in this edge matches it member-wise.
+    /// A claim that fails may leave members taken (`unclaim`).
     fn claimResidualBinder(
         self: *ExplainCtx,
         bag: ENode.Bag,
@@ -3663,10 +3651,7 @@ pub const ExplainCtx = struct {
                     break;
                 }
                 if (!claimed) {
-                    for (matched.items[mark..]) |undo| {
-                        children[undo] = null;
-                    }
-                    matched.shrinkRetainingCapacity(mark);
+                    unclaim(children, matched, mark);
                     continue :candidate;
                 }
             }
@@ -3678,6 +3663,16 @@ pub const ExplainCtx = struct {
             return true;
         }
         return false;
+    }
+
+    /// Give back the member positions claimed since `matched` had `mark`.
+    fn unclaim(
+        children: []?*const Term,
+        matched: *std.ArrayListUnmanaged(u32),
+        mark: usize,
+    ) void {
+        for (matched.items[mark..]) |idx| children[idx] = null;
+        matched.shrinkRetainingCapacity(mark);
     }
 
     /// Claim the enclosing bag's member positions covered by an already

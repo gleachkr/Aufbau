@@ -440,3 +440,28 @@ test "ring conversion?: a chain from a hypothesis needs no congruence for the re
         \\(u + v) * (u + v) * (u + v) + p * (u + v) = -q
     );
 }
+
+// In the next two the chain needs `x * 1 = x` or `x + 0 = x` for an `x`
+// that is itself a product. The graph joined the sides, but the step used
+// to be one the chain could not write, so the goal was a miss.
+
+test "conversion? writes a bare-variable step whose variable stands for a term of the same head" {
+    // With `a = 1 * a * (a + 1)` known, the chain crosses `x * 1 = x` for
+    // that product as `x`. The variable takes one member of `x * 1`: its
+    // factors were tried on the members one by one first, and the places
+    // that try took have to be free again for the `1`.
+    try expectFoundAndCompiles(
+        "theorem thm (a: R) (h: $ a = 1 * a * (a + 1) $): $ a = a * a + a * 1 * 1 $;",
+        "a = a * a + a * 1 * 1",
+    );
+}
+
+test "conversion? writes a bare-variable step whose variable stands for a term of another head" {
+    // With `b = 0` known, the chain crosses `x + 0 = x` for a product `x`:
+    // the instance is the whole product, not a sum with factors left over.
+    try expectFoundAndCompilesIn(
+        radical_theory,
+        "theorem thm (a b c: R) (h: $ b = 0 $): $ b * -a * (b * c + -b) = c * b * (0 * -a) + 0 * -a * -b $;",
+        "b * -a * (b * c + -b) = c * b * (0 * -a) + 0 * -a * -b",
+    );
+}
