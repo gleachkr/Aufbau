@@ -21,6 +21,9 @@ export class LspServer {
     this.subscribers = new Set();
     // Where the message being handled sends what the server writes.
     this.writing = null;
+    // Calls a subscriber made while a message was being handled, to run
+    // once it is done.
+    this.queue = [];
     // The files the server reads in place of a disk (`setFiles`): path ->
     // { bytes, version }.
     this.files = new Map();
@@ -53,15 +56,13 @@ export class LspServer {
   // `text` of null removes the file. The server reads a file again when
   // its version has changed, the next time it joins a root that uses it.
   setFiles(files) {
+    checkFileVersions(files);
     for (const { path, text, version } of files) {
       if (text === null) {
         this.files.delete(path);
-        continue;
+      } else {
+        this.files.set(path, { bytes: encodeText(text), version });
       }
-      if (!Number.isSafeInteger(version) || version < 0) {
-        throw new TypeError(`file version must be a non-negative integer: ${path}`);
-      }
-      this.files.set(path, { bytes: encodeText(text), version });
     }
   }
 
@@ -79,18 +80,44 @@ export class LspServer {
   }
 
   // Handle `message`, handing each message the server writes to the
-  // subscribers as it is written. Returns them all.
+  // subscribers as it is written. Returns them all. A subscriber may send
+  // too, to answer the server or to ask it more: that message waits until
+  // this one is done, and its call returns nothing.
   send(message) {
-    return this.handle(message, (output) => this.emit(output));
+    return this.whenIdle(() => this.handle(message, (output) => this.emit(output))) ?? [];
   }
 
-  // Handle `message` and return what the server wrote, telling no one.
+  // Handle `message` and return what the server wrote, telling no one. A
+  // subscriber cannot call it, as the answer could not be returned in time.
   process(message) {
     return this.handle(message, null);
   }
 
+  // Run `call`, or queue it when a message is being handled: subscribers
+  // run inside the wasm, which cannot be entered again. Every queued call
+  // runs, in order, even when an earlier one throws; the first error is
+  // thrown at the end.
+  whenIdle(call) {
+    if (this.writing) {
+      this.queue.push(call);
+      return undefined;
+    }
+    let failure = null;
+    const attempt = (next) => {
+      try {
+        return next();
+      } catch (error) {
+        failure ??= { error };
+        return undefined;
+      }
+    };
+    const result = attempt(call);
+    while (this.queue.length > 0) attempt(this.queue.shift());
+    if (failure) throw failure.error;
+    return result;
+  }
+
   handle(message, onWrite) {
-    // A subscriber that sends from inside a write would re-enter the wasm.
     if (this.writing) throw new Error("LSP server is busy with a message");
     const inputText = typeof message === "string"
       ? message
@@ -122,8 +149,11 @@ export class LspServer {
     });
   }
 
+  // End the session: the server forgets the open documents and waits for a
+  // new `initialize`. From a subscriber, once the message being handled is
+  // done.
   reset() {
-    this.exports.reset_lsp_server();
+    this.whenIdle(() => this.exports.reset_lsp_server());
   }
 
   // Select the diagnostic language ("en", "de") for all subsequent requests.
@@ -135,6 +165,16 @@ export class LspServer {
   emit(message) {
     for (const handler of this.subscribers) {
       handler(message);
+    }
+  }
+}
+
+// Throws unless each file with a text has a version. The check comes before
+// any file is stored, or posted to a worker, which could not tell the caller.
+function checkFileVersions(files) {
+  for (const { path, text, version } of files) {
+    if (text !== null && (!Number.isSafeInteger(version) || version < 0)) {
+      throw new TypeError(`file version must be a non-negative integer: ${path}`);
     }
   }
 }
@@ -214,6 +254,7 @@ export class WorkerLspServer {
 
   // `LspServer.setFiles`, in the worker.
   setFiles(files) {
+    checkFileVersions(files);
     this.worker.postMessage({ type: "files", files });
   }
 

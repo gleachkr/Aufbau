@@ -56,7 +56,8 @@ This file records notable user-facing changes to Aufbau. The project follows
   that runs longer than a second reports the file it is in and how much of
   the proof text it has done. Each message the server writes reaches the
   page as it is written, not when the message that caused it is handled.
-  `LspServer.send` hands each to the subscribers as it arrives. A host that
+  `LspServer.send` hands each to the subscribers as it arrives; a message a
+  subscriber sends back is handled once the current one is done. A host that
   instantiates `lsp.wasm` itself passes `new LspServer().imports` and
   `attach`es the instance; `loadLspServer` no longer takes `instance`.
 - `lawvere`, a demo theory that proves Lawvere's fixed-point theorem: if

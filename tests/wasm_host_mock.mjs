@@ -13,7 +13,7 @@ const packageRoot = resolve(process.argv[2] ?? "zig-out/npm/@aufbau");
 const load = (name) => import(pathToFileURL(join(packageRoot, name, "index.js")));
 const { loadCompiler } = await load("compiler");
 const { loadVerifier } = await load("verifier");
-const { LspServer } = await load("lsp");
+const { LspServer, WorkerLspServer } = await load("lsp");
 
 const encoder = new TextEncoder();
 
@@ -381,19 +381,90 @@ function mockLsp(options) {
 }
 
 {
-  // A subscriber that sends while a message is being handled is refused
-  // rather than re-entering the wasm.
-  const { server } = mockLsp({ call: () => ({ writes: ['{"id":1}'] }) });
-  let refused = null;
-  server.subscribe(() => {
-    try {
-      server.send("{}");
-    } catch (error) {
-      refused = error;
-    }
+  // What a subscriber sends while a message is being handled waits until
+  // it is done, rather than re-entering the wasm, and so does a reset.
+  const log = [];
+  let depth = 0;
+  const { server, mock } = mockLsp({
+    call: ([bytes]) => {
+      const text = new TextDecoder().decode(bytes);
+      log.push(`handle ${text}`);
+      return { writes: text === "open" ? ["ask", "told"] : [`re: ${text}`] };
+    },
   });
-  server.send("{}");
-  assert.match(refused?.message ?? "", /busy/);
+  const process = server.exports.process_lsp_message;
+  server.exports.process_lsp_message = (...args) => {
+    assert.equal(depth, 0, "the wasm was re-entered");
+    depth += 1;
+    try {
+      return process(...args);
+    } finally {
+      depth -= 1;
+    }
+  };
+  server.exports.reset_lsp_server = () => {
+    assert.equal(depth, 0, "reset while a message was being handled");
+    log.push("reset");
+  };
+  server.subscribe((message) => {
+    log.push(`got ${message}`);
+    if (message !== "ask") return;
+    assert.deepEqual(server.send("answer"), []);
+    server.reset();
+    assert.deepEqual(server.send("again"), []);
+    assert.throws(() => server.process("{}"), /busy/);
+  });
+  assert.deepEqual(server.send("open"), ["ask", "told"]);
+  assert.deepEqual(log, [
+    "handle open",
+    "got ask",
+    "got told",
+    "handle answer",
+    "got re: answer",
+    "reset",
+    "handle again",
+    "got re: again",
+  ]);
+  assert.equal(mock.liveCount(), 0);
+}
+
+{
+  // A message that fails does not lose the ones queued behind it.
+  const handled = [];
+  const { server } = mockLsp({
+    call: ([bytes]) => {
+      const text = new TextDecoder().decode(bytes);
+      handled.push(text);
+      return text === "open" ? { ok: 1, writes: ["ask"] } : { ok: text === "bad" ? 0 : 1 };
+    },
+  });
+  server.subscribe(() => {
+    server.send("bad");
+    server.send("good");
+  });
+  assert.throws(() => server.send("open"), { message: "LSP message failed" });
+  assert.deepEqual(handled, ["open", "bad", "good"]);
+}
+
+{
+  // A file without a version is refused where it is given, and none of the
+  // files given with it is kept or posted.
+  const files = [
+    { path: "/a.mm0", text: "", version: 0 },
+    { path: "/b.mm0", text: "" },
+  ];
+  const { server } = mockLsp({});
+  assert.throws(() => server.setFiles(files), TypeError);
+  assert.equal(server.files.size, 0);
+  const posted = [];
+  const worker = new WorkerLspServer({
+    addEventListener() {},
+    postMessage: (data) => posted.push(data),
+  });
+  assert.throws(() => worker.setFiles(files), TypeError);
+  assert.deepEqual(posted, []);
+  worker.setFiles([{ path: "/a.mm0", text: null }]);
+  assert.equal(posted.length, 1);
 }
 
 {

@@ -27,7 +27,10 @@ const responses = server.process({
 
 `send()` does the same and also hands each message to the subscribers
 (`subscribe()`) as the server writes it, so a long check's `$/progress`
-arrives while the check runs. To instantiate `lsp.wasm` yourself, pass the
+arrives while the check runs. A subscriber may call `send()` or `reset()`
+itself, for example to answer a request from the server: the call takes
+effect once the current message is done, and what the server writes then
+goes to the subscribers. To instantiate `lsp.wasm` yourself, pass the
 imports of a `new LspServer()` and `attach()` the instance:
 
 ```js
