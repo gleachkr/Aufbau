@@ -3,7 +3,7 @@
 This file records notable user-facing changes to Aufbau. The project follows
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.0.22] - 2026-12-22
 
 ### Added
 
@@ -3108,6 +3108,7 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 See the [0.0.1 release notes](RELEASE_NOTES.md) for further details.
 
+[0.0.22]: https://github.com/gleachkr/Aufbau/compare/v0.0.21...v0.0.22
 [0.0.21]: https://github.com/gleachkr/Aufbau/compare/v0.0.20...v0.0.21
 [0.0.20]: https://github.com/gleachkr/Aufbau/compare/v0.0.19...v0.0.20
 [0.0.19]: https://github.com/gleachkr/Aufbau/compare/v0.0.18...v0.0.19

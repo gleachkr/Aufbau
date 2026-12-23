@@ -1,3 +1,106 @@
+# Aufbau 0.0.22
+
+Aufbau 0.0.22 is mostly about writing proofs in the editor. Named
+unknowns become names the editor knows: one action writes in every value
+a proof has found for them, they can stand for bound variables, and they
+can be renamed and highlighted. An open goal is offered more of a
+theory's rules. The browser language server can open one file of a large
+library, and reports its progress. Hovers show only what the source does
+not.
+
+## Highlights
+
+### Named unknowns
+
+The **Fill in available unknowns** code action writes every named unknown
+the proof has fixed as its value, on every line and binding that names
+it, in one edit; open ones are left as they are. A named unknown may stand
+where a term takes a bound variable (`∃ ?x ?p`), and a bound variable that
+only named unknowns face on a line is named from its sort's `@vars` pool.
+Rules with `@freshen` now help solve them. The language server treats a
+named unknown as a name local to its proof: highlighting, renaming,
+find-references and go-to-definition work on it, and its hover says
+whether the check has fixed it.
+
+### Open goals
+
+The rules offered on an open goal `?` include those that split the
+context and chain through a middle term, such as transitivity
+`g ⊢ a = b > h ⊢ b = c > g , h ⊢ a = c`, with the middle term written as a
+named unknown, and those whose `@view` waits on their premises, such as
+∀E. A rule's bound variable that only its premises mention is written as
+a named unknown instead of leaving the rule out.
+
+### The browser language server
+
+The browser language server reads imports that no open document answers
+from files the page gives it (`setFiles`), as the native server reads
+them from disk. A page can open only the file being edited: opening one
+file deep in Lean0's library takes 191 MB this way, where opening it with
+the 77 files it imports went past 4 GB. Its messages reach the page as
+they are written, so a check that runs longer than a second reports its
+progress. It rechecks a file when a missing import is opened, says when a
+message could not be handled for lack of memory, and stays sound when it
+runs out. Every diagnostic carries its error name as its code, so an
+editor can count the open goals left.
+
+### Hovers
+
+Hovers no longer repeat what the source shows. A declaration's hover is
+its signature and doc comment; a binder's is the binder as declared, with
+its dependencies (`(p: wff x)`); a hypothesis reference shows its formula
+and its other name (`#2` for `#h2`).
+
+### Search
+
+`auto?`'s forward saturation keeps up to ten new facts in a row, where it
+kept three. The `zermelo`, `hoare` and `pratt` demos are set up for
+forward search, and a lone `auto?` proves 138 of zermelo's theorems
+instead of 119. `auto?` keeps to its time budget again on goals with
+long sums: a miss on Cardano's took 9 to 19 s and takes 2 s.
+
+`conversion?` writes out proofs it used to find and then lose, and chooses
+its route by what each step writes. In a Kleene algebra it proves
+`★p · ★p ≤ ★p`, which it missed before. On the ring and field
+benchmarks it finds 1,889 of 2,609 goals instead of 1,880 and loses none,
+and on random goals about small idempotent sums 840 of 1,086 instead of
+761.
+
+### Lines with holes
+
+A line with a hole in its context is checked modulo both the order of the
+context and the unfolding of definitions, as a line without holes is. An
+anonymous hole that other lines fix only in part is filled with what the
+line's rule concludes there.
+
+### Demos
+
+`lawvere` proves Lawvere's fixed-point theorem and Cantor's theorem from
+it. `pelletier` has fifteen of Pelletier's problems, every proof found by
+`auto?`. `tseitin` is rewritten to show Tseitin's transformation.
+
+## Compatibility
+
+Every proof case of 0.0.21 compiles or fails as it did there. All of
+Lean0's library compiles, to proofs 0.2% smaller, in about 6% more time.
+On the search benchmark's 706 theorems, `auto?` finishes 13 from an
+earlier point in their proofs than before, and three of zermelo's
+(`cb_bijection_g_branch_maps`, `cb_bijection_has_preimage_image`,
+`cb_core_prefixed`) only from a later one.
+
+`loadLspServer` no longer takes `instance`: a host that instantiates
+`lsp.wasm` itself passes `new LspServer().imports` and `attach`es the
+instance. Hovers no longer begin with a summary line. Text after the
+statement of an `@view` annotation is an error. `auto?`'s `new:`
+parameter defaults to 10.
+
+The MMB format is unchanged. A named unknown may stand where a term takes
+a bound variable.
+
+Aufbau remains pre-1.0 software; APIs and proof syntax may still change.
+
+---
+
 # Aufbau 0.0.21
 
 Aufbau 0.0.21 is mostly about proof search. `auto?` finds much longer
