@@ -21,6 +21,13 @@ This file records notable user-facing changes to Aufbau. The project follows
   goes through that one, and the index writes each name, and each list of
   names, once.
 
+### Fixed
+
+- `conversion?` finds more goals over an idempotent `+`, among them some as
+  plain as `a = a + a + a + a + (a + a) * 1`. It proved the equation but
+  could not write out a step `p + p = p` that left other members of the sum
+  over, and then searched on in vain.
+
 ## [0.0.22] - 2026-12-22
 
 ### Added

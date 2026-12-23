@@ -75,3 +75,24 @@ test "conversion? explains sums of a class that holds sums of itself" {
         "f (y + x + b + c + a) = f y + f b + f x + f (c + a)",
     );
 }
+
+test "conversion? reads the copies of an idempotence step over what it left over" {
+    // The step matched some of the members and left the others. Reading
+    // `p` as the first member that can be `p` leaves the wrong ones.
+    try expectFound(theory ++ wff_relation, "", "a = ((a + a) + (a + a)) + (a + a) * 1");
+    try expectFound(
+        theory ++ wff_relation,
+        " (h: $ d = e + a $)",
+        "d + 0 = (d + 0) + ((d + 0) + 0)",
+    );
+}
+
+test "conversion? shares out a sum's members so that every variable gets some" {
+    // `c * (q + r)` over a sum of `e = 1 + e`: a reading of `q` that takes
+    // two members can leave none that are `r`.
+    try expectFound(
+        theory ++ wff_relation,
+        " (h: $ e = 1 + e $)",
+        "c * (e + 0) = c * ((1 + e) + 0) + (0 + 0)",
+    );
+}

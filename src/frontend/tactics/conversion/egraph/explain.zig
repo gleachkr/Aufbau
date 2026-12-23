@@ -2113,7 +2113,7 @@ pub const ExplainCtx = struct {
                         rule_just.subst,
                         masks,
                         seed,
-                        rule_just.extension.len != 0,
+                        rule_just.extension,
                     )) |rendered| break rendered;
                 } else return null;
                 // The bindings read the classes as the endpoints did.
@@ -2792,8 +2792,9 @@ pub const ExplainCtx = struct {
         subst: []const ?Child,
         binder_masks: []const u32,
         seed: ?*const Term,
-        has_extension: bool,
+        extension: []const EClassId,
     ) error{OutOfMemory}!?RenderedEndpoints {
+        const has_extension = extension.len != 0;
         const overrides = try self.allocator().alloc(
             ?*const Term,
             rule.num_binders,
@@ -2863,8 +2864,8 @@ pub const ExplainCtx = struct {
                         pattern_in,
                         subst,
                         binder_masks,
+                        extension,
                         true,
-                        !has_extension,
                     )) orelse (try self.unanchoredBareSide(
                         pattern_in,
                         subst,
@@ -2888,8 +2889,8 @@ pub const ExplainCtx = struct {
                         pattern_out,
                         subst,
                         binder_masks,
+                        extension,
                         true,
-                        !has_extension,
                     )) orelse (try self.unanchoredBareSide(
                         pattern_out,
                         subst,
@@ -3100,23 +3101,19 @@ pub const ExplainCtx = struct {
         matched: []const u32,
     };
 
-    /// Render a rule-side instance over a bag node: each flattened
-    /// pattern member claims the bag member position(s) its instance
-    /// denotes (a binder bound to a sub-bag claims each of that sub-bag's
-    /// members individually), and leftover members — the extension —
-    /// render as mask-0 representatives. `allow_leftover` is false below
-    /// the rewrite root, where a pattern must cover its bag exactly;
-    /// `whole` says the firing carried no extension, so a binder bound to
-    /// the bag's own class prefers a sub-bag decomposition over the bag's
-    /// self member (see `claimBagMembers`).
+    /// Render a rule pattern laid over a bag node: the terms its members
+    /// show, and which of them the instance covers. `extension` is what
+    /// the firing left over; those members are set aside first, so that
+    /// the pattern is read over the ones the rule matched. It should cover
+    /// them all; a reading that does not will do if `allow_leftover`.
     fn renderBag(
         self: *ExplainCtx,
         bag_node: ENodeId,
         pattern: TemplateExpr,
         subst: []const ?Child,
         binder_masks: []const u32,
+        extension: []const EClassId,
         allow_leftover: bool,
-        whole: bool,
     ) error{OutOfMemory}!?RenderedBag {
         const bag = try self.bagOf(bag_node);
         var flat: std.ArrayListUnmanaged(TemplateExpr) = .empty;
@@ -3126,246 +3123,233 @@ pub const ExplainCtx = struct {
             bag.members.len,
         );
         @memset(children, null);
-        var matched: std.ArrayListUnmanaged(u32) = .empty;
-        for (flat.items, 0..) |pm, pm_idx| {
-            if (!try self.claimBagMembers(
-                bag,
-                bag_node,
-                children,
-                &matched,
-                pm,
-                subst,
-                binder_masks,
-                flat.items[pm_idx + 1 ..],
-                whole,
-            )) {
-                return null;
-            }
+        for (extension) |class| {
+            const idx = self.unclaimedMember(bag, children, class) orelse return null;
+            children[idx] = (try self.classTerm(class, no_mask)) orelse return null;
         }
+        var claim = Claim{
+            .bag = bag,
+            .children = children,
+            .subst = subst,
+            .binder_masks = binder_masks,
+        };
+        for ([_]bool{ true, false }) |whole| {
+            if (!whole and !allow_leftover) return null;
+            if (try self.claimMembers(&claim, flat.items, 0, whole)) break;
+        } else return null;
         for (children, bag.members) |*child, member| {
-            if (child.* != null) continue;
-            if (!allow_leftover) return null;
-            child.* = (try self.classTerm(member, 0)) orelse return null;
+            if (child.* == null) {
+                child.* = (try self.classTerm(member, no_mask)) orelse return null;
+            }
         }
         const term = try self.allocator().create(Term);
         term.* = .{ .node = bag_node, .children = children };
-        std.mem.sort(u32, matched.items, {}, std.sort.asc(u32));
-        return .{ .term = term, .matched = matched.items };
+        std.mem.sort(u32, claim.matched.items, {}, std.sort.asc(u32));
+        return .{ .term = term, .matched = claim.matched.items };
     }
 
-    /// Claim and render the member position(s) covered by one flattened
-    /// pattern member's instance.
-    fn claimBagMembers(
-        self: *ExplainCtx,
+    /// A bag whose members are being shared out among a pattern's.
+    const Claim = struct {
         bag: ENode.Bag,
-        bag_node: ENodeId,
+        /// What each member shows; null while it is free.
         children: []?*const Term,
-        matched: *std.ArrayListUnmanaged(u32),
-        pm: TemplateExpr,
         subst: []const ?Child,
         binder_masks: []const u32,
-        later: []const TemplateExpr,
-        whole: bool,
-    ) error{OutOfMemory}!bool {
-        // A structured member is matched against the bag's own members:
-        // the first that shows the pattern.
-        const binder = switch (pm) {
-            .binder => |b| b,
-            .app => {
-                for (bag.members, children, 0..) |member, *child, idx| {
-                    if (child.* != null) continue;
-                    child.* = (try self.renderPattern(
-                        member,
-                        pm,
-                        subst,
-                        binder_masks,
-                    )) orelse continue;
-                    try matched.append(self.allocator(), @intCast(idx));
-                    return true;
-                }
-                return false;
-            },
-        };
-        const class = switch (subst[binder] orelse return false) {
-            .class => |class| class,
-            .bound => |leaf| self.eg.leaf_classes.get(leaf) orelse return false,
-        };
-        // A binder bound to the enclosing bag's own class is ambiguous
-        // between the bag's self member (a self-containing node after a
-        // cancellation: `-q = 3uv² + vp + 0 + (-q)`) and a sub-bag that
-        // denotes the class. When the firing carried no extension the
-        // pattern covers the whole bag, so the sub-bag decompositions
-        // come first and the self member is the fallback.
-        const self_member_last = whole and
-            self.eg.sameClass(class, self.eg.nodes.items[bag_node].class);
-        if (self_member_last) {
-            const mark = matched.items.len;
-            if (try self.claimResidualBinder(
-                bag,
-                children,
-                matched,
-                binder,
-                binder_masks,
-                later,
-                whole,
-                class,
-            )) return true;
-            // What it claimed before it failed is free again: `b + -b`
-            // over `(b + -b) + 0` claims a member for `b`, none for `-b`.
-            unclaim(children, matched, mark);
+        /// The members the pattern has taken.
+        matched: std.ArrayListUnmanaged(u32) = .empty,
+
+        fn take(claim: *Claim, alloc: std.mem.Allocator, idx: usize, term: *const Term) !void {
+            claim.children[idx] = term;
+            try claim.matched.append(alloc, @intCast(idx));
         }
-        for (bag.members, 0..) |member, idx| {
-            if (children[idx] != null) continue;
-            if (!self.knownOne(member, class)) continue;
-            children[idx] = (try self.binderTerm(
-                binder,
-                subst,
-                binder_masks,
-            )) orelse return false;
-            try matched.append(self.allocator(), @intCast(idx));
-            return true;
+
+        /// Give back the members taken since `matched` had `mark`.
+        fn undo(claim: *Claim, mark: usize) void {
+            for (claim.matched.items[mark..]) |idx| claim.children[idx] = null;
+            claim.matched.shrinkRetainingCapacity(mark);
         }
-        if (self_member_last) return false;
-        return try self.claimResidualBinder(
-            bag,
-            children,
-            matched,
-            binder,
-            binder_masks,
-            later,
-            whole,
-            class,
-        );
+    };
+
+    /// A free member that is one with `class`.
+    fn unclaimedMember(
+        self: *const ExplainCtx,
+        bag: ENode.Bag,
+        children: []const ?*const Term,
+        class: EClassId,
+    ) ?usize {
+        for (bag.members, children, 0..) |member, child, idx| {
+            if (child == null and self.knownOne(member, class)) return idx;
+        }
+        return null;
     }
 
-    /// A binder bound to a sub-bag (residual binding) spans several
-    /// members; claim each individually with the binder's mask. The
-    /// class may hold several same-head bag nodes (splice twins at
-    /// different depths); try each against the enclosing bag's members
-    /// and keep the first full claim. The winning decomposition is
-    /// recorded as the binder's edge-scoped term so every other
-    /// rendering of the binder in this edge matches it member-wise.
-    /// A claim that fails may leave members taken (`unclaim`).
-    ///
-    /// `later` is what of the pattern has yet to claim its members. When
-    /// the firing carried no extension (`whole`), a bag that leaves just
-    /// enough for that goes first: read as a smaller one, `p + 0` over
-    /// `x + x + x + 0` would leave an `x` over.
-    fn claimResidualBinder(
+    fn countBinder(members: []const TemplateExpr, binder: usize) usize {
+        var count: usize = 0;
+        for (members) |pm| count += @intFromBool(pm == .binder and pm.binder == binder);
+        return count;
+    }
+
+    /// Claim members for the pattern's from `at` on, all that are free if
+    /// `whole`. Nothing stays claimed on failure.
+    fn claimMembers(
         self: *ExplainCtx,
-        bag: ENode.Bag,
-        children: []?*const Term,
-        matched: *std.ArrayListUnmanaged(u32),
-        binder: usize,
-        binder_masks: []const u32,
-        later: []const TemplateExpr,
+        claim: *Claim,
+        pattern: []const TemplateExpr,
+        at: usize,
         whole: bool,
-        class: EClassId,
     ) error{OutOfMemory}!bool {
-        const mask_id = binder_masks[binder];
-        if (self.rule_binder_terms) |overrides| {
-            if (overrides[binder]) |term| {
-                return try self.claimTermMembers(bag, children, matched, term);
-            }
+        if (at == pattern.len) {
+            return !whole or std.mem.indexOfScalar(?*const Term, claim.children, null) == null;
         }
-        const class_members = self.eg.class_index.get(self.eg.find(class)) orelse {
-            return false;
-        };
-        // Every later pattern member still needs a slot: a sub-bag that
-        // would swallow them all is not this binder's decomposition
-        // however early the class lists it. (After `a + 0 = a` the
-        // enclosing bag itself sits in the binder's class.)
-        var unclaimed: usize = 0;
-        for (children) |child| {
-            if (child == null) unclaimed += 1;
+        switch (pattern[at]) {
+            .app => return try self.claimStructured(claim, pattern, at, whole),
+            .binder => |binder| {
+                // All copies of a variable are claimed with the first.
+                if (countBinder(pattern[0..at], binder) != 0) {
+                    return try self.claimMembers(claim, pattern, at + 1, whole);
+                }
+                return try self.claimBinder(claim, pattern, at, whole);
+            },
         }
-        var copies: usize = 1;
-        for (later) |pm| copies += @intFromBool(pm == .binder and pm.binder == binder);
-        const others = later.len + 1 - copies;
-        for ([_]bool{ true, false }) |exact| candidate: for (class_members.items) |cand_id| {
-            if (self.eg.nodes.items[cand_id].born != .bag) continue;
-            if (!self.knownIn(cand_id, class)) continue;
-            const sub = try self.bagOf(cand_id);
-            if (sub.term_id != bag.term_id) continue;
-            if (sub.members.len + later.len > unclaimed) continue;
-            const covers = whole and sub.members.len * copies + others == unclaimed;
-            if (covers != exact) continue;
-            const mark = matched.items.len;
-            const sub_terms = try self.allocator().alloc(
-                ?*const Term,
-                sub.members.len,
-            );
-            for (sub.members, 0..) |sub_member, sub_idx| {
-                var claimed = false;
-                for (bag.members, 0..) |member, idx| {
-                    if (children[idx] != null) continue;
-                    if (!self.knownOne(member, sub_member)) continue;
-                    const term = (try self.classTerm(
-                        sub_member,
-                        mask_id,
-                    )) orelse return false;
-                    children[idx] = term;
-                    sub_terms[sub_idx] = term;
-                    try matched.append(self.allocator(), @intCast(idx));
-                    claimed = true;
-                    break;
-                }
-                if (!claimed) {
-                    unclaim(children, matched, mark);
-                    continue :candidate;
-                }
+    }
+
+    /// Take a member that shows a structured pattern member.
+    fn claimStructured(
+        self: *ExplainCtx,
+        claim: *Claim,
+        pattern: []const TemplateExpr,
+        at: usize,
+        whole: bool,
+    ) error{OutOfMemory}!bool {
+        const overrides = self.rule_binder_terms.?;
+        const saved = try self.allocator().dupe(?*const Term, overrides);
+        const mark = claim.matched.items.len;
+        for (claim.bag.members, claim.children, 0..) |member, child, idx| {
+            if (child != null) continue;
+            if (try self.renderPattern(
+                member,
+                pattern[at],
+                claim.subst,
+                claim.binder_masks,
+            )) |term| {
+                try claim.take(self.allocator(), idx, term);
+                if (try self.claimMembers(claim, pattern, at + 1, whole)) return true;
+                claim.undo(mark);
             }
-            if (self.rule_binder_terms) |overrides| {
-                const term = try self.allocator().create(Term);
-                term.* = .{ .node = cand_id, .children = sub_terms };
-                overrides[binder] = term;
-            }
-            return true;
-        };
+            @memcpy(overrides, saved);
+        }
         return false;
     }
 
-    /// Give back the member positions claimed since `matched` had `mark`.
-    fn unclaim(
-        children: []?*const Term,
-        matched: *std.ArrayListUnmanaged(u32),
-        mark: usize,
-    ) void {
-        for (matched.items[mark..]) |idx| children[idx] = null;
-        matched.shrinkRetainingCapacity(mark);
+    /// Take the members every copy of a variable covers. A step shows the
+    /// variable as one term, so all copies are claimed with one writing:
+    /// each copy is either a member of the variable's class, or the
+    /// members of a sum in that class, and where both occur the member is
+    /// written as that sum.
+    fn claimBinder(
+        self: *ExplainCtx,
+        claim: *Claim,
+        pattern: []const TemplateExpr,
+        at: usize,
+        whole: bool,
+    ) error{OutOfMemory}!bool {
+        const binder = pattern[at].binder;
+        const class = switch (claim.subst[binder] orelse return false) {
+            .class => |class| class,
+            .bound => |leaf| self.eg.leaf_classes.get(leaf) orelse return false,
+        };
+        const mask = claim.binder_masks[binder];
+        const copies = countBinder(pattern[at..], binder);
+        const others = pattern[at..].len - copies;
+        const mark = claim.matched.items.len;
+        var free: usize = 0;
+        for (claim.children) |child| free += @intFromBool(child == null);
+
+        const shown = (try self.binderTerm(
+            binder,
+            claim.subst,
+            claim.binder_masks,
+        )) orelse return false;
+        if (fits(copies, others, free, whole) and
+            try self.claimCopies(claim, class, shown, 0, copies))
+        {
+            if (try self.claimMembers(claim, pattern, at + 1, whole)) return true;
+            claim.undo(mark);
+        }
+        const overrides = self.rule_binder_terms.?;
+        const pinned = overrides[binder];
+        const nodes: []const ENodeId = if (pinned) |term|
+            &.{term.node}
+        else if (self.eg.class_index.get(self.eg.find(class))) |nodes|
+            nodes.items
+        else
+            &.{};
+        for (nodes) |node| {
+            const born = self.eg.nodes.items[node].born;
+            if (born != .bag or born.bag.term_id != claim.bag.term_id) continue;
+            const size = born.bag.members.len;
+            for (0..copies) |single| {
+                if (fits((copies - single) * size + single, others, free, whole)) break;
+            } else continue;
+            const term = pinned orelse term: {
+                if (!self.knownIn(node, class)) continue;
+                const term = (try self.history.termOfNode(node, mask)) orelse continue;
+                if (!try self.holdsIn(term, class)) continue;
+                break :term term;
+            };
+            for (0..copies) |single| {
+                if (!fits((copies - single) * size + single, others, free, whole)) continue;
+                if (!try self.claimCopies(claim, class, term, copies - single, single)) continue;
+                overrides[binder] = term;
+                if (try self.claimMembers(claim, pattern, at + 1, whole)) return true;
+                overrides[binder] = pinned;
+                claim.undo(mark);
+            }
+        }
+        return false;
     }
 
-    /// Claim the enclosing bag's member positions covered by an already
-    /// fixed sub-bag term (a binder override), reusing its child terms.
-    fn claimTermMembers(
+    /// Whether taking `size` of `free` members leaves enough for `others`
+    /// more pattern members, and nothing over after the last if `whole`.
+    fn fits(size: usize, others: usize, free: usize, whole: bool) bool {
+        return if (whole and others == 0) size == free else size + others <= free;
+    }
+
+    /// Claim `spread` copies of `term` by its members and `single` copies
+    /// by one member of `class` each. Nothing stays claimed on failure.
+    fn claimCopies(
         self: *ExplainCtx,
-        bag: ENode.Bag,
-        children: []?*const Term,
-        matched: *std.ArrayListUnmanaged(u32),
+        claim: *Claim,
+        class: EClassId,
         term: *const Term,
+        spread: usize,
+        single: usize,
     ) error{OutOfMemory}!bool {
-        if (self.eg.nodes.items[term.node].born != .bag) return false;
-        const sub = try self.bagOf(term.node);
-        if (sub.term_id != bag.term_id) return false;
-        for (sub.members, term.children) |sub_member, sub_child| {
-            var claimed = false;
-            for (bag.members, 0..) |member, idx| {
-                if (children[idx] != null) continue;
-                if (!self.knownOne(member, sub_member)) continue;
-                children[idx] = sub_child.?;
-                try matched.append(self.allocator(), @intCast(idx));
-                claimed = true;
-                break;
+        const mark = claim.matched.items.len;
+        const done = done: {
+            if (spread != 0) {
+                const members = (try self.bagOf(term.node)).members;
+                for (0..spread) |_| for (members, term.children) |member, child| {
+                    const idx = self.unclaimedMember(claim.bag, claim.children, member) orelse break :done false;
+                    try claim.take(self.allocator(), idx, child.?);
+                };
             }
-            if (!claimed) return false;
-        }
-        return true;
+            for (0..single) |_| {
+                const idx = self.unclaimedMember(claim.bag, claim.children, class) orelse break :done false;
+                try claim.take(self.allocator(), idx, term);
+            }
+            break :done true;
+        };
+        if (!done) claim.undo(mark);
+        return done;
     }
 
     /// Render a pattern instance as a resolved term. A bare binder renders
     /// its binding; an application finds a member node of `class` matching
-    /// the pattern under the substitution (first member in id order) so
-    /// the term is anchored on real graph nodes.
+    /// the pattern under the substitution, so the term is anchored on real
+    /// graph nodes: the first in id order that shows every variable as it
+    /// is written so far, or else the first that shows one written as a
+    /// sum (see `claimBinder`).
     fn renderPattern(
         self: *ExplainCtx,
         class: EClassId,
@@ -3381,6 +3365,9 @@ pub const ExplainCtx = struct {
                 const members = self.eg.class_index.get(self.eg.find(class)) orelse {
                     return null;
                 };
+                const overrides = self.rule_binder_terms.?;
+                const before = try self.allocator().dupe(?*const Term, overrides);
+                var spelled: ?struct { term: *const Term, overrides: []const ?*const Term } = null;
                 for (members.items) |member_id| {
                     if (!self.knownIn(member_id, class)) continue;
                     // `cod x` and `cod y` both instantiate `cod f` at
@@ -3394,9 +3381,18 @@ pub const ExplainCtx = struct {
                         pattern,
                         subst,
                         binder_masks,
-                    )) |term| return term;
+                    )) |term| {
+                        if (std.mem.eql(?*const Term, before, overrides)) return term;
+                        if (spelled == null) spelled = .{
+                            .term = term,
+                            .overrides = try self.allocator().dupe(?*const Term, overrides),
+                        };
+                    }
+                    @memcpy(overrides, before);
                 }
-                return null;
+                const found = spelled orelse return null;
+                @memcpy(overrides, found.overrides);
+                return found.term;
             },
         }
     }
@@ -3429,8 +3425,8 @@ pub const ExplainCtx = struct {
                     pattern,
                     subst,
                     binder_masks,
+                    &.{},
                     false,
-                    true,
                 )) orelse return null;
                 return rendered.term;
             },
