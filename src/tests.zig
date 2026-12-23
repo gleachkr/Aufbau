@@ -44,6 +44,7 @@ comptime {
     _ = @import("./frontend/diag.zig");
     _ = @import("./frontend/imports.zig");
     _ = @import("./frontend/compiler/emit.zig");
+    _ = @import("./frontend/compiler/mmb_writer.zig");
     _ = @import("./frontend/compiler/holes.zig");
     _ = @import("./frontend/compiler/check/checked_range.zig");
     _ = @import("./frontend/compiler/check/inline_hints.zig");

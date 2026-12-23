@@ -1,4 +1,5 @@
 const std = @import("std");
+const ArenaAllocator = @import("../arena_allocator.zig").ArenaAllocator;
 const Arg = @import("../../trusted/args.zig").Arg;
 const Header = @import("../../trusted/headers.zig").Header;
 const MAGIC = @import("../../trusted/headers.zig").MAGIC;
@@ -326,6 +327,13 @@ fn appendIndex(
     );
     @memset(bytes.items[hyp_table_offset..][0 .. theorems.len * @sizeOf(u64)], 0);
 
+    var strings: IndexStrings = .{
+        .bytes = bytes,
+        .allocator = allocator,
+        .arena = .init(allocator),
+    };
+    defer strings.arena.deinit();
+
     var name_entries = try allocator.alloc(NameEntry, name_entry_count);
     defer allocator.free(name_entries);
 
@@ -333,21 +341,21 @@ fn appendIndex(
     for (sort_names, sort_proofs) |name, proof| {
         name_entries[name_idx] = .{
             .proof = proof,
-            .name = try appendCString(bytes, allocator, name),
+            .name = try strings.string(name),
         };
         name_idx += 1;
     }
     for (terms, term_proofs) |record, proof| {
         name_entries[name_idx] = .{
             .proof = proof,
-            .name = try appendCStringMaybe(bytes, allocator, record.name),
+            .name = try strings.string(record.name),
         };
         name_idx += 1;
     }
     for (theorems, theorem_proofs) |record, proof| {
         name_entries[name_idx] = .{
             .proof = proof,
-            .name = try appendCStringMaybe(bytes, allocator, record.name),
+            .name = try strings.string(record.name),
         };
         name_idx += 1;
     }
@@ -364,19 +372,11 @@ fn appendIndex(
     defer allocator.free(var_ptrs);
     var var_idx: usize = 0;
     for (terms) |record| {
-        var_ptrs[var_idx] = try appendStringList(
-            bytes,
-            allocator,
-            record.var_names,
-        );
+        var_ptrs[var_idx] = try strings.list(record.var_names);
         var_idx += 1;
     }
     for (theorems) |record| {
-        var_ptrs[var_idx] = try appendStringList(
-            bytes,
-            allocator,
-            record.var_names,
-        );
+        var_ptrs[var_idx] = try strings.list(record.var_names);
         var_idx += 1;
     }
     for (var_ptrs, 0..) |ptr, idx| {
@@ -388,7 +388,7 @@ fn appendIndex(
     }
 
     for (theorems, 0..) |record, idx| {
-        const ptr = try appendStringList(bytes, allocator, record.hyp_names);
+        const ptr = try strings.list(record.hyp_names);
         writeValueAt(
             bytes.items,
             hyp_table_offset + idx * @sizeOf(u64),
@@ -424,55 +424,45 @@ fn appendIndex(
     return p_index;
 }
 
-fn appendStringList(
+/// Writes the index's strings and lists of strings. Most theorems name their
+/// variables and hypotheses alike, so each distinct string and list is
+/// written once, and every entry that names it points at the one copy.
+const IndexStrings = struct {
     bytes: *std.ArrayListUnmanaged(u8),
     allocator: std.mem.Allocator,
-    names: []const ?[]const u8,
-) !u64 {
-    try appendAlign(bytes, allocator, @alignOf(u64));
-    const offset = bytes.items.len;
-    try appendValue(bytes, allocator, try castU64(names.len));
+    /// Holds the maps and the keys of `lists`.
+    arena: ArenaAllocator,
+    strings: std.StringHashMapUnmanaged(u64) = .empty,
+    /// Keyed by the bytes of the list's pointers.
+    lists: std.StringHashMapUnmanaged(u64) = .empty,
 
-    const ptr_offset = bytes.items.len;
-    try bytes.resize(
-        allocator,
-        bytes.items.len + names.len * @sizeOf(u64),
-    );
-    @memset(bytes.items[ptr_offset..][0 .. names.len * @sizeOf(u64)], 0);
-
-    for (names, 0..) |name, idx| {
-        const ptr = try appendCStringMaybe(bytes, allocator, name);
-        writeValueAt(
-            bytes.items,
-            ptr_offset + idx * @sizeOf(u64),
-            ptr,
-        );
+    /// The offset of `text`, or the null pointer if there is none.
+    fn string(self: *IndexStrings, text: ?[]const u8) !u64 {
+        const value = text orelse return 0;
+        const got = try self.strings.getOrPut(self.arena.allocator(), value);
+        if (!got.found_existing) {
+            got.value_ptr.* = try castU64(self.bytes.items.len);
+            try self.bytes.appendSlice(self.allocator, value);
+            try self.bytes.append(self.allocator, 0);
+        }
+        return got.value_ptr.*;
     }
 
-    return try castU64(offset);
-}
-
-fn appendCStringMaybe(
-    bytes: *std.ArrayListUnmanaged(u8),
-    allocator: std.mem.Allocator,
-    text: ?[]const u8,
-) !u64 {
-    if (text) |value| {
-        return try appendCString(bytes, allocator, value);
+    fn list(self: *IndexStrings, names: []const ?[]const u8) !u64 {
+        const ptrs = try self.arena.allocator().alloc(u8, names.len * @sizeOf(u64));
+        for (names, 0..) |name, idx| {
+            writeValueAt(ptrs, idx * @sizeOf(u64), try self.string(name));
+        }
+        const got = try self.lists.getOrPut(self.arena.allocator(), ptrs);
+        if (!got.found_existing) {
+            try appendAlign(self.bytes, self.allocator, @alignOf(u64));
+            got.value_ptr.* = try castU64(self.bytes.items.len);
+            try appendValue(self.bytes, self.allocator, try castU64(names.len));
+            try self.bytes.appendSlice(self.allocator, ptrs);
+        }
+        return got.value_ptr.*;
     }
-    return 0;
-}
-
-fn appendCString(
-    bytes: *std.ArrayListUnmanaged(u8),
-    allocator: std.mem.Allocator,
-    text: []const u8,
-) !u64 {
-    const offset = bytes.items.len;
-    try bytes.appendSlice(allocator, text);
-    try bytes.append(allocator, 0);
-    return try castU64(offset);
-}
+};
 
 fn castU64(value: usize) !u64 {
     return std.math.cast(u64, value) orelse error.MmbTooLarge;
@@ -500,4 +490,26 @@ fn appendValue(
 fn writeValueAt(buf: []u8, offset: usize, value: anytype) void {
     const raw = std.mem.asBytes(&value);
     @memcpy(buf[offset..][0..raw.len], raw);
+}
+
+test "the index writes each distinct string and list once" {
+    const allocator = std.testing.allocator;
+    var bytes: std.ArrayListUnmanaged(u8) = .empty;
+    defer bytes.deinit(allocator);
+    // Offset 0 is the null pointer.
+    try bytes.append(allocator, 0);
+    var strings: IndexStrings = .{
+        .bytes = &bytes,
+        .allocator = allocator,
+        .arena = .init(allocator),
+    };
+    defer strings.arena.deinit();
+
+    const first = try strings.list(&.{ "x", null, "y" });
+    const len = bytes.items.len;
+    try std.testing.expectEqual(first, try strings.list(&.{ "x", null, "y" }));
+    try std.testing.expectEqual(@as(u64, 0), try strings.string(null));
+    _ = try strings.string("y");
+    try std.testing.expectEqual(len, bytes.items.len);
+    try std.testing.expect(first != try strings.list(&.{ "x", "y" }));
 }

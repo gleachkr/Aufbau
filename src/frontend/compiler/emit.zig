@@ -241,13 +241,14 @@ const ProofEmitter = struct {
     hyp_slots: []u32,
     /// Each emitted line's slot.
     line_slots: []?u32,
-    /// The slot of the first proof of each statement: a hypothesis or an
-    /// emitted line. Every line of a theorem has the theorem's hypotheses,
-    /// so a later line that states the same thing is written as a `Ref` to
-    /// it, and its own proof is left out. An admitted (`sorry`) line is
-    /// neither a proof of its statement here nor replaced by one, so the
-    /// stream still says which lines are admitted.
-    proved: ExprSlotMap = .empty,
+    /// The first proof of each statement: a hypothesis or the earliest line.
+    /// Every line of a theorem has the theorem's hypotheses, so a use of a
+    /// later line that states the same thing is written as a use of this
+    /// one, and the later line's own proof is left out, even where that
+    /// proof goes through this one. A line that is admitted (`sorry`), or
+    /// rests on one that is, proves nothing here; and a use of an admitted
+    /// line stays one, so the stream still says which lines are admitted.
+    first_proofs: std.AutoHashMapUnmanaged(ExprId, CheckedRef) = .empty,
 
     fn init(
         allocator: std.mem.Allocator,
@@ -273,13 +274,34 @@ const ProofEmitter = struct {
         for (theorem.theorem_vars.items, 0..) |expr_id, idx| {
             try emitter.expr_slots.put(allocator, expr_id, @intCast(idx));
         }
+        errdefer emitter.first_proofs.deinit(allocator);
+        try emitter.first_proofs.ensureTotalCapacity(
+            allocator,
+            @intCast(theorem.theorem_hyps.items.len + lines.len),
+        );
+        for (theorem.theorem_hyps.items, 0..) |hyp, idx| {
+            emitter.noteProof(hyp, .{ .hyp = idx });
+        }
+        const admitted = try allocator.alloc(bool, lines.len);
+        defer allocator.free(admitted);
+        for (lines, admitted, 0..) |line, *rests_on_sorry, idx| {
+            rests_on_sorry.* = switch (line.data) {
+                .rule => |rule| for (rule.refs) |ref| {
+                    if (ref == .line and admitted[ref.line]) break true;
+                } else false,
+                .transport => |transport| transport.source == .line and
+                    admitted[transport.source.line],
+                .sorry => true,
+            };
+            if (!rests_on_sorry.*) emitter.noteProof(line.expr, .{ .line = idx });
+        }
         return emitter;
     }
 
     fn deinit(self: *ProofEmitter) void {
         self.stream.deinit(self.allocator);
         self.expr_slots.deinit(self.allocator);
-        self.proved.deinit(self.allocator);
+        self.first_proofs.deinit(self.allocator);
         self.allocator.free(self.hyp_slots);
         self.allocator.free(self.line_slots);
     }
@@ -313,7 +335,6 @@ const ProofEmitter = struct {
         for (self.theorem.theorem_hyps.items, self.hyp_slots) |hyp, *slot| {
             try self.emitExpr(hyp);
             slot.* = try self.stream.appendSlot(self.allocator, .Hyp, 0);
-            try self.noteProof(hyp, slot.*);
         }
     }
 
@@ -326,10 +347,6 @@ const ProofEmitter = struct {
         }
 
         const line = self.lines[line_idx];
-        if (line.data != .sorry) if (self.proved.get(line.expr)) |slot| {
-            self.line_slots[line_idx] = slot;
-            return self.stream.append(self.allocator, .Ref, slot);
-        };
         self.line_slots[line_idx] = switch (line.data) {
             .rule => |rule| blk: {
                 for (rule.refs) |ref| {
@@ -357,20 +374,30 @@ const ProofEmitter = struct {
                 break :blk try self.stream.appendSlot(self.allocator, .Save, 0);
             },
         };
-        if (line.data != .sorry) try self.noteProof(line.expr, self.line_slots[line_idx].?);
     }
 
-    /// Records `slot` as a proof of `expr` unless one is already known.
-    fn noteProof(self: *ProofEmitter, expr: ExprId, slot: u32) !void {
-        const got = try self.proved.getOrPut(self.allocator, expr);
-        if (!got.found_existing) got.value_ptr.* = slot;
+    /// Records `ref` as a proof of `expr` unless one is already known.
+    fn noteProof(self: *ProofEmitter, expr: ExprId, ref: CheckedRef) void {
+        const got = self.first_proofs.getOrPutAssumeCapacity(expr);
+        if (!got.found_existing) got.value_ptr.* = ref;
+    }
+
+    /// The proof to write where `ref` is used. This never goes round in a
+    /// circle: a line cites only earlier lines, a first proof cites none that
+    /// rests on an admitted line, and it is the earliest such proof.
+    fn firstProof(self: *const ProofEmitter, ref: CheckedRef) CheckedRef {
+        const line = switch (ref) {
+            .hyp => return ref,
+            .line => |idx| self.lines[idx],
+        };
+        return if (line.data == .sorry) ref else self.first_proofs.get(line.expr) orelse ref;
     }
 
     fn emitRef(
         self: *ProofEmitter,
         ref: CheckedRef,
     ) anyerror!void {
-        switch (ref) {
+        switch (self.firstProof(ref)) {
             .hyp => |idx| try self.stream.append(self.allocator, .Ref, self.hyp_slots[idx]),
             .line => |idx| try self.emitLine(idx),
         }
@@ -659,7 +686,7 @@ pub fn buildTheoremProofBody(
     var emitter = try ProofEmitter.init(allocator, theorem, env, lines);
     defer emitter.deinit();
     try emitter.emitHyps();
-    try emitter.emitLine(lines.len - 1);
+    try emitter.emitRef(.{ .line = lines.len - 1 });
     return try emitter.finish();
 }
 
@@ -855,4 +882,61 @@ test "buildTheoremProofBody rejects placeholders in checked lines" {
         error.PlaceholderLeakage,
         buildTheoremProofBody(arena.allocator(), &theorem, &env, &lines),
     );
+}
+
+test "a proof that goes through an earlier proof of its statement is left out" {
+    const allocator = std.testing.allocator;
+    var theorem = TheoremContext.init(allocator);
+    defer theorem.deinit();
+    const p = try theorem.interner.internApp(1, &.{});
+    const q = try theorem.interner.internApp(2, &.{});
+    const r = try theorem.interner.internApp(3, &.{});
+
+    // p, then q from it, then p again from q, then r from the second p.
+    const lines = [_]CheckedLine{
+        .{ .expr = p, .data = .{ .rule = .{ .rule_id = 1, .bindings = &.{}, .refs = &.{} } } },
+        .{ .expr = q, .data = .{ .rule = .{ .rule_id = 2, .bindings = &.{}, .refs = &.{.{ .line = 0 }} } } },
+        .{ .expr = p, .data = .{ .rule = .{ .rule_id = 3, .bindings = &.{}, .refs = &.{.{ .line = 1 }} } } },
+        .{ .expr = r, .data = .{ .rule = .{ .rule_id = 4, .bindings = &.{}, .refs = &.{.{ .line = 2 }} } } },
+    };
+    var emitter = try ProofEmitter.init(allocator, &theorem, null, &lines);
+    defer emitter.deinit();
+    try emitter.emitRef(.{ .line = lines.len - 1 });
+    const body = try emitter.finish();
+    defer allocator.free(body.bytes);
+
+    var expected: std.ArrayListUnmanaged(u8) = .empty;
+    defer expected.deinit(allocator);
+    const written = [_]ProofStream.Cmd{
+        .{ .op = .Term, .data = 1 },
+        .{ .op = .Thm, .data = 1 },
+        .{ .op = .Term, .data = 3 },
+        .{ .op = .Thm, .data = 4 },
+        .{ .op = .End, .data = 0 },
+    };
+    for (written) |cmd| try MmbWriter.appendCmd(&expected, allocator, cmd.op, cmd.data);
+    try std.testing.expectEqualSlices(u8, expected.items, body.bytes);
+}
+
+test "a proof that rests on an admitted line does not stand in for one that does not" {
+    const allocator = std.testing.allocator;
+    var theorem = TheoremContext.init(allocator);
+    defer theorem.deinit();
+    const p = try theorem.interner.internApp(1, &.{});
+    const q = try theorem.interner.internApp(2, &.{});
+    const r = try theorem.interner.internApp(3, &.{});
+
+    // q is admitted, p follows from it, p is then proved outright, and r
+    // follows from that.
+    const lines = [_]CheckedLine{
+        .{ .expr = q, .data = .sorry },
+        .{ .expr = p, .data = .{ .rule = .{ .rule_id = 1, .bindings = &.{}, .refs = &.{.{ .line = 0 }} } } },
+        .{ .expr = p, .data = .{ .rule = .{ .rule_id = 2, .bindings = &.{}, .refs = &.{} } } },
+        .{ .expr = r, .data = .{ .rule = .{ .rule_id = 3, .bindings = &.{}, .refs = &.{.{ .line = 2 }} } } },
+    };
+    var emitter = try ProofEmitter.init(allocator, &theorem, null, &lines);
+    defer emitter.deinit();
+    try emitter.emitRef(.{ .line = lines.len - 1 });
+    try std.testing.expectEqual(null, emitter.line_slots[0]);
+    try std.testing.expect(emitter.line_slots[2] != null);
 }
