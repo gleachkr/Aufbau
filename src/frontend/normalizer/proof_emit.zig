@@ -253,6 +253,7 @@ pub fn emitCongruenceLine(
     if (!Support.emitsProofs(self)) {
         // The proof-free engine reaches the normal forms the proof-producing
         // one does, so it refuses the congruences that one would.
+        Support.noteCongruence(self, term_id);
         try checkProofFreeCongruenceDeps(self, term_id, old_args, new_args);
         return Support.proof_free_line;
     }

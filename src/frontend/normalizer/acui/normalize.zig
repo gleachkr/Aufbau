@@ -205,6 +205,9 @@ pub fn normalizeCommutativeBag(
     }
 
     const bag = try support.buildCanonicalAcuiFromItems(members.items, acui);
+    // The proof-producing normalizer rewrites, sorts and drops members
+    // under the combiner's congruence.
+    if (bag != expr_id) Support.noteCongruence(self, app.term_id);
     // One member left, or none: its own normal form, not a bag's.
     if (!spine.isBag(self.theorem, bag)) {
         return try self.normalize(bag);

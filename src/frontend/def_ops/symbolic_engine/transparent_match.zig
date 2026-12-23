@@ -152,18 +152,13 @@ pub fn unfoldConcreteDef(
 ) anyerror!?ExprId {
     const def = getConcreteDef(self, def_expr) orelse return null;
     if (def.term.dummy_args.len != 0) return null;
-    var session = try MatchSession.init(self.shared.allocator, 0);
-    defer session.deinit(self.shared.allocator);
-    const symbolic = try expandConcreteDef(
-        self,
-        def_expr,
-        &session,
-    ) orelse return null;
-    return try WitnessState.materializeFinalSymbolic(
-        self,
-        symbolic,
-        &session,
-    );
+    // Pure in `def_expr` under the fixed env invariant asserted here.
+    assertCacheIdentity(self);
+    const theorem = self.shared.theorem;
+    if (theorem.unfold_cache.get(def_expr)) |body| return body;
+    const body = try theorem.instantiateTemplate(def.body, def.app.args);
+    try theorem.unfold_cache.put(theorem.allocator, def_expr, body);
+    return body;
 }
 
 pub fn planDefToTarget(
@@ -208,6 +203,8 @@ pub fn unfoldDefToward(
     rewrites: bool,
     provider: ?HiddenWitnessProvider,
 ) anyerror!?ExprId {
+    const def = getConcreteDef(self, def_expr) orelse return null;
+    if (def.term.dummy_args.len == 0) return try unfoldConcreteDef(self, def_expr);
     // Pure in the key under the fixed env/registry invariant asserted here,
     // except where `provider` supplies a witness the match left open: that
     // result is not cached. The common target asks the same pair again for
@@ -236,8 +233,6 @@ fn unfoldDefTowardUncached(
     provider: ?HiddenWitnessProvider,
     provided: *bool,
 ) anyerror!?ExprId {
-    const def = getConcreteDef(self, def_expr) orelse return null;
-    if (def.term.dummy_args.len == 0) return try unfoldConcreteDef(self, def_expr);
     var session = try MatchSession.init(self.shared.allocator, 0);
     defer session.deinit(self.shared.allocator);
     session.rewrites = if (rewrites) .unfoldings else .none;
@@ -303,6 +298,7 @@ fn compareTransparentUncached(
     lhs: ExprId,
     rhs: ExprId,
 ) anyerror!?*const ConversionPlan {
+    if (unfoldApart(self, lhs, rhs)) return null;
     const lhs_node = self.shared.theorem.interner.node(lhs);
     const rhs_node = self.shared.theorem.interner.node(rhs);
     if (lhs_node.* == .app and rhs_node.* == .app) {
@@ -311,6 +307,16 @@ fn compareTransparentUncached(
         if (lhs_app.term_id == rhs_app.term_id and
             lhs_app.args.len == rhs_app.args.len)
         {
+            // An argument whose head settles it goes before the comparison of
+            // any other, which may unfold deep terms that agree.
+            for (lhs_app.args, rhs_app.args, 0..) |lhs_arg, rhs_arg, idx| {
+                if (unfoldApart(self, lhs_arg, rhs_arg) and head_class.argDetermined(
+                    self.shared.env,
+                    self.shared.registry,
+                    lhs_app.term_id,
+                    idx,
+                )) return null;
+            }
             const children = try self.shared.allocator.alloc(
                 *const ConversionPlan,
                 lhs_app.args.len,
@@ -340,6 +346,31 @@ fn compareTransparentUncached(
     return switch (laterDef(self, exprHead(self, lhs), exprHead(self, rhs)) orelse return null) {
         .lhs => try planDefToTarget(self, lhs, rhs, .lhs),
         .rhs => try planDefToTarget(self, rhs, lhs, .rhs),
+    };
+}
+
+/// Whether the heads of `lhs` and `rhs` alone show that no unfolding makes
+/// them equal: distinct variables, a variable against an application whose
+/// head unfolds to a term that cannot, or two applications whose heads unfold
+/// to distinct such terms. Transparent comparison only unfolds, so here
+/// `@acui` and `@rewrite` heads are as fixed as any other.
+fn unfoldApart(self: anytype, lhs: ExprId, rhs: ExprId) bool {
+    if (lhs == rhs) return false;
+    const env = self.shared.env;
+    const interner = &self.shared.theorem.interner;
+    return switch (interner.node(lhs).*) {
+        .placeholder => false,
+        .variable => switch (interner.node(rhs).*) {
+            .placeholder => false,
+            .variable => true,
+            .app => |app| head_class.rigidHead(env, null, app.term_id) != null,
+        },
+        .app => |lhs_app| switch (interner.node(rhs).*) {
+            .placeholder => false,
+            .variable => head_class.rigidHead(env, null, lhs_app.term_id) != null,
+            .app => |rhs_app| lhs_app.term_id != rhs_app.term_id and
+                head_class.rigidHeadsDiffer(env, null, lhs_app.term_id, rhs_app.term_id),
+        },
     };
 }
 

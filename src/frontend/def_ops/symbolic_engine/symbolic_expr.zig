@@ -170,30 +170,37 @@ fn resymbolizeBindingIn(
         ),
         .app => |app| blk: {
             if (plain.contains(expr_id)) break :blk null;
-            var has_symbolic = false;
-            const args = try self.shared.allocator.alloc(
-                *const SymbolicExpr,
-                app.args.len,
-            );
-            errdefer self.shared.allocator.free(args);
-            for (app.args, 0..) |arg_expr, idx| {
+            // Most subterms read back as null: symbolic arguments are built
+            // only from the first that does not.
+            const first, const first_symbolic = for (app.args, 0..) |arg_expr, idx| {
                 if (try resymbolizeBindingIn(
                     self,
                     arg_expr,
                     state,
                     witness_slots,
                     plain,
-                )) |symbolic_arg| {
-                    args[idx] = symbolic_arg;
-                    has_symbolic = true;
-                } else {
-                    args[idx] = try self.allocSymbolic(.{ .fixed = arg_expr });
-                }
-            }
-            if (!has_symbolic) {
-                self.shared.allocator.free(args);
+                )) |symbolic_arg| break .{ idx, symbolic_arg };
+            } else {
                 try plain.put(self.shared.allocator, expr_id, {});
                 break :blk null;
+            };
+            const args = try self.shared.allocator.alloc(
+                *const SymbolicExpr,
+                app.args.len,
+            );
+            errdefer self.shared.allocator.free(args);
+            for (app.args[0..first], args[0..first]) |arg_expr, *arg| {
+                arg.* = try self.allocSymbolic(.{ .fixed = arg_expr });
+            }
+            args[first] = first_symbolic;
+            for (app.args[first + 1 ..], args[first + 1 ..]) |arg_expr, *arg| {
+                arg.* = try resymbolizeBindingIn(
+                    self,
+                    arg_expr,
+                    state,
+                    witness_slots,
+                    plain,
+                ) orelse try self.allocSymbolic(.{ .fixed = arg_expr });
             }
             break :blk try self.allocSymbolic(.{ .app = .{
                 .term_id = app.term_id,

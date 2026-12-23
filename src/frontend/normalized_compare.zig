@@ -34,11 +34,14 @@ pub fn finish(
     // The canonicalization memo is per-call scratch; the results interned into
     // the mirror theorem outlive it.
     defer canonicalizer.deinit();
+    canonicalizer.all_provable = true;
+    var steps: usize = 0;
     var canonical: [2]ExprId = undefined;
     // Each side gets the step budget of an engine of its own.
     for (sides, &canonical) |expr, *out| {
         const mark = scratch.mark();
         out.* = try canonicalizer.canonicalizeWithFreshBudget(expr);
+        steps += canonicalizer.step_count;
         scratch.discard(mark);
     }
     if (!try comparison.finish(canonical[0], canonical[1])) {
@@ -49,7 +52,10 @@ pub fn finish(
     // nothing the comparison has not; it fails, with the error that stops it,
     // where no proof can be built (a missing `@congr`). Its proofs cost a pass
     // over a bag for each member, so it runs only once the comparison has
-    // succeeded.
+    // succeeded, and only where a step might lack its relation or rule or
+    // the two sides together exceed the one step budget they share here.
+    if (canonicalizer.all_provable.? and steps <= canonicalizer.step_limit) return true;
+
     var checked = std.ArrayListUnmanaged(CheckedLine).empty;
     defer checked.deinit(allocator);
     var normalizer = Normalizer.initWithScratch(

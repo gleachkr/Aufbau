@@ -1,10 +1,14 @@
 const std = @import("std");
+const NormalizeResult = @import("./normalizer/types.zig").NormalizeResult;
+const CommonTargetPair = @import("./normalizer/types.zig").CommonTargetPair;
+const CommonTargetResult = @import("./normalizer/types.zig").CommonTargetResult;
 const TemplateExpr = @import("./rules.zig").TemplateExpr;
 const Expr = @import("../trusted/expressions.zig").Expr;
 const AssertionStmt = @import("parse_recovery.zig").AssertionStmt;
 const ArgInfo = @import("parse_recovery.zig").ArgInfo;
 const MM0Parser = @import("parse_recovery.zig").MM0Parser;
 const TermStmt = @import("parse_recovery.zig").TermStmt;
+const PackedKeyMap = @import("containers.zig").PackedKeyMap;
 
 pub const ExprId = u32;
 pub const TheoremVarId = u32;
@@ -432,36 +436,40 @@ pub const ExprInterner = struct {
 /// as the exprs: under `holes_match_anything` a meta matches anything, so a
 /// pair holding one has a different verdict there. A pair holding none has
 /// the same verdict in both modes and keys on `false`.
-pub const DefCacheKey = struct {
+pub const DefCacheKey = packed struct(u128) {
     def_expr: ExprId,
     target_expr: ExprId,
     has_registry: bool,
     holes_match_anything: bool,
+    _: u62 = 0,
 };
 
-pub const UnfoldCacheKey = struct {
+pub const UnfoldCacheKey = packed struct(u128) {
     def_expr: ExprId,
     target_expr: ExprId,
     has_registry: bool,
     rewrites: bool,
     holes_match_anything: bool,
+    _: u61 = 0,
 };
 
-pub const AcuiCacheKey = struct {
+pub const AcuiCacheKey = packed struct(u128) {
     def_expr: ExprId,
     item_expr: ExprId,
     head_term_id: u32,
     has_registry: bool,
     rewrites: bool,
     holes_match_anything: bool,
+    _: u29 = 0,
 };
 
 /// Key for `TheoremContext.pure_reprs`. A representative also depends on the
 /// binding mode and on the registry, which canonicalizes it when present.
-pub const PureReprKey = struct {
+pub const PureReprKey = packed struct(u128) {
     expr: ExprId,
     normalized: bool,
     has_registry: bool,
+    _: u94 = 0,
 };
 
 /// Pure memos a theorem shares with its copy-on-write clones. The checker
@@ -473,7 +481,7 @@ pub const PureReprKey = struct {
 /// Reference-counted: the root and each clone hold one reference.
 pub const SharedMemo = struct {
     refs: u32 = 1,
-    pure_reprs: std.AutoHashMapUnmanaged(PureReprKey, ExprId) = .empty,
+    pure_reprs: PackedKeyMap(PureReprKey, ExprId) = .empty,
     /// The env and registry the entries were computed under, each set by
     /// the first use that has one; a theorem used with others neither reads
     /// nor writes. A registry-free use locks no registry: the key's
@@ -541,13 +549,17 @@ pub const TheoremContext = struct {
     /// kept per def_ops context instead (`SharedContext.transparent_plans`,
     /// on that context's allocator), so a pair that comes up again is the
     /// same plan node, which emission writes once. Cleared on `clone`.
-    compare_transparent_neg: std.AutoHashMapUnmanaged(DefCacheKey, void) = .empty,
+    compare_transparent_neg: PackedKeyMap(DefCacheKey, void) = .empty,
 
-    /// Memo for `unfoldDefToward`: the unfolding of a def toward a target,
-    /// pure in the key under the fixed env/registry invariant above when no
-    /// hidden-witness provider is consulted (those results are not stored).
-    /// Cleared on `clone`.
-    unfold_toward_cache: std.AutoHashMapUnmanaged(UnfoldCacheKey, ?ExprId) = .empty,
+    /// Memo for `unfoldConcreteDef`: the unfolding of a def without dummies,
+    /// under the fixed-env invariant above. Cleared on `clone`.
+    unfold_cache: std.AutoHashMapUnmanaged(ExprId, ExprId) = .empty,
+
+    /// Memo for `unfoldDefToward`: the unfolding of a def with dummies toward
+    /// a target, pure in the key under the fixed env/registry invariant above
+    /// when no hidden-witness provider is consulted (those results are not
+    /// stored). Cleared on `clone`.
+    unfold_toward_cache: PackedKeyMap(UnfoldCacheKey, ?ExprId) = .empty,
 
     /// Pure memo for `instantiateDefTowardAcuiItem` (def coverage of an ACUI
     /// set member). Pure in the def/item exprs and the ACUI head term under
@@ -555,7 +567,7 @@ pub const TheoremContext = struct {
     /// call, and the transient `def_ops.Context`s that ACUI common-target
     /// building creates per leaf pair would otherwise re-derive the same
     /// answers many times. Cleared on `clone`.
-    instantiate_acui_cache: std.AutoHashMapUnmanaged(AcuiCacheKey, ?ExprId) = .empty,
+    instantiate_acui_cache: PackedKeyMap(AcuiCacheKey, ?ExprId) = .empty,
 
     /// Pure memo for `acui_support.Context.isDefBearing` ("does this expr
     /// contain a concrete-def term anywhere?"), populated per visited node so
@@ -563,6 +575,24 @@ pub const TheoremContext = struct {
     /// probe. Pure in the expr under the fixed-env invariant above (the term
     /// table only changes between statements). Cleared on `clone`.
     def_bearing_cache: std.AutoHashMapUnmanaged(ExprId, bool) = .empty,
+
+    /// Whether an app node holds a head with `@rewrite` rules anywhere
+    /// (`directed_normalize.holdsRewriteHead`), under the fixed env/registry
+    /// invariant above. Cleared on `clone`.
+    rewrite_head_cache: std.AutoHashMapUnmanaged(ExprId, bool) = .empty,
+
+    /// Memo of the proof-free normalizer's common targets
+    /// (`normalizer/common_target.zig`), null where a pair has none. Each
+    /// inference solve and match context runs an engine of its own over the
+    /// same proof lines. Pure in the pair under the fixed env/registry
+    /// invariant above, like `unfold_toward_cache`: it reads the exprs, their
+    /// sorts and dependencies, and the theory. A pair an engine runs out of
+    /// steps on has no entry. Cleared on `clone`.
+    common_targets: PackedKeyMap(CommonTargetPair, ?CommonTargetResult) = .empty,
+
+    /// Memo of the proof-free normalizer's normal forms, valid as
+    /// `common_targets` is. Cleared on `clone`.
+    normal_forms: PackedKeyMap(ExprId, NormalizeResult) = .empty,
 
     /// Memo for `firstPlaceholder` (the checked-IR leakage walk and the def_ops
     /// pure-representative gate): the first placeholder id found under an app
@@ -589,7 +619,7 @@ pub const TheoremContext = struct {
     /// across proof lines (`SharedContext.pureRepresentativeGet`). Holds only
     /// entries naming this clone's own nodes; the rest go to `shared_memo`.
     /// Cleared on `clone`.
-    pure_reprs: std.AutoHashMapUnmanaged(PureReprKey, ExprId) = .empty,
+    pure_reprs: PackedKeyMap(PureReprKey, ExprId) = .empty,
 
     /// Shared with every clone of this theorem (see `SharedMemo`). Null only
     /// when allocating it failed; the theorem then keeps its memos to itself.
@@ -656,9 +686,13 @@ pub const TheoremContext = struct {
         self.theorem_placeholders.deinit(self.allocator);
         self.parser_vars.deinit(self.allocator);
         self.compare_transparent_neg.deinit(self.allocator);
+        self.unfold_cache.deinit(self.allocator);
         self.unfold_toward_cache.deinit(self.allocator);
         self.instantiate_acui_cache.deinit(self.allocator);
         self.def_bearing_cache.deinit(self.allocator);
+        self.common_targets.deinit(self.allocator);
+        self.normal_forms.deinit(self.allocator);
+        self.rewrite_head_cache.deinit(self.allocator);
         self.placeholder_scan_cache.deinit(self.allocator);
         self.expr_deps_cache.deinit(self.allocator);
         self.pure_reprs.deinit(self.allocator);
@@ -818,9 +852,12 @@ pub const TheoremContext = struct {
     ) !void {
         self.arg_infos = arg_infos;
         // Deps memoized under the previous arg_infos (if any) are stale now,
-        // and so are the representatives memoized under them.
+        // and so are the representatives, common targets and normal forms
+        // memoized under them.
         self.expr_deps_cache.clearRetainingCapacity();
         self.pure_reprs.clearRetainingCapacity();
+        self.common_targets.clearRetainingCapacity();
+        self.normal_forms.clearRetainingCapacity();
         // Clones made under the old args keep the old shared memo.
         self.releaseSharedMemo();
         self.shared_memo = self.allocator.create(SharedMemo) catch null;

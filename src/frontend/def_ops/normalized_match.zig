@@ -48,6 +48,8 @@ const NormalizedPlaceholderTarget = union(enum) {
     hole: []const u8,
 };
 
+const ConcreteMemo = TheoremContext.DagMemo(?ExprId);
+
 const NormalizedView = struct {
     mirror: MirroredTheoremContext,
     to_mirror: std.AutoHashMapUnmanaged(ExprId, ExprId) = .empty,
@@ -59,6 +61,9 @@ const NormalizedView = struct {
     mirror_binders: []ExprId,
     binder_status: []u8,
     symbolic_slot_values: []?ExprId,
+    /// The source counterparts of mirror app nodes already converted
+    /// (`RuleMatchSession.mirrorExprToConcrete`).
+    concrete: ConcreteMemo = .{},
     holes_match_anything: bool,
 
     fn isPlaceholder(
@@ -170,6 +175,7 @@ const NormalizedView = struct {
         self.to_mirror.deinit(allocator);
         self.from_mirror.deinit(allocator);
         self.placeholder_targets.deinit(allocator);
+        self.concrete.deinit(allocator);
         allocator.free(self.mirror_binders);
         allocator.free(self.binder_status);
         allocator.free(self.symbolic_slot_values);
@@ -1131,7 +1137,7 @@ pub const RuleMatchSession = struct {
     /// a binder or the actual holds anything but holes.
     fn matchConcreteToHoley(
         self: *RuleMatchSession,
-        view: *const NormalizedView,
+        view: *NormalizedView,
         pattern_app: ExprNode.App,
         pattern_expr: ExprId,
         actual_expr: ExprId,
@@ -1224,7 +1230,7 @@ pub const RuleMatchSession = struct {
     fn mirrorExprToBoundValue(
         self: *RuleMatchSession,
         expr_id: ExprId,
-        view: *const NormalizedView,
+        view: *NormalizedView,
     ) anyerror!BoundValue {
         var symbolic_engine = self.engine();
         if (try self.mirrorExprToConcrete(expr_id, view)) |concrete| {
@@ -1242,14 +1248,16 @@ pub const RuleMatchSession = struct {
 
     /// The concrete counterpart of mirror expression `expr_id`, or null when
     /// it holds a placeholder. Normalization can build a mirror value of
-    /// linear DAG size and exponential tree size, so shared app nodes are
-    /// converted once.
+    /// linear DAG size and exponential tree size, and the walk over two
+    /// normal forms asks this of every node, so each app node is converted
+    /// once per comparison.
     fn mirrorExprToConcrete(
         self: *RuleMatchSession,
         expr_id: ExprId,
-        view: *const NormalizedView,
+        view: *NormalizedView,
     ) anyerror!?ExprId {
-        return try self.mirrorExprToSource(expr_id, view, false);
+        if (view.mirror.theorem.containsPlaceholder(expr_id)) return null;
+        return try self.mirrorExprToConcreteMemo(&view.concrete, expr_id, view, false);
     }
 
     /// The source counterpart of mirror expression `expr_id`; with
@@ -1266,8 +1274,6 @@ pub const RuleMatchSession = struct {
         defer memo.deinit(self.shared.allocator);
         return self.mirrorExprToConcreteMemo(&memo, expr_id, view, keep_holes);
     }
-
-    const ConcreteMemo = TheoremContext.DagMemo(?ExprId);
 
     fn mirrorExprToConcreteMemo(
         self: *RuleMatchSession,
@@ -1297,6 +1303,10 @@ pub const RuleMatchSession = struct {
                 break :blk if (target == .hole) view.sourceExprForMirror(expr_id) else null;
             },
             .app => |app| blk: {
+                // What was copied from the source maps back to it.
+                if (!view.mirror.theorem.containsPlaceholder(expr_id)) {
+                    if (view.sourceExprForMirror(expr_id)) |source_expr| break :blk source_expr;
+                }
                 if (memo.get(expr_id)) |concrete| break :blk concrete;
                 const concrete = try self.mirrorAppToConcrete(memo, app, view, keep_holes);
                 try memo.put(self.shared.allocator, expr_id, concrete);

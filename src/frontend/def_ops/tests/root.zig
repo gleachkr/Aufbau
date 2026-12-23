@@ -6,4 +6,5 @@ comptime {
     _ = @import("./def_matching.zig");
     _ = @import("./directed_normalize.zig");
     _ = @import("./deterministic_compare.zig");
+    _ = @import("./normalized_compare.zig");
 }

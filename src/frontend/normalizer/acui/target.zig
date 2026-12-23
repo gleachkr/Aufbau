@@ -3,6 +3,8 @@ const ExprId = @import("../../expr.zig").ExprId;
 const AcuiSupport = @import("../../acui_support.zig");
 const compareExprIds = AcuiSupport.compareExprIds;
 const ResolvedRelation = @import("../../rewrite_registry.zig").ResolvedRelation;
+const ResolvedStructuralCombiner =
+    @import("../../rewrite_registry.zig").ResolvedStructuralCombiner;
 const Support = @import("../support.zig");
 const CommonTarget = @import("../common_target.zig");
 const ProofEmit = @import("../proof_emit.zig");
@@ -14,16 +16,15 @@ const CommonTargetResult = Types.CommonTargetResult;
 const NormalizeResult = Types.NormalizeResult;
 const AcuiLeaf = Types.AcuiLeaf;
 
+/// `acui` is the combiner `lhs` and `rhs` share (`Cover.sharedStructuralCombiner`).
 pub fn buildAcuiCommonTarget(
     self: anytype,
+    acui: ResolvedStructuralCombiner,
     lhs: ExprId,
     rhs: ExprId,
 ) anyerror!?CommonTargetResult {
     const relation =
         Support.relationFor(self, lhs) orelse return null;
-    const acui = try Cover.sharedStructuralCombiner(self, lhs, rhs) orelse {
-        return null;
-    };
 
     var lhs_leaves = std.ArrayListUnmanaged(AcuiLeaf).empty;
     defer lhs_leaves.deinit(self.allocator);
@@ -221,7 +222,10 @@ fn buildOpenedDefCommonTarget(
     // folds to `i1 b , i1 b`); a round that changes neither side would
     // recurse forever.
     if (lhs_next == lhs and rhs_next == rhs) return null;
-    const common = try buildAcuiCommonTarget(self, lhs_next, rhs_next) orelse {
+    const next_acui = try Cover.sharedStructuralCombiner(self, lhs_next, rhs_next) orelse {
+        return null;
+    };
+    const common = try buildAcuiCommonTarget(self, next_acui, lhs_next, rhs_next) orelse {
         return null;
     };
     return .{

@@ -1034,9 +1034,10 @@ create a mirrored theorem context using
 The mirrored theorem serves one narrow purpose: it lets the frontend
 instantiate template placeholders, normalize both sides, and then map the
 result back into the original theorem's binding session. The two sides are
-compared by their proof-free normal forms; only a comparison that succeeds
-normalizes them again with proofs, which fails where no proof can be built
-(a missing `@congr`). The structural solver skips the comparison outright
+compared by their proof-free normal forms. A comparison that succeeds
+normalizes them again with proofs only where a step might have none (a
+missing `@congr`), which the engine notes as it goes (`all_provable`), and
+fails if one has none. The structural solver skips the comparison outright
 when a template under a rigid head meets a variable or another rigid head,
 which no normalization changes.
 
@@ -1316,10 +1317,11 @@ Important pieces are:
 Theorem proof emission is recursive over checked-line dependencies.
 Transport lines become `Conv` proofs, and the conversion subproof is
 recovered from `def_ops.zig` as a concrete plan. A statement is proved once:
-every line of a theorem has the theorem's hypotheses, so a line whose
-statement a hypothesis or an earlier emitted line already proves is written
-as a `Ref` to that proof (`ProofEmitter.proved`), and its own proof is left
-out. Admitted (`sorry!`) lines take no part, so the stream still marks them.
+every line of a theorem has the theorem's hypotheses, so each use of a line
+is written as a use of the first proof of its statement, a hypothesis or the
+earliest line (`ProofEmitter.first_proofs`), and the other proofs are left
+out. Lines that are admitted (`sorry!`), or rest on one that is, do not count
+as proofs, so the stream still marks them.
 
 Both emitters record their stream as a `Stream` of commands, saving every
 term and line as they go; the stream hands out each heap slot. Once the

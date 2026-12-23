@@ -9,7 +9,15 @@ const Types = @import("./types.zig");
 const NormalizeResult = Types.NormalizeResult;
 
 pub fn normalize(self: anytype, expr_id: ExprId) anyerror!NormalizeResult {
-    const entry = try self.cache.getOrPut(expr_id);
+    // No law applies to a leaf.
+    if (self.theorem.interner.node(expr_id).* != .app) {
+        return .{ .result_expr = expr_id, .conv_line_idx = null };
+    }
+    const shared = Support.sharesTheoremMemos(self);
+    if (shared) {
+        if (self.theorem.normal_forms.get(expr_id)) |found| return found;
+    }
+    const entry = try self.cache.getOrPut(self.allocator, expr_id);
     if (entry.found_existing) {
         const cached = entry.value_ptr.* orelse return rewriteCycle(self);
         DebugTrace.traceNormalization(
@@ -25,7 +33,12 @@ pub fn normalize(self: anytype, expr_id: ExprId) anyerror!NormalizeResult {
     errdefer _ = self.cache.remove(expr_id);
 
     const result = try normalizeUncached(self, expr_id);
-    try self.cache.put(expr_id, result);
+    if (shared) {
+        _ = self.cache.remove(expr_id);
+        try self.theorem.normal_forms.put(self.theorem.allocator, expr_id, result);
+        return result;
+    }
+    try self.cache.put(self.allocator, expr_id, result);
     return result;
 }
 
@@ -190,6 +203,7 @@ pub fn normalizeUncached(
         if (!applied) break;
     }
 
+    if (current != child_result.result_expr) Support.noteStep(self, expr_id);
     DebugTrace.traceNormalization(
         self.debug,
         "normalization finished: expr #{d} -> expr #{d}",

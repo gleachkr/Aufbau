@@ -1,5 +1,6 @@
 const std = @import("std");
 const ArenaAllocator = @import("./arena_allocator.zig").ArenaAllocator;
+const PackedKeyMap = @import("./containers.zig").PackedKeyMap;
 const ExprId = @import("./expr.zig").ExprId;
 const TheoremContext = @import("./expr.zig").TheoremContext;
 const GlobalEnv = @import("./env.zig").GlobalEnv;
@@ -59,7 +60,7 @@ fn Engine(comptime mode: Mode) type {
         debug: DebugConfig = .none,
         hidden_witness_provider: ?DefOps.HiddenWitnessProvider = null,
         /// Each expression's normal form; null while it is being normalized.
-        cache: std.AutoHashMap(ExprId, ?NormalizeResult),
+        cache: PackedKeyMap(ExprId, ?NormalizeResult) = .empty,
         /// Pairs found to have no common target. Each def-bearing side
         /// is unfolded toward the other and the pair compared again, so
         /// without it the same pairs are met along every order of
@@ -67,7 +68,7 @@ fn Engine(comptime mode: Mode) type {
         /// The verdict holds for the engine's life: it reads the normal
         /// forms in `cache` and the engine's fixed settings, and a pair
         /// that runs out of steps fails with an error, not null.
-        common_target_misses: std.AutoHashMapUnmanaged(Types.CommonTargetPair, void) = .empty,
+        common_target_misses: PackedKeyMap(Types.CommonTargetPair, void) = .empty,
         /// Whether `@rewrite` rules apply. Off, the normal form is the ACUI
         /// one: bags ordered, grouped and rid of units and repeats only.
         rewrites: bool = true,
@@ -78,6 +79,10 @@ fn Engine(comptime mode: Mode) type {
         /// The `@rewrite` rule of the innermost step whose result is being
         /// normalized, which names a rewrite cycle.
         last_rule_id: ?u32 = null,
+        /// Set to true to ask a proof-free normalizer whether the
+        /// proof-producing one could state every step it takes; false once
+        /// it takes one that might lack a relation or `@congr` rule.
+        all_provable: ?bool = null,
         /// ACUI support and its def_ops context, shared by every query this
         /// normalizer makes so their caches stay warm. Created on first use
         /// and heap-allocated, so copying the normalizer stays safe.
@@ -137,14 +142,11 @@ fn Engine(comptime mode: Mode) type {
                 .lines = lines,
                 .diag_scratch = diag_scratch,
                 .debug = debug,
-                .cache = std.AutoHashMap(ExprId, ?NormalizeResult).init(
-                    allocator,
-                ),
             };
         }
 
         pub fn deinit(self: *Self) void {
-            self.cache.deinit();
+            self.cache.deinit(self.allocator);
             self.common_target_misses.deinit(self.allocator);
             if (self.support_ctx) |ctx| {
                 ctx.deinit();

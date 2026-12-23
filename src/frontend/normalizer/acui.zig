@@ -11,10 +11,11 @@ const CommonTargetResult = Types.CommonTargetResult;
 
 pub fn buildAcuiCommonTarget(
     self: anytype,
+    acui: ResolvedStructuralCombiner,
     lhs: ExprId,
     rhs: ExprId,
 ) anyerror!?CommonTargetResult {
-    return try Target.buildAcuiCommonTarget(self, lhs, rhs);
+    return try Target.buildAcuiCommonTarget(self, acui, lhs, rhs);
 }
 
 pub fn normalizeCommutativeBag(

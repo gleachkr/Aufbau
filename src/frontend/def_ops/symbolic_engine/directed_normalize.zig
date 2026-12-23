@@ -12,6 +12,7 @@ const std = @import("std");
 const ExprId = @import("../../expr.zig").ExprId;
 const Types = @import("../types.zig");
 const MatchState = @import("../match_state.zig");
+const RewriteRegistry = @import("../../rewrite_registry.zig").RewriteRegistry;
 const RewriteApplication = @import("./rewrite_application.zig");
 
 const SymbolicExpr = Types.SymbolicExpr;
@@ -173,30 +174,44 @@ pub fn normalForm(
 /// nodes concretely).
 fn openExprForNormalize(
     self: anytype,
-    registry: anytype,
+    registry: *const RewriteRegistry,
     expr_id: ExprId,
 ) anyerror!?*const SymbolicExpr {
-    const node = self.shared.theorem.interner.node(expr_id);
-    const app = switch (node.*) {
-        .app => |value| value,
-        .variable, .placeholder => return null,
-    };
-    var any_rewritable = registry.getRewriteRules(app.term_id).len != 0;
+    if (!try holdsRewriteHead(self, registry, expr_id)) return null;
+    const app = self.shared.theorem.interner.node(expr_id).app;
     const args = try self.shared.scratch().alloc(
         *const SymbolicExpr,
         app.args.len,
     );
     for (app.args, 0..) |arg, idx| {
-        if (try openExprForNormalize(self, registry, arg)) |opened| {
-            args[idx] = opened;
-            any_rewritable = true;
-        } else {
-            args[idx] = try self.allocSymbolic(.{ .fixed = arg });
-        }
+        args[idx] = try openExprForNormalize(self, registry, arg) orelse
+            try self.allocSymbolic(.{ .fixed = arg });
     }
-    if (!any_rewritable) return null;
     return try self.allocSymbolic(.{ .app = .{
         .term_id = app.term_id,
         .args = args,
     } });
+}
+
+/// Whether a head with `@rewrite` rules occurs in `expr_id`. A fact of the
+/// expression, kept for the theorem: the matchers ask it of the same
+/// expressions at every mismatch.
+fn holdsRewriteHead(
+    self: anytype,
+    registry: *const RewriteRegistry,
+    expr_id: ExprId,
+) anyerror!bool {
+    const theorem = self.shared.theorem;
+    const app = switch (theorem.interner.node(expr_id).*) {
+        .app => |value| value,
+        .variable, .placeholder => return false,
+    };
+    if (registry.getRewriteRules(app.term_id).len != 0) return true;
+    if (theorem.rewrite_head_cache.get(expr_id)) |cached| return cached;
+    self.shared.assertCacheIdentity();
+    const result = for (app.args) |arg| {
+        if (try holdsRewriteHead(self, registry, arg)) break true;
+    } else false;
+    try theorem.rewrite_head_cache.put(theorem.allocator, expr_id, result);
+    return result;
 }

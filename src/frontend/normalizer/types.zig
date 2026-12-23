@@ -15,10 +15,13 @@ pub const CommonTargetResult = struct {
 
 /// A pair `buildCommonTarget` compared, and the combiner of the bag whose
 /// members they are (`buildMemberCommonTarget`), if any.
-pub const CommonTargetPair = struct {
-    enclosing_head: ?u32,
+pub const CommonTargetPair = packed struct(u128) {
     lhs: ExprId,
     rhs: ExprId,
+    /// 0 when not `enclosed`.
+    enclosing_head: u32,
+    enclosed: bool,
+    _: u31 = 0,
 };
 
 pub const AcuiLeaf = struct {

@@ -1,5 +1,27 @@
 const std = @import("std");
 
+/// A hash map whose key is an id or a `packed struct` of ids and flags, of at
+/// most 128 bits. Such a key is hashed and compared as one integer; the
+/// default context puts it through Wyhash, a struct field by field, which
+/// costs several times the probe itself.
+pub fn PackedKeyMap(comptime Key: type, comptime Value: type) type {
+    const Bits = @Int(.unsigned, @bitSizeOf(Key));
+    const Context = struct {
+        pub fn hash(_: @This(), key: Key) u64 {
+            const bits: u128 = @as(Bits, @bitCast(key));
+            const low: u64 = @truncate(bits);
+            if (@bitSizeOf(Key) <= 64) return std.hash.int(low);
+            const high: u64 = @truncate(bits >> 64);
+            return std.hash.int(low ^ std.hash.int(high));
+        }
+
+        pub fn eql(_: @This(), a: Key, b: Key) bool {
+            return a == b;
+        }
+    };
+    return std.HashMapUnmanaged(Key, Value, Context, std.hash_map.default_max_load_percentage);
+}
+
 pub fn cloneMap(
     allocator: std.mem.Allocator,
     map: anytype,

@@ -7,6 +7,7 @@ const PureReprKey = @import("../expr.zig").PureReprKey;
 const DefCacheKey = @import("../expr.zig").DefCacheKey;
 const RewriteRegistry = @import("../rewrite_registry.zig").RewriteRegistry;
 const Canonicalizer = @import("../normalizer.zig").Canonicalizer;
+const PackedKeyMap = @import("../containers.zig").PackedKeyMap;
 const Types = @import("./types.zig");
 const SymbolicExpr = Types.SymbolicExpr;
 
@@ -164,7 +165,7 @@ pub const SharedContext = struct {
     /// the plan that meets it again is the same node, which emission writes
     /// once. Plans live on `allocator`, so they outlive the map. Empty at
     /// construction, so the by-value copy in `Context.init` is safe.
-    transparent_plans: std.AutoHashMapUnmanaged(DefCacheKey, *const Types.ConversionPlan) = .empty,
+    transparent_plans: PackedKeyMap(DefCacheKey, *const Types.ConversionPlan) = .empty,
     /// A meta in an actual expression matches any template part and fixes
     /// nothing (`transparent_match.holeyActual`): for a holey proof line, and
     /// for a goal read for the hints it gives inline minors. Off everywhere
@@ -398,7 +399,7 @@ pub const SharedContext = struct {
         };
     }
 
-    fn assertCacheIdentity(self: *const SharedContext) void {
+    pub fn assertCacheIdentity(self: *const SharedContext) void {
         const registry_addr: usize = if (self.registry) |registry|
             @intFromPtr(registry)
         else

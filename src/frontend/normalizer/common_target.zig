@@ -40,10 +40,19 @@ fn buildCommonTargetInside(
 ) anyerror!?CommonTargetResult {
     if (lhs == rhs) return sameTarget(lhs);
     const pair = CommonTargetPair{
-        .enclosing_head = enclosing_head,
         .lhs = lhs,
         .rhs = rhs,
+        .enclosing_head = enclosing_head orelse 0,
+        .enclosed = enclosing_head != null,
     };
+    // A proof-free common target holds no line, so the theorem keeps it for
+    // every such engine.
+    if (Support.sharesTheoremMemos(self)) {
+        if (self.theorem.common_targets.get(pair)) |found| return found;
+        const result = try buildDistinctCommonTarget(self, enclosing_head, lhs, rhs);
+        try self.theorem.common_targets.put(self.theorem.allocator, pair, result);
+        return result;
+    }
     if (self.common_target_misses.contains(pair)) return null;
     const result = try buildDistinctCommonTarget(self, enclosing_head, lhs, rhs);
     if (result == null) try self.common_target_misses.put(self.allocator, pair, {});
@@ -62,7 +71,7 @@ fn buildDistinctCommonTarget(
         // bags of it (the combiner falls back to the sort's) and be paired
         // here once more, without end.
         if (acui.head_term_id != enclosing_head) {
-            if (try Acui.buildAcuiCommonTarget(self, lhs, rhs)) |result| {
+            if (try Acui.buildAcuiCommonTarget(self, acui, lhs, rhs)) |result| {
                 return result;
             }
             // Two bags of a commutative combiner have just been compared
