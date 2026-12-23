@@ -382,26 +382,35 @@ fn Mover(comptime Engine: type) type {
 
         /// `lhs` = `rhs`, two bags holding the same members. A side whose
         /// two parts already hold the parts of the other is matched part
-        /// for part; otherwise `rhs` is regrouped to end in a single member
-        /// (and `lhs` too when that member lies deep in its right spine),
-        /// and the last member of `rhs` is moved to the end of `lhs`, or
-        /// the last member of `lhs` into its place in `rhs`, whichever is
-        /// out of place, and the rest matched.
+        /// for part, and an `lhs` whose two parts each hold all of `rhs` is
+        /// matched to `rhs` twice over. Otherwise `rhs` is regrouped to end
+        /// in a single member (and `lhs` too when that member lies deep in
+        /// its right spine), and the last member of `rhs` is moved to the
+        /// end of `lhs`, or the last member of `lhs` into its place in
+        /// `rhs`, whichever is out of place, and the rest matched.
         fn permute(self: *Self, lhs: ExprId, rhs: ExprId) anyerror!?usize {
             if (lhs == rhs) return null;
-            const rhs_parts = self.split(rhs) orelse {
-                return try self.contract(lhs, rhs);
-            };
             if (self.split(lhs)) |lhs_parts| {
-                if (try self.sameMembers(lhs_parts[0], rhs_parts[0]) and
-                    try self.sameMembers(lhs_parts[1], rhs_parts[1]))
+                if (self.split(rhs)) |rhs_parts| {
+                    if (try self.sameMembers(lhs_parts[0], rhs_parts[0]) and
+                        try self.sameMembers(lhs_parts[1], rhs_parts[1]))
+                    {
+                        return try self.congruence(lhs_parts, rhs_parts, .{
+                            try self.permute(lhs_parts[0], rhs_parts[0]),
+                            try self.permute(lhs_parts[1], rhs_parts[1]),
+                        });
+                    }
+                }
+                if (self.merges() and
+                    try self.sameMembers(lhs_parts[0], rhs) and
+                    try self.sameMembers(lhs_parts[1], rhs))
                 {
-                    return try self.congruence(lhs_parts, rhs_parts, .{
-                        try self.permute(lhs_parts[0], rhs_parts[0]),
-                        try self.permute(lhs_parts[1], rhs_parts[1]),
-                    });
+                    return try self.contract(lhs, lhs_parts, rhs);
                 }
             }
+            // Unless `lhs` repeats it, a single member equals only itself.
+            const rhs_parts = self.split(rhs) orelse
+                return error.MissingStructuralMetadata;
             const front = rhs_parts[0];
             if (self.split(rhs_parts[1])) |back| {
                 // `front ; (b ; c)` read as `(front ; b) ; c`, so that its
@@ -568,23 +577,21 @@ fn Mover(comptime Engine: type) type {
             }
         }
 
-        /// `bag` = `member`, a bag whose members are all `member`.
-        fn contract(self: *Self, bag: ExprId, member: ExprId) anyerror!?usize {
-            if (bag == member) return null;
-            const parts = self.split(bag) orelse
-                return error.MissingStructuralMetadata;
-            const doubled = try self.join(member, member);
+        /// `bag` = `whole`, where each of the two `parts` of `bag` holds the
+        /// members of `whole`: each is matched to it, and the two merge.
+        fn contract(self: *Self, bag: ExprId, parts: [2]ExprId, whole: ExprId) anyerror!?usize {
+            const doubled = try self.join(whole, whole);
             return try self.compose(
                 bag,
                 doubled,
-                member,
-                try self.congruence(parts, .{ member, member }, .{
-                    try self.contract(parts[0], member),
-                    try self.contract(parts[1], member),
+                whole,
+                try self.congruence(parts, .{ whole, whole }, .{
+                    try self.permute(parts[0], whole),
+                    try self.permute(parts[1], whole),
                 }),
                 try ProofEmit.emitIdem(
                     self.engine,
-                    member,
+                    whole,
                     self.relation,
                     self.acui,
                 ),
