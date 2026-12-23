@@ -1,6 +1,6 @@
 const std = @import("std");
 const ArenaAllocator = @import("./arena_allocator.zig").ArenaAllocator;
-const parse = @import("../trusted/parse.zig");
+const parse = @import("./parse.zig");
 const ExprMod = @import("./expr.zig");
 const text_util = @import("./text_util.zig");
 
@@ -53,7 +53,7 @@ const Out = struct {
 /// Classification of one expression node, returned by a view adapter's
 /// `nodeInfo`. Generic over the adapter's node-handle type so the printer can
 /// serve any expression representation (the frontend interner's `ExprId`, the
-/// trusted pointer-based `Expr`, a test mock, …).
+/// parser's pointer-based `Expr`, a test mock, …).
 pub fn NodeInfo(comptime NodeT: type) type {
     return union(enum) {
         /// A leaf already resolved to its printable name (variable, placeholder,
@@ -78,7 +78,7 @@ pub fn NodeInfo(comptime NodeT: type) type {
 /// elides coercions (printing their argument transparently).
 ///
 /// `notation` is a notation provider exposing `notationForTerm(term_id)
-/// ?parse.Notation` and `isCoercionTerm(term_id) bool` (the trusted
+/// ?parse.Notation` and `isCoercionTerm(term_id) bool` (the
 /// `MM0Parser` satisfies this). `view` is an adapter exposing `pub const Node`,
 /// `nodeInfo(node) NodeInfo(Node)`, and `termName(term_id) ?[]const u8`. When
 /// the adapter lives in another file, those methods must be `pub`.

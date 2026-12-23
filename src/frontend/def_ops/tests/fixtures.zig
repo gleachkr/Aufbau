@@ -8,7 +8,7 @@ const BindingSeed = @import("../types.zig").BindingSeed;
 const ArgInfo = @import("../../parse_recovery.zig").ArgInfo;
 const AssertionStmt = @import("../../parse_recovery.zig").AssertionStmt;
 const MM0Parser = @import("../../parse_recovery.zig").MM0Parser;
-const Expr = @import("../../../trusted/expressions.zig").Expr;
+const Expr = @import("../../parsed_expr.zig").Expr;
 
 pub const SessionWitnessFixture = struct {
     // Heap-allocated so the `arena.allocator()` values captured by the

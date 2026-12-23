@@ -8,10 +8,13 @@ This file records notable user-facing changes to Aufbau. The project follows
 ### Changed
 
 - Compiling a large development takes much less time and memory. The Lean0
-  library (964,000 proof lines) compiles in 53 s instead of 131 s and in
-  3.3 GB instead of 4.7 GB. Part of that undoes a slowdown of 0.0.22, which
-  counted the members of every context again for each way of reading a line
-  that inference had not settled.
+  library (964,000 proof lines) compiles in about 50 s instead of 131 s and
+  in 3.3 GB instead of 4.7 GB. Part of that undoes a slowdown of 0.0.22,
+  which counted the members of every context again for each way of reading a
+  line that inference had not settled.
+- The compiler and the verifier no longer share an MM0 parser. The
+  verifier's is two fifths smaller, with only what checking a file against
+  its proof needs, and the compiler's reads what a proof repeats once.
 - Compiled proofs are smaller, the Lean0 library's by 14%. A context joined
   to a copy of itself is merged in one step rather than member by member,
   each use of a statement refers to its first proof even where a later proof

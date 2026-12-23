@@ -10,7 +10,7 @@ const StmtCmd = @import("../../../trusted/proof.zig").StmtCmd;
 const CheckedLine = @import("../../checked_ir.zig").CheckedLine;
 const Metadata = @import("../metadata.zig");
 const Sort = @import("../../../trusted/sorts.zig").Sort;
-const Expr = @import("../../../trusted/expressions.zig").Expr;
+const Expr = @import("../../parsed_expr.zig").Expr;
 const ArgInfo = @import("../../parse_recovery.zig").ArgInfo;
 const boundArgDepsToBinderDeps =
     @import("../../parse_recovery.zig").boundArgDepsToBinderDeps;

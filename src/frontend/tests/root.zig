@@ -3,7 +3,7 @@ const mm0 = @import("mm0");
 
 const FrontendEnv = mm0.Frontend.Env;
 const FrontendExpr = mm0.Frontend.Expr;
-const Expr = mm0.Expr;
+const Expr = mm0.Frontend.ParsedExpr;
 const MathSpan = mm0.MathSpan;
 const MM0Parser = mm0.MM0Parser;
 const ProofScript = mm0.ProofScript;
@@ -2319,6 +2319,104 @@ test "MM0 parser recovery skips semicolons inside quoted strings" {
     switch (stmt) {
         .assertion => |assert_stmt| {
             try std.testing.expectEqualStrings("good", assert_stmt.name);
+        },
+        else => return error.UnexpectedStatementKind,
+    }
+}
+
+test "MM0 parser treats parenthesized dot binders as bound dummies" {
+    const src =
+        \\sort nat;
+        \\provable sort wff;
+        \\term all {x: nat} (p: wff x): wff;
+        \\prefix all: $A.$ prec 41;
+        \\def subset (p: wff) (.x: nat): wff = $ A. x p $;
+    ;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var parser = MM0Parser.init(src, arena.allocator());
+    _ = (try parser.next()).?;
+    _ = (try parser.next()).?;
+    _ = (try parser.next()).?;
+    const stmt = (try parser.next()).?;
+
+    switch (stmt) {
+        .term => |term_stmt| {
+            try std.testing.expectEqualStrings("subset", term_stmt.name);
+            try std.testing.expectEqual(@as(usize, 1), term_stmt.args.len);
+            try std.testing.expectEqual(@as(usize, 1), term_stmt.dummy_args.len);
+            try std.testing.expect(term_stmt.dummy_args[0].bound);
+            try std.testing.expectEqual(
+                @as(u55, 1),
+                term_stmt.dummy_args[0].deps,
+            );
+            try std.testing.expect(term_stmt.dummy_exprs[0].bound());
+            try std.testing.expectEqual(
+                @as(u55, 1),
+                term_stmt.dummy_exprs[0].deps(),
+            );
+            try std.testing.expectEqual(@as(u55, 0), term_stmt.args[0].deps);
+
+            const body = term_stmt.body orelse return error.ExpectedDefinitionBody;
+            switch (body.*) {
+                .term => |app| {
+                    try std.testing.expectEqual(@as(usize, 2), app.args.len);
+                    try std.testing.expect(
+                        app.args[0] == term_stmt.dummy_exprs[0],
+                    );
+                    try std.testing.expect(app.args[0].bound());
+                },
+                else => return error.ExpectedTermApp,
+            }
+        },
+        else => return error.UnexpectedStatementKind,
+    }
+}
+
+test "MM0 parser registers nothing from a statement with a tab" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var parser = MM0Parser.init("provable sort wff;\nterm\tt: wff;\n", arena.allocator());
+    _ = (try parser.next()).?;
+    try std.testing.expectError(error.IllegalWhitespace, parser.next());
+    try std.testing.expect(parser.lookupTermId("t") == null);
+}
+
+test "MM0 parser preserves binder names and assertion kind" {
+    const src =
+        \\provable sort wff;
+        \\term pair (left _: wff) {x: wff}: wff;
+        \\theorem thm (a _: wff) {x: wff}: $ a $;
+    ;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var parser = MM0Parser.init(src, arena.allocator());
+    _ = (try parser.next()).?;
+
+    const term_stmt = (try parser.next()).?;
+    switch (term_stmt) {
+        .term => |term| {
+            try std.testing.expectEqual(@as(usize, 3), term.arg_names.len);
+            try std.testing.expectEqualStrings("left", term.arg_names[0].?);
+            try std.testing.expect(term.arg_names[1] == null);
+            try std.testing.expectEqualStrings("x", term.arg_names[2].?);
+        },
+        else => return error.UnexpectedStatementKind,
+    }
+
+    const assertion_stmt = (try parser.next()).?;
+    switch (assertion_stmt) {
+        .assertion => |assertion| {
+            try std.testing.expectEqual(@as(usize, 3), assertion.arg_names.len);
+            try std.testing.expectEqualStrings("a", assertion.arg_names[0].?);
+            try std.testing.expect(assertion.arg_names[1] == null);
+            try std.testing.expectEqualStrings("x", assertion.arg_names[2].?);
+            try std.testing.expect(assertion.kind == .theorem);
         },
         else => return error.UnexpectedStatementKind,
     }

@@ -30,13 +30,14 @@
 //! on are.
 
 const std = @import("std");
-const ExprModule = @import("../../../trusted/expressions.zig");
+const ExprModule = @import("../../parsed_expr.zig");
 const Expr = ExprModule.Expr;
 const ExprId = @import("../../expr.zig").ExprId;
 const TheoremContext = @import("../../expr.zig").TheoremContext;
 const GlobalEnv = @import("../../env.zig").GlobalEnv;
 const RuleDecl = @import("../../env.zig").RuleDecl;
 const MM0Parser = @import("../../parse_recovery.zig").MM0Parser;
+const MathReader = @import("../../parse_recovery.zig").MathReader;
 const RewriteRegistry = @import("../../rewrite_registry.zig").RewriteRegistry;
 const RewriteRule = @import("../../rewrite_registry.zig").RewriteRule;
 const TemplateExpr = @import("../../rules.zig").TemplateExpr;
@@ -445,10 +446,12 @@ const Solver = struct {
         // earlier line.
         var holey: std.StringHashMapUnmanaged(void) = .empty;
         defer holey.deinit(allocator);
+        var reader = MathReader.init(allocator);
+        defer reader.deinit();
         var any = false;
         for (lines) |line| {
             const places = self.bound_places.count();
-            if (try self.readStatement(line)) {
+            if (try self.readStatement(line, &reader)) {
                 try holey.put(allocator, line.label, {});
                 any = true;
             }
@@ -493,8 +496,8 @@ const Solver = struct {
     /// holes reads the same wherever the block repeats it: nothing declares
     /// notation inside a block, and reading it once gave the theorem every
     /// variable it names. (Each hole is its own, so a text with one is read
-    /// afresh.)
-    fn readStatement(self: *Solver, line: ProofLine) !bool {
+    /// afresh.) For parts of a text, `reader` sees to the same.
+    fn readStatement(self: *Solver, line: ProofLine, reader: *MathReader) !bool {
         const theory = self.inputs.theory;
         const allocator = self.inputs.allocator;
         if (self.concrete_texts.get(line.assertion.text)) |expr| {
@@ -502,7 +505,8 @@ const Solver = struct {
             try self.statements.put(allocator, line.label, expr);
             return false;
         }
-        const parsed = Holes.parseAssertion(
+        const parsed = Holes.parseAssertionWith(
+            reader,
             &theory.parser,
             self.inputs.theorem,
             self.inputs.theorem_vars,
@@ -681,18 +685,17 @@ const Solver = struct {
             // As the walk does: an `@vars` token the text names becomes
             // its theorem-local dummy.
             const value = blk: {
-                try CompilerVars.ensureMathTextVars(
+                var reader = MathReader.init(allocator);
+                defer reader.deinit();
+                try CompilerVars.readMath(
                     &theory.parser,
                     self.inputs.theorem,
                     self.inputs.theorem_vars,
                     &theory.sort_vars,
+                    &reader,
                     binding.formula.text,
                 );
-                break :blk theory.parser.parseHoleyArgText(
-                    binding.formula.text,
-                    self.inputs.theorem_vars,
-                    rule.args[idx],
-                );
+                break :blk theory.parser.parseHoleyArg(&reader, self.inputs.theorem_vars, rule.args[idx]);
             } catch |err| switch (err) {
                 error.OutOfMemory => return err,
                 else => continue,

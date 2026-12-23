@@ -8,7 +8,8 @@ const GlobalEnv = @import("../../env.zig").GlobalEnv;
 const RuleDecl = @import("../../env.zig").RuleDecl;
 const AssertionStmt = @import("../../parse_recovery.zig").AssertionStmt;
 const MM0Parser = @import("../../parse_recovery.zig").MM0Parser;
-const ExprModule = @import("../../../trusted/expressions.zig");
+const MathReader = @import("../../parse_recovery.zig").MathReader;
+const ExprModule = @import("../../parsed_expr.zig");
 const Expr = ExprModule.Expr;
 const SourceSpan = ExprModule.SourceSpan;
 const ProofScript = @import("../../proof_script.zig");
@@ -1145,18 +1146,17 @@ pub fn parseBindings(
         }
 
         const expr = blk: {
-            try CompilerVars.ensureMathTextVars(
+            var reader = MathReader.init(allocator);
+            defer reader.deinit();
+            try CompilerVars.readMath(
                 parser,
                 theorem,
                 theorem_vars,
                 sort_vars,
+                &reader,
                 binding.formula.text,
             );
-            break :blk parser.parseHoleyArgText(
-                binding.formula.text,
-                theorem_vars,
-                rule.args[arg_index],
-            );
+            break :blk parser.parseHoleyArg(&reader, theorem_vars, rule.args[arg_index]);
         } catch |err| {
             var diag = CompilerDiag.proofMathParseDiagnostic(
                 parser,

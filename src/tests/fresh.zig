@@ -7,7 +7,7 @@ const FrontendExpr = @import("../frontend/expr.zig");
 const DerivedBinding =
     @import("../frontend/derived_bindings.zig").DerivedBinding;
 const DefOps = @import("../frontend/def_ops.zig");
-const Expr = @import("../trusted/expressions.zig").Expr;
+const Expr = @import("../frontend/parsed_expr.zig").Expr;
 const ArgInfo = @import("../frontend/parse_recovery.zig").ArgInfo;
 const TemplateExpr = @import("../frontend/rules.zig").TemplateExpr;
 const AssertionStmt = @import("../frontend/parse_recovery.zig").AssertionStmt;

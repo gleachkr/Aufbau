@@ -49,8 +49,8 @@ The three WASM executables use an explicit 8 MiB shadow stack.
 `src/lib.zig` is the public surface for the reusable module. It exports:
 
 - trusted types such as `Mmb`, `CrossChecker`, and `Verifier`
-- `MM0Parser`, which is the frontend recovery/annotation wrapper, not the
-  bare trusted parser used by `CrossChecker`
+- `MM0Parser`, which is the compiler's parser, not the trusted one that
+  `CrossChecker` uses
 - the `Compiler` frontend
 - `VerificationSession` and `verifyPair` convenience helpers
 - a few grouped frontend helper namespaces used by tests and tools
@@ -201,10 +201,10 @@ Compiler data models and theorem-local state:
 - `checked_ir.zig`
 - `compiler/vars.zig`
 
-`surface_expr.zig` provides helpers for the surface `Expr` tree that
-sits between the trusted parser and the theorem-local interner. The
-surface `Expr` includes a `.hole` leaf used by proof-side holes; helpers
-here detect holes, recover the source span of the first occurrence, and
+`surface_expr.zig` provides helpers for the surface `Expr` tree
+(`parsed_expr.zig`) that sits between the compiler's parser and the
+theorem-local interner. The surface `Expr` includes a `.hole` leaf used by
+proof-side holes; helpers here detect holes, recover the source span of the first occurrence, and
 lower structural ACUI holes to unit terms when an enclosing combiner is
 in scope.
 
@@ -279,7 +279,9 @@ Definition-aware matching and normalization support:
 
 Parsing, output, and debug helpers:
 
+- `parse.zig`, `math_reader.zig` and `parsed_expr.zig`
 - `parse_recovery.zig`
+- `parse_agreement.zig`
 - `proof_script.zig`
 - `compiler/mmb_writer.zig`
 - `view_trace.zig`
@@ -298,8 +300,9 @@ reuses what it frees, and `deinit` releases whatever is still live. A free
 must name the allocator, length and alignment the block was allocated with;
 safe builds check this.
 
-`parse_recovery.zig` is the frontend's facade over the trusted MM0
-parser: it re-exports the core statement types, collects annotations,
+`parse.zig` is the compiler's MM0 parser (see "Two MM0 parsers").
+`parse_recovery.zig` is its facade for the rest of the frontend: it
+re-exports the core statement types, collects annotations,
 carries diagnostic span/name overrides, and adds the wrapper-level
 parse errors (fillers, local defs) that the diagnostic catalog is
 checked to cover at compile time.
@@ -414,23 +417,40 @@ alignment.
 
 ### Trusted MM0 parser
 
-`src/trusted/parse.zig` parses `.mm0` files and also parses math strings
-using the notation environment defined by the file.
+`src/trusted/parse.zig` parses `.mm0` files, math strings included, for
+the cross-checker, its only user. It keeps no more than that needs: no
+source positions, no binder names beyond the statement being parsed, no
+notation lookups, and a bare error code when it fails. Its expression
+trees (`src/trusted/expressions.zig`) are built of `.variable` and `.term`
+nodes.
 
-This parser is reused in several places:
+### Two MM0 parsers
 
-- MM0 / MMB cross-checking
-- compiler frontend processing
-- theorem-local parsing of proof-line assertions and explicit bindings
-- metadata parsing that reuses MM0 syntax, such as view signatures
+The compiler has a parser of its own, `src/frontend/parse.zig`, outside
+the trust boundary. It reads `.mm0` files as the trusted one does, and
+also:
 
-The parser produces ordinary expression trees using `Expr` nodes in
-`src/trusted/expressions.zig`. `Expr` has three leaf shapes:
-`.variable`, `.term`, and `.hole`. `.hole` is populated only by the
-proof-side hole-aware parse entry point and only when the enclosing
-sort has a registered `@hole` token; it carries the sort and the
-source span of the token. Ordinary parse paths used by `.mm0` files
-never produce `.hole` leaves.
+- proof-line assertions and explicit bindings
+- metadata that reuses MM0 syntax, such as view signatures
+
+It carries what only the compiler needs: error positions, binder names,
+notation lookups for printing, and holes. Its trees
+(`src/frontend/parsed_expr.zig`) add a `.hole` leaf, which only the
+proof-side entry points produce, for the tokens of `@hole` and `@unknown`.
+
+It is also built for speed on proofs, whose lines repeat each other. A
+`MathReader` (`math_reader.zig`) cuts a text into tokens, and may be kept
+for all texts of a proof block. What a token means is then looked up once,
+and a parenthesized group without holes is parsed, and interned, once.
+
+A proof is compiled against what the compiler's parser reads and verified
+against what the trusted one does. If they differed the verifier would
+reject the proof, so a difference is a bug but no soundness hole.
+`parse_agreement.zig` steps both through one file and compares every
+statement and the first error; the trusted parser's unit tests and the
+`parsers` fuzz target read their input that way. The two share only plain
+data types and `trusted/parse.zig`'s error set. A change to the MM0
+language is made in both.
 
 ### Trusted MM0 / MMB cross-checker
 
@@ -560,7 +580,7 @@ they must be eliminated before checked IR or MMB emission.
 `TheoremContext` also owns theorem-local dummy allocation,
 placeholder allocation, parser-variable mapping, hypothesis interning,
 and template instantiation / matching. That makes it the main bridge
-between trusted parser trees and frontend proof elaboration.
+between parsed trees and frontend proof elaboration.
 
 ### Pipeline orchestration
 

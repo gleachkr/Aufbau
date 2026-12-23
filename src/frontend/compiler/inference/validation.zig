@@ -243,7 +243,7 @@ fn depViolationDetail(
 }
 
 pub const NameExprMap = std.StringHashMap(
-    *const @import("../../../trusted/expressions.zig").Expr,
+    *const @import("../../parsed_expr.zig").Expr,
 );
 
 pub const dep_violation_text_buf_len = 512;

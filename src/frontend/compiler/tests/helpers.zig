@@ -12,7 +12,7 @@ pub const FrontendEnv = mm0.Frontend.Env;
 
 pub const FrontendExpr = mm0.Frontend.Expr;
 
-pub const Expr = mm0.Expr;
+pub const Expr = mm0.Frontend.ParsedExpr;
 
 pub const CompilerInference = mm0.CompilerSupport.Inference;
 

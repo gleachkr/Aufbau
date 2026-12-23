@@ -7,7 +7,7 @@ const ExprMod = @import("../expr.zig");
 const Parser = @import("../parse_recovery.zig");
 const RewriteRegistry = @import("../rewrite_registry.zig").RewriteRegistry;
 const TemplateExpr = @import("../rules.zig").TemplateExpr;
-const TrustedExpr = @import("../../trusted/expressions.zig").Expr;
+const ParsedExpr = @import("../parsed_expr.zig").Expr;
 
 const ArgInfo = Parser.ArgInfo;
 const ExprId = ExprMod.ExprId;
@@ -106,7 +106,7 @@ pub const Builder = struct {
 
     pub fn fromSurfaceExpr(
         self: *const Builder,
-        expr: *const TrustedExpr,
+        expr: *const ParsedExpr,
     ) !clipper.ShapeNode {
         var acui_sorts = try self.acuiSorts();
         defer acui_sorts.deinit(self.allocator);
@@ -184,7 +184,7 @@ pub const Builder = struct {
 
     fn surfaceShape(
         self: *const Builder,
-        expr: *const TrustedExpr,
+        expr: *const ParsedExpr,
         state: *State,
     ) anyerror!clipper.ShapeNode {
         const sort_id: clipper.SortId = expr.sort();
@@ -471,7 +471,7 @@ const FrameArgs = union(enum) {
     // Templates written in `frame`, e.g. a def application in a def body.
     template: struct { args: []const TemplateExpr, frame: *const Frame },
     expr: struct { args: []const ExprId, theorem: *const TheoremContext },
-    surface: []const *const TrustedExpr,
+    surface: []const *const ParsedExpr,
 
     fn len(self: FrameArgs) usize {
         return switch (self) {
@@ -911,11 +911,11 @@ test "shape emits holey surface expressions" {
     var env = GlobalEnv.init(allocator);
     try populateEnv(&env, allocator);
 
-    const hole = try allocator.create(TrustedExpr);
+    const hole = try allocator.create(ParsedExpr);
     hole.* = .{ .hole = .{ .sort = @intCast(s_obj), .token = "_" } };
-    const p_args = try allocator.alloc(*const TrustedExpr, 1);
+    const p_args = try allocator.alloc(*const ParsedExpr, 1);
     p_args[0] = hole;
-    const p_expr = try allocator.create(TrustedExpr);
+    const p_expr = try allocator.create(ParsedExpr);
     p_expr.* = .{ .term = .{
         .sort = @intCast(s_wff),
         .deps = 0,
@@ -968,11 +968,11 @@ test "shape resolves a holey goal's nested definitions in their own scope" {
     } }));
     const t_outer: u32 = @intCast(env.terms.items.len - 1);
 
-    const a_expr = try allocator.create(TrustedExpr);
+    const a_expr = try allocator.create(ParsedExpr);
     a_expr.* = .{ .term = .{ .sort = @intCast(s_obj), .deps = 0, .id = t_a, .args = &.{} } };
-    const goal_args = try allocator.alloc(*const TrustedExpr, 1);
+    const goal_args = try allocator.alloc(*const ParsedExpr, 1);
     goal_args[0] = a_expr;
-    const goal = try allocator.create(TrustedExpr);
+    const goal = try allocator.create(ParsedExpr);
     goal.* = .{ .term = .{
         .sort = @intCast(s_wff),
         .deps = 0,

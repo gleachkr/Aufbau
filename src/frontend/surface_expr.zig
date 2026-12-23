@@ -1,6 +1,6 @@
 const std = @import("std");
 
-const ExprModule = @import("../trusted/expressions.zig");
+const ExprModule = @import("./parsed_expr.zig");
 const Expr = ExprModule.Expr;
 const SourceSpan = ExprModule.SourceSpan;
 const MM0Parser = @import("parse_recovery.zig").MM0Parser;

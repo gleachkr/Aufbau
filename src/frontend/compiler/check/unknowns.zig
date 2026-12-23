@@ -10,7 +10,7 @@
 //! or an ACUI retry that fills a name and is then abandoned binds nothing.
 
 const std = @import("std");
-const ExprModule = @import("../../../trusted/expressions.zig");
+const ExprModule = @import("../../parsed_expr.zig");
 const Expr = ExprModule.Expr;
 const ExprId = @import("../../expr.zig").ExprId;
 const PlaceholderId = @import("../../expr.zig").PlaceholderId;

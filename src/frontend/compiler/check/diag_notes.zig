@@ -4,7 +4,7 @@ const TheoremContext = @import("../../expr.zig").TheoremContext;
 const GlobalEnv = @import("../../env.zig").GlobalEnv;
 const RuleDecl = @import("../../env.zig").RuleDecl;
 const AssertionStmt = @import("../../parse_recovery.zig").AssertionStmt;
-const ExprModule = @import("../../../trusted/expressions.zig");
+const ExprModule = @import("../../parsed_expr.zig");
 const Expr = ExprModule.Expr;
 const SourceSpan = ExprModule.SourceSpan;
 const Span = @import("../../proof_script.zig").Span;
@@ -29,7 +29,7 @@ const ArgInfo = @import("../../parse_recovery.zig").ArgInfo;
 /// gets a note naming the sort it actually has: re-parse it with no target
 /// sort and report the root sort of the result. When even the sort-agnostic
 /// parse fails, the mismatch sits inside the expression (a term argument of
-/// the wrong sort) and the note says so instead — the trusted parser records
+/// the wrong sort) and the note says so instead — the parser records
 /// no position for argument coercions, so no tighter span is available.
 /// `expected` carries the binder's ArgInfo, or null when the target is the
 /// provable-sort slot (line assertions). Sort names are parser/env-owned,

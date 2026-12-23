@@ -2,7 +2,7 @@
 //!
 //! `import` is not part of MM0 (mm0-c never sees it); mm0-rs resolves it by
 //! textual inclusion (`mm0-rs join`). This module reproduces those
-//! semantics in the frontend so the trusted parser keeps seeing a single
+//! semantics in the frontend so the parsers keep seeing a single
 //! source string:
 //!
 //! - imports are resolved relative to the importing file, depth first, in

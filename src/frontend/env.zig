@@ -2,7 +2,7 @@ const std = @import("std");
 const ArgInfo = @import("parse_recovery.zig").ArgInfo;
 const AssertionKind = @import("parse_recovery.zig").AssertionKind;
 const AssertionStmt = @import("parse_recovery.zig").AssertionStmt;
-const Expr = @import("../trusted/expressions.zig").Expr;
+const Expr = @import("./parsed_expr.zig").Expr;
 const MM0Stmt = @import("parse_recovery.zig").MM0Stmt;
 const SortStmt = @import("parse_recovery.zig").SortStmt;
 const TermStmt = @import("parse_recovery.zig").TermStmt;
@@ -36,7 +36,7 @@ pub const TermDecl = struct {
     available: bool = true,
 };
 
-/// A declared coercion edge, mirrored from the trusted parser. The parser
+/// A declared coercion edge, mirrored from the parser. The parser
 /// consumes `coercion` statements silently (they are notation-layer), so the
 /// frontend re-derives src/dst from the coercion term's own signature.
 pub const CoercionDecl = struct {

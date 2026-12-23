@@ -1,7 +1,7 @@
 const std = @import("std");
-const Expr = @import("../trusted/expressions.zig").Expr;
+const Expr = @import("./parsed_expr.zig").Expr;
 const ExprId = @import("./expr.zig").ExprId;
-const ArgInfo = @import("../trusted/parse.zig").ArgInfo;
+const ArgInfo = @import("./parse.zig").ArgInfo;
 
 pub const TemplateExpr = union(enum) {
     binder: usize,

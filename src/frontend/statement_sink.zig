@@ -56,7 +56,7 @@ pub const StatementSink = struct {
     }
 
     /// Snapshot `env` using `parser`'s notation (any provider exposing
-    /// `notationForTerm`/`isCoercionTerm` — the trusted parser or the
+    /// `notationForTerm`/`isCoercionTerm` — the core parser or the
     /// recovery wrapper). Never fails the pipeline: on allocation failure
     /// the sink is simply left empty.
     pub fn capture(

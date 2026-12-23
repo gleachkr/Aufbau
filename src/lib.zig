@@ -47,9 +47,15 @@ pub const allocRender = @import("./frontend/text_util.zig").allocRender;
 /// Test support: reads `tests/proof_cases/<stem>.<ext>`.
 pub const readProofCase =
     @import("./frontend/tactic/fixture.zig").readProofCase;
+/// Test support: the trusted MM0 parser and the compiler's in lockstep.
+pub const ParserPair = @import("./frontend/parse_agreement.zig").ParserPair;
+pub const checkSharedReader =
+    @import("./frontend/parse_agreement.zig").checkSharedReader;
 pub const Frontend = struct {
     pub const Env = @import("./frontend/env.zig");
     pub const Expr = @import("./frontend/expr.zig");
+    /// The tree the compiler's MM0 parser builds.
+    pub const ParsedExpr = @import("./frontend/parsed_expr.zig").Expr;
     pub const LspIndex = @import("./frontend/lsp/index.zig");
 };
 
@@ -77,13 +83,13 @@ pub const Expr = @import("./trusted/expressions.zig").Expr;
 pub const Header = @import("./trusted/headers.zig").Header;
 pub const MAGIC = @import("./trusted/headers.zig").MAGIC;
 pub const Heap = @import("./trusted/heap.zig").Heap;
-pub const MathSpan = @import("./trusted/parse.zig").MathSpan;
+pub const MathSpan = @import("./frontend/parse.zig").MathSpan;
 pub const ArgInfo = @import("./trusted/parse.zig").ArgInfo;
 pub const AssertionKind = @import("./trusted/parse.zig").AssertionKind;
 pub const binderDepsToBoundArgDeps =
     @import("./trusted/parse.zig").binderDepsToBoundArgDeps;
 pub const boundArgDepsToBinderDeps =
-    @import("./trusted/parse.zig").boundArgDepsToBinderDeps;
+    @import("./frontend/parse.zig").boundArgDepsToBinderDeps;
 pub const MM0Parser = @import("./frontend/parse_recovery.zig").MM0Parser;
 pub const Mmb = @import("./trusted/mmb.zig").Mmb;
 pub const Index = @import("./trusted/mmb.zig").Index;

@@ -8,7 +8,7 @@ const std = @import("std");
 const DefOps = @import("../../def_ops.zig");
 const FrontendEnv = @import("../../env.zig");
 const FrontendExpr = @import("../../expr.zig");
-const Expr = @import("../../../trusted/expressions.zig").Expr;
+const Expr = @import("../../parsed_expr.zig").Expr;
 const MM0Parser = @import("../../parse_recovery.zig").MM0Parser;
 const ExprId = FrontendExpr.ExprId;
 

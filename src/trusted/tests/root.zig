@@ -3,16 +3,15 @@ const mm0 = @import("mm0");
 
 const Arg = mm0.Arg;
 const Compiler = mm0.Compiler;
-const FrontendEnv = mm0.Frontend.Env;
-const FrontendExpr = mm0.Frontend.Expr;
 const Expr = mm0.Expr;
 const Header = mm0.Header;
 const MAGIC = mm0.MAGIC;
 const Heap = mm0.Heap;
-const MM0Parser = mm0.MM0Parser;
+/// Every parser test here checks both MM0 parsers, the trusted one and the
+/// compiler's, and that they agree.
+const ParserPair = mm0.ParserPair;
 const Mmb = mm0.Mmb;
 const DefOps = mm0.DefOps;
-const CompilerInference = mm0.CompilerSupport.Inference;
 const CrossChecker = mm0.CrossChecker;
 const Proof = mm0.Proof;
 const ProofScript = mm0.ProofScript;
@@ -468,7 +467,7 @@ test "MM0 parser parses sort modifiers" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    var parser = MM0Parser.init(src, arena.allocator());
+    var parser = ParserPair.init(src, arena.allocator());
     const stmt = (try parser.next()).?;
 
     switch (stmt) {
@@ -509,7 +508,7 @@ fn parseNestedAxiom(
     for (0..depth) |_| try src.appendSlice(allocator, close);
     try src.appendSlice(allocator, " $;\n");
 
-    var parser = MM0Parser.init(src.items, allocator);
+    var parser = ParserPair.init(src.items, allocator);
     while (try parser.next()) |_| {}
 }
 
@@ -541,7 +540,7 @@ test "MM0 parser handles binders and dependencies" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    var parser = MM0Parser.init(src, arena.allocator());
+    var parser = ParserPair.init(src, arena.allocator());
     _ = (try parser.next()).?;
     const stmt = (try parser.next()).?;
 
@@ -565,57 +564,6 @@ test "MM0 parser handles binders and dependencies" {
     }
 }
 
-test "MM0 parser treats parenthesized dot binders as bound dummies" {
-    const src =
-        \\sort nat;
-        \\provable sort wff;
-        \\term all {x: nat} (p: wff x): wff;
-        \\prefix all: $A.$ prec 41;
-        \\def subset (p: wff) (.x: nat): wff = $ A. x p $;
-    ;
-
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-
-    var parser = MM0Parser.init(src, arena.allocator());
-    _ = (try parser.next()).?;
-    _ = (try parser.next()).?;
-    _ = (try parser.next()).?;
-    const stmt = (try parser.next()).?;
-
-    switch (stmt) {
-        .term => |term_stmt| {
-            try std.testing.expectEqualStrings("subset", term_stmt.name);
-            try std.testing.expectEqual(@as(usize, 1), term_stmt.args.len);
-            try std.testing.expectEqual(@as(usize, 1), term_stmt.dummy_args.len);
-            try std.testing.expect(term_stmt.dummy_args[0].bound);
-            try std.testing.expectEqual(
-                @as(u55, 1),
-                term_stmt.dummy_args[0].deps,
-            );
-            try std.testing.expect(term_stmt.dummy_exprs[0].bound());
-            try std.testing.expectEqual(
-                @as(u55, 1),
-                term_stmt.dummy_exprs[0].deps(),
-            );
-            try std.testing.expectEqual(@as(u55, 0), term_stmt.args[0].deps);
-
-            const body = term_stmt.body orelse return error.ExpectedDefinitionBody;
-            switch (body.*) {
-                .term => |app| {
-                    try std.testing.expectEqual(@as(usize, 2), app.args.len);
-                    try std.testing.expect(
-                        app.args[0] == term_stmt.dummy_exprs[0],
-                    );
-                    try std.testing.expect(app.args[0].bound());
-                },
-                else => return error.ExpectedTermApp,
-            }
-        },
-        else => return error.UnexpectedStatementKind,
-    }
-}
-
 test "MM0 parser handles arrow-style term signatures" {
     const src =
         \\sort hex;
@@ -626,7 +574,7 @@ test "MM0 parser handles arrow-style term signatures" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    var parser = MM0Parser.init(src, arena.allocator());
+    var parser = ParserPair.init(src, arena.allocator());
     _ = (try parser.next()).?;
     _ = (try parser.next()).?;
     const stmt = (try parser.next()).?;
@@ -657,7 +605,7 @@ test "MM0 parser handles dependent args in arrow signatures" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    var parser = MM0Parser.init(src, arena.allocator());
+    var parser = ParserPair.init(src, arena.allocator());
     _ = (try parser.next()).?;
     _ = (try parser.next()).?;
     const stmt = (try parser.next()).?;
@@ -697,7 +645,7 @@ test "MM0 parser rejects local, pub, input and output" {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena.deinit();
         const src = try std.mem.concat(arena.allocator(), u8, &.{ "provable sort wff;\nnotation \"|-\";\n", lead });
-        var parser = MM0Parser.init(src, arena.allocator());
+        var parser = ParserPair.init(src, arena.allocator());
         _ = (try parser.next()).?;
         try std.testing.expectError(error.UnexpectedKeyword, parser.next());
     }
@@ -707,7 +655,7 @@ fn parseAllStatements(src: []const u8) !void {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    var parser = MM0Parser.init(src, arena.allocator());
+    var parser = ParserPair.init(src, arena.allocator());
     while (try parser.next()) |_| {}
 }
 
@@ -739,16 +687,6 @@ test "MM0 parser rejects tabs, carriage returns and NULs as mm0-c does" {
         error.NullCharacter,
         parseAllStatements("provable sort wff;\n-- \x00\nterm t: wff;\n"),
     );
-}
-
-test "MM0 parser registers nothing from a statement with a tab" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-
-    var parser = MM0Parser.init("provable sort wff;\nterm\tt: wff;\n", arena.allocator());
-    _ = (try parser.next()).?;
-    try std.testing.expectError(error.IllegalWhitespace, parser.next());
-    try std.testing.expect(parser.lookupTermId("t") == null);
 }
 
 test "MM0 parser declares each name once per namespace" {
@@ -783,6 +721,39 @@ test "MM0 parser declares each name once per namespace" {
     );
 }
 
+test "MM0 parser reads a token as the variable it names first" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    // `t` is a term, and in `ax` a variable.
+    var parser = ParserPair.init(
+        \\provable sort wff;
+        \\term t: wff;
+        \\axiom ax (t: wff): $ t $;
+        \\axiom ax_t: $ t $;
+    , arena.allocator());
+    _ = (try parser.next()).?;
+    _ = (try parser.next()).?;
+    const bound = (try parser.next()).?.assertion;
+    try std.testing.expect(bound.concl == bound.arg_exprs[0]);
+    const free = (try parser.next()).?.assertion;
+    try std.testing.expect(free.concl.* == .term);
+}
+
+test "MM0 parser rejects a binder named like a notation token" {
+    const theory =
+        \\provable sort wff;
+        \\term t: wff > wff;
+        \\prefix t: $T$ prec 5;
+        \\
+    ;
+    try parseAllStatements(theory ++ "axiom a (t: wff): $ T t $;\n");
+    try std.testing.expectError(
+        error.BinderTokenCollision,
+        parseAllStatements(theory ++ "axiom a (T: wff): $ T $;\n"),
+    );
+}
+
 test "MM0 parser rejects unknown sorts in term signatures" {
     {
         const src =
@@ -793,7 +764,7 @@ test "MM0 parser rejects unknown sorts in term signatures" {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena.deinit();
 
-        var parser = MM0Parser.init(src, arena.allocator());
+        var parser = ParserPair.init(src, arena.allocator());
         _ = (try parser.next()).?;
         try std.testing.expectError(error.UnknownSort, parser.next());
     }
@@ -807,7 +778,7 @@ test "MM0 parser rejects unknown sorts in term signatures" {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena.deinit();
 
-        var parser = MM0Parser.init(src, arena.allocator());
+        var parser = ParserPair.init(src, arena.allocator());
         _ = (try parser.next()).?;
         try std.testing.expectError(error.UnknownSort, parser.next());
     }
@@ -822,7 +793,7 @@ test "MM0 parser rejects unknown sorts in theorem binders" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    var parser = MM0Parser.init(src, arena.allocator());
+    var parser = ParserPair.init(src, arena.allocator());
     _ = (try parser.next()).?;
     try std.testing.expectError(error.UnknownSort, parser.next());
 }
@@ -839,7 +810,7 @@ test "MM0 parser rejects variable binders after a hypothesis binder" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    var parser = MM0Parser.init(src, arena.allocator());
+    var parser = ParserPair.init(src, arena.allocator());
     _ = (try parser.next()).?;
     _ = (try parser.next()).?;
     _ = (try parser.next()).?;
@@ -860,7 +831,7 @@ test "MM0 parser rejects arrow-tail variables after hypotheses" {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena.deinit();
 
-        var parser = MM0Parser.init(src, arena.allocator());
+        var parser = ParserPair.init(src, arena.allocator());
         _ = (try parser.next()).?;
         _ = (try parser.next()).?;
         _ = (try parser.next()).?;
@@ -882,7 +853,7 @@ test "MM0 parser rejects arrow-tail variables after hypotheses" {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena.deinit();
 
-        var parser = MM0Parser.init(src, arena.allocator());
+        var parser = ParserPair.init(src, arena.allocator());
         _ = (try parser.next()).?;
         _ = (try parser.next()).?;
         _ = (try parser.next()).?;
@@ -905,7 +876,7 @@ test "MM0 parser accepts hypotheses after all variables" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    var parser = MM0Parser.init(src, arena.allocator());
+    var parser = ParserPair.init(src, arena.allocator());
     _ = (try parser.next()).?;
     _ = (try parser.next()).?;
     _ = (try parser.next()).?;
@@ -925,7 +896,7 @@ test "MM0 parser rejects unknown sorts in defs and coercions" {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena.deinit();
 
-        var parser = MM0Parser.init(src, arena.allocator());
+        var parser = ParserPair.init(src, arena.allocator());
         _ = (try parser.next()).?;
         _ = (try parser.next()).?;
         try std.testing.expectError(error.UnknownSort, parser.next());
@@ -941,7 +912,7 @@ test "MM0 parser rejects unknown sorts in defs and coercions" {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena.deinit();
 
-        var parser = MM0Parser.init(src, arena.allocator());
+        var parser = ParserPair.init(src, arena.allocator());
         _ = (try parser.next()).?;
         _ = (try parser.next()).?;
         try std.testing.expectError(error.UnknownSort, parser.next());
@@ -959,7 +930,7 @@ test "MM0 parser rejects notation tokens using parentheses" {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena.deinit();
 
-        var parser = MM0Parser.init(src, arena.allocator());
+        var parser = ParserPair.init(src, arena.allocator());
         _ = (try parser.next()).?;
         _ = (try parser.next()).?;
         try std.testing.expectError(error.InvalidNotationToken, parser.next());
@@ -975,7 +946,7 @@ test "MM0 parser rejects notation tokens using parentheses" {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena.deinit();
 
-        var parser = MM0Parser.init(src, arena.allocator());
+        var parser = ParserPair.init(src, arena.allocator());
         _ = (try parser.next()).?;
         _ = (try parser.next()).?;
         try std.testing.expectError(error.InvalidNotationToken, parser.next());
@@ -992,7 +963,7 @@ test "MM0 parser rejects infix precedence max" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    var parser = MM0Parser.init(src, arena.allocator());
+    var parser = ParserPair.init(src, arena.allocator());
     _ = (try parser.next()).?;
     _ = (try parser.next()).?;
     try std.testing.expectError(error.InfixPrecOutOfRange, parser.next());
@@ -1010,7 +981,7 @@ test "MM0 parser rejects notation precedence conflicts" {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena.deinit();
 
-        var parser = MM0Parser.init(src, arena.allocator());
+        var parser = ParserPair.init(src, arena.allocator());
         _ = (try parser.next()).?;
         _ = (try parser.next()).?;
         try std.testing.expectError(error.PrecedenceMismatch, parser.next());
@@ -1028,7 +999,7 @@ test "MM0 parser rejects notation precedence conflicts" {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena.deinit();
 
-        var parser = MM0Parser.init(src, arena.allocator());
+        var parser = ParserPair.init(src, arena.allocator());
         _ = (try parser.next()).?;
         _ = (try parser.next()).?;
         _ = (try parser.next()).?;
@@ -1050,7 +1021,7 @@ test "MM0 parser rejects infixl at a level made right-assoc by prefix" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    var parser = MM0Parser.init(src, arena.allocator());
+    var parser = ParserPair.init(src, arena.allocator());
     _ = (try parser.next()).?;
     _ = (try parser.next()).?;
     _ = (try parser.next()).?;
@@ -1071,7 +1042,7 @@ test "MM0 parser rejects infixl at a level made right-assoc by notation" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    var parser = MM0Parser.init(src, arena.allocator());
+    var parser = ParserPair.init(src, arena.allocator());
     _ = (try parser.next()).?;
     _ = (try parser.next()).?;
     _ = (try parser.next()).?;
@@ -1092,7 +1063,7 @@ test "MM0 parser accepts compatible prec/assoc sharing" {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena.deinit();
 
-        var parser = MM0Parser.init(src, arena.allocator());
+        var parser = ParserPair.init(src, arena.allocator());
         while (try parser.next()) |_| {}
     }
 
@@ -1110,7 +1081,7 @@ test "MM0 parser accepts compatible prec/assoc sharing" {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena.deinit();
 
-        var parser = MM0Parser.init(src, arena.allocator());
+        var parser = ParserPair.init(src, arena.allocator());
         while (try parser.next()) |_| {}
     }
 
@@ -1127,7 +1098,7 @@ test "MM0 parser accepts compatible prec/assoc sharing" {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena.deinit();
 
-        var parser = MM0Parser.init(src, arena.allocator());
+        var parser = ParserPair.init(src, arena.allocator());
         while (try parser.next()) |_| {}
     }
 }
@@ -1144,7 +1115,7 @@ test "MM0 parser rejects notation first-token conflicts" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    var parser = MM0Parser.init(src, arena.allocator());
+    var parser = ParserPair.init(src, arena.allocator());
     _ = (try parser.next()).?;
     _ = (try parser.next()).?;
     _ = (try parser.next()).?;
@@ -1167,7 +1138,7 @@ test "MM0 parser rejects notation first-token vs infixy conflicts" {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena.deinit();
 
-        var parser = MM0Parser.init(src, arena.allocator());
+        var parser = ParserPair.init(src, arena.allocator());
         _ = (try parser.next()).?;
         _ = (try parser.next()).?;
         _ = (try parser.next()).?;
@@ -1189,7 +1160,7 @@ test "MM0 parser rejects notation first-token vs infixy conflicts" {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena.deinit();
 
-        var parser = MM0Parser.init(src, arena.allocator());
+        var parser = ParserPair.init(src, arena.allocator());
         _ = (try parser.next()).?;
         _ = (try parser.next()).?;
         _ = (try parser.next()).?;
@@ -1213,7 +1184,7 @@ test "MM0 parser rejects a second infix declaration of one token" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    var parser = MM0Parser.init(src, arena.allocator());
+    var parser = ParserPair.init(src, arena.allocator());
     _ = (try parser.next()).?;
     _ = (try parser.next()).?;
     _ = (try parser.next()).?;
@@ -1238,7 +1209,7 @@ test "MM0 parser still allows an infixy constant inside several notations" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    var parser = MM0Parser.init(src, arena.allocator());
+    var parser = ParserPair.init(src, arena.allocator());
     _ = (try parser.next()).?;
     _ = (try parser.next()).?;
     _ = (try parser.next()).?;
@@ -1258,7 +1229,7 @@ test "MM0 parser rejects coercion cycles" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    var parser = MM0Parser.init(src, arena.allocator());
+    var parser = ParserPair.init(src, arena.allocator());
     _ = (try parser.next()).?;
     _ = (try parser.next()).?;
     _ = (try parser.next()).?;
@@ -1282,7 +1253,7 @@ test "MM0 parser rejects coercion diamonds" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    var parser = MM0Parser.init(src, arena.allocator());
+    var parser = ParserPair.init(src, arena.allocator());
     _ = (try parser.next()).?;
     _ = (try parser.next()).?;
     _ = (try parser.next()).?;
@@ -1306,7 +1277,7 @@ test "MM0 parser rejects coercion diamonds to provable" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    var parser = MM0Parser.init(src, arena.allocator());
+    var parser = ParserPair.init(src, arena.allocator());
     _ = (try parser.next()).?;
     _ = (try parser.next()).?;
     _ = (try parser.next()).?;
@@ -1327,7 +1298,7 @@ test "MM0 parser coerces formulas to provable sorts" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    var parser = MM0Parser.init(src, arena.allocator());
+    var parser = ParserPair.init(src, arena.allocator());
     _ = (try parser.next()).?;
     _ = (try parser.next()).?;
     _ = (try parser.next()).?;
@@ -1358,7 +1329,7 @@ test "MM0 parser handles nullary terms in applications" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    var parser = MM0Parser.init(src, arena.allocator());
+    var parser = ParserPair.init(src, arena.allocator());
     _ = (try parser.next()).?;
     _ = (try parser.next()).?;
     _ = (try parser.next()).?;
@@ -1411,7 +1382,7 @@ test "MM0 parser rejects non-bound terms in bound slots" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    var parser = MM0Parser.init(src, arena.allocator());
+    var parser = ParserPair.init(src, arena.allocator());
     _ = (try parser.next()).?;
     _ = (try parser.next()).?;
     _ = (try parser.next()).?;
@@ -1439,7 +1410,7 @@ test "MM0 parser rejects declarations binding more than 55 variables" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    var parser = MM0Parser.init(src, arena.allocator());
+    var parser = ParserPair.init(src, arena.allocator());
     _ = (try parser.next()).?;
     try std.testing.expectError(error.TooManyBoundVars, parser.next());
 }
@@ -1452,7 +1423,7 @@ test "MM0 parser counts hidden dummies against the 55-binder limit" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    var parser = MM0Parser.init(src, arena.allocator());
+    var parser = ParserPair.init(src, arena.allocator());
     _ = (try parser.next()).?;
     try std.testing.expectError(error.TooManyBoundVars, parser.next());
 }
@@ -1461,7 +1432,7 @@ test "MM0 parser counts hidden dummies against the 55-binder limit" {
 fn expectLastStatementError(src: []const u8, err: anyerror) !void {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    var parser = MM0Parser.init(src, arena.allocator());
+    var parser = ParserPair.init(src, arena.allocator());
     while (true) {
         _ = (parser.next() catch |actual| {
             return std.testing.expectEqual(err, actual);
@@ -1498,7 +1469,7 @@ test "MM0 parser enforces the strict, free and pure sort modifiers" {
     // variables, and pure variables.
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    var parser = MM0Parser.init(
+    var parser = ParserPair.init(
         \\strict sort s; free sort f; pure sort p; sort w;
         \\term g (a: s) {x: f} (b: p): w;
         \\def h (a: s) {x: f} (b: p): w = $ g a x b $;
@@ -1535,7 +1506,7 @@ test "MM0 parser accepts declarations binding exactly 55 variables" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    var parser = MM0Parser.init(src, arena.allocator());
+    var parser = ParserPair.init(src, arena.allocator());
     _ = (try parser.next()).?;
     const stmt = (try parser.next()).?;
     try std.testing.expectEqual(@as(usize, 55), stmt.term.args.len);
@@ -2267,43 +2238,6 @@ test "MMB index validates proof pointer in name table" {
         error.BadIndexLookup,
         mmb.index.validateSortProof(0, 80),
     );
-}
-
-test "MM0 parser preserves binder names and assertion kind" {
-    const src =
-        \\provable sort wff;
-        \\term pair (left _: wff) {x: wff}: wff;
-        \\theorem thm (a _: wff) {x: wff}: $ a $;
-    ;
-
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-
-    var parser = MM0Parser.init(src, arena.allocator());
-    _ = (try parser.next()).?;
-
-    const term_stmt = (try parser.next()).?;
-    switch (term_stmt) {
-        .term => |term| {
-            try std.testing.expectEqual(@as(usize, 3), term.arg_names.len);
-            try std.testing.expectEqualStrings("left", term.arg_names[0].?);
-            try std.testing.expect(term.arg_names[1] == null);
-            try std.testing.expectEqualStrings("x", term.arg_names[2].?);
-        },
-        else => return error.UnexpectedStatementKind,
-    }
-
-    const assertion_stmt = (try parser.next()).?;
-    switch (assertion_stmt) {
-        .assertion => |assertion| {
-            try std.testing.expectEqual(@as(usize, 3), assertion.arg_names.len);
-            try std.testing.expectEqualStrings("a", assertion.arg_names[0].?);
-            try std.testing.expect(assertion.arg_names[1] == null);
-            try std.testing.expectEqualStrings("x", assertion.arg_names[2].?);
-            try std.testing.expect(assertion.kind == .theorem);
-        },
-        else => return error.UnexpectedStatementKind,
-    }
 }
 
 // Statement-end unification fixtures: a leading Sort statement, then a

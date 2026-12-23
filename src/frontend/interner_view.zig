@@ -5,7 +5,7 @@ const VarId = expr.VarId;
 const PlaceholderId = expr.PlaceholderId;
 const TheoremContext = expr.TheoremContext;
 const GlobalEnv = @import("./env.zig").GlobalEnv;
-const Expr = @import("../trusted/expressions.zig").Expr;
+const Expr = @import("./parsed_expr.zig").Expr;
 const pretty_print = @import("./pretty_print.zig");
 
 /// How a variable or placeholder leaf prints. Real variables print under

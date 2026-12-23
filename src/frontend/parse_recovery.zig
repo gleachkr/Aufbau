@@ -1,6 +1,6 @@
 const std = @import("std");
-const core = @import("../trusted/parse.zig");
-const Expr = @import("../trusted/expressions.zig").Expr;
+const core = @import("./parse.zig");
+const Expr = @import("./parsed_expr.zig").Expr;
 
 pub const ArgInfo = core.ArgInfo;
 pub const max_bound_vars = core.max_bound_vars;
@@ -16,8 +16,9 @@ pub const PublicStmtHeaderKind = core.PublicStmtHeaderKind;
 pub const SortStmt = core.SortStmt;
 pub const TermStmt = core.TermStmt;
 pub const Notation = core.Notation;
+pub const MathReader = core.MathReader;
 
-/// Every error the MM0 parser boundary can raise: the trusted core's
+/// Every error the MM0 parser boundary can raise: the core's
 /// declared contract (`core.ParseError`) plus the wrapper's own filler
 /// errors. Downstream, the compiler's diagnostic catalog
 /// (`DiagnosticError`) is checked to cover this set at compile time, so a
@@ -639,13 +640,30 @@ pub const MM0Parser = struct {
         return try self.core.parseFormulaText(math, vars);
     }
 
+    /// Cut `math` for `reader`, to be parsed next.
+    pub fn cutMath(self: *const MM0Parser, reader: *MathReader, math: []const u8) ParseError!void {
+        return try self.core.cutMath(reader, math);
+    }
+
+    /// The formula `reader` holds, which may have holes.
+    pub fn parseHoleyFormula(
+        self: *MM0Parser,
+        reader: *MathReader,
+        vars: *const std.StringHashMap(*const Expr),
+    ) ParseError!*const Expr {
+        self.clearDiagnosticOverrides();
+        return try self.core.parseHoleyFormula(reader, vars);
+    }
+
     pub fn parseHoleyFormulaText(
         self: *MM0Parser,
         math: []const u8,
         vars: *const std.StringHashMap(*const Expr),
     ) ParseError!*const Expr {
-        self.clearDiagnosticOverrides();
-        return try self.core.parseFormulaTextAllowHoles(math, vars);
+        var reader = MathReader.init(self.core.allocator);
+        defer reader.deinit();
+        try self.cutMath(&reader, math);
+        return try self.parseHoleyFormula(&reader, vars);
     }
 
     pub fn parseArgText(
@@ -671,14 +689,28 @@ pub const MM0Parser = struct {
         return previous;
     }
 
+    /// The value `reader` holds for the argument `arg`, which may have holes
+    /// (an explicit binding's value).
+    pub fn parseHoleyArg(
+        self: *MM0Parser,
+        reader: *MathReader,
+        vars: *const std.StringHashMap(*const Expr),
+        arg: ArgInfo,
+    ) ParseError!*const Expr {
+        self.clearDiagnosticOverrides();
+        return try self.core.parseHoleyArg(reader, vars, arg);
+    }
+
     pub fn parseHoleyArgText(
         self: *MM0Parser,
         math: []const u8,
         vars: *const std.StringHashMap(*const Expr),
         arg: ArgInfo,
     ) ParseError!*const Expr {
-        self.clearDiagnosticOverrides();
-        return try self.core.parseArgTextAllowHoles(math, vars, arg);
+        var reader = MathReader.init(self.core.allocator);
+        defer reader.deinit();
+        try self.cutMath(&reader, math);
+        return try self.parseHoleyArg(&reader, vars, arg);
     }
 
     pub fn parseMathText(

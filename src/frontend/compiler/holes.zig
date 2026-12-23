@@ -1,11 +1,14 @@
 const std = @import("std");
 const ArenaAllocator = @import("../arena_allocator.zig").ArenaAllocator;
+const checkSharedReader = @import("../parse_agreement.zig").checkSharedReader;
 
-const ExprModule = @import("../../trusted/expressions.zig");
+const ExprModule = @import("../parsed_expr.zig");
 const Expr = ExprModule.Expr;
 const SourceSpan = ExprModule.SourceSpan;
 const SurfaceExpr = @import("../surface_expr.zig");
 const MM0Parser = @import("../parse_recovery.zig").MM0Parser;
+const AssertionStmt = @import("../parse_recovery.zig").AssertionStmt;
+const MathReader = @import("../parse_recovery.zig").MathReader;
 const ArgInfo = @import("../parse_recovery.zig").ArgInfo;
 const ExprId = @import("../expr.zig").ExprId;
 const TheoremContext = @import("../expr.zig").TheoremContext;
@@ -213,16 +216,25 @@ pub fn parseAssertion(
     sort_vars: *const SortVarRegistry,
     math: []const u8,
 ) !ParsedAssertion {
-    try CompilerVars.ensureMathTextVars(
-        parser,
-        theorem,
-        theorem_vars,
-        sort_vars,
-        math,
-    );
-    const expr = try parser.parseHoleyFormulaText(math, theorem_vars);
-    if (contains(expr)) return .{ .holey = expr };
-    return .{ .concrete = try theorem.internParsedExpr(expr) };
+    var reader = MathReader.init(theorem.allocator);
+    defer reader.deinit();
+    return parseAssertionWith(&reader, parser, theorem, theorem_vars, sort_vars, math);
+}
+
+/// `parseAssertion`, with a reader that may have read other texts of the
+/// block.
+pub fn parseAssertionWith(
+    reader: *MathReader,
+    parser: *MM0Parser,
+    theorem: *TheoremContext,
+    theorem_vars: *NameExprMap,
+    sort_vars: *const SortVarRegistry,
+    math: []const u8,
+) !ParsedAssertion {
+    try CompilerVars.readMath(parser, theorem, theorem_vars, sort_vars, reader, math);
+    const expr = try parser.parseHoleyFormula(reader, theorem_vars);
+    if (reader.holey) return .{ .holey = expr };
+    return .{ .concrete = try theorem.internRead(reader, expr) };
 }
 
 pub fn inferBindingsFromAssertionDetailed(
@@ -1385,9 +1397,7 @@ const TestFixture = struct {
 
         var parser = MM0Parser.init(src, allocator);
         var env = GlobalEnv.init(allocator);
-        var theorem_assertion: ?@import(
-            "../../trusted/parse.zig",
-        ).AssertionStmt = null;
+        var theorem_assertion: ?AssertionStmt = null;
         var rule_id: ?u32 = null;
 
         while (try parser.next()) |stmt| {
@@ -1435,6 +1445,86 @@ const TestFixture = struct {
         self.theorem.deinit();
     }
 };
+
+test "a reader takes a group its texts repeat as it is" {
+    var arena = ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var fixture = try TestFixture.init(allocator);
+
+    var reader = MathReader.init(allocator);
+    var read: [3]*const Expr = undefined;
+    for ([_][]const u8{
+        "a -> (a -> b)",
+        "(a -> b) -> (a -> b)",
+        "(_wff -> b) -> (_wff -> b)",
+    }, &read) |text, *expr| {
+        try fixture.parser.cutMath(&reader, text);
+        expr.* = try fixture.parser.parseHoleyFormula(&reader, &fixture.vars);
+        try std.testing.expectEqual(contains(expr.*), reader.holey);
+    }
+    try std.testing.expect(read[0].term.args[1] == read[1].term.args[0]);
+    try std.testing.expect(read[0].term.args[1] == read[1].term.args[1]);
+    // Each hole is its own.
+    try std.testing.expect(read[2].term.args[0].term.args[0] != read[2].term.args[1].term.args[0]);
+
+    for (read[0..2]) |expr| {
+        const id = try fixture.theorem.internRead(&reader, expr);
+        try std.testing.expectEqual(try fixture.theorem.internParsedExpr(expr), id);
+    }
+}
+
+test "a reader that has read other texts reads a text as a new one does" {
+    var arena = ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var fixture = try TestFixture.init(allocator);
+
+    // `depth` groups around `inner`.
+    const nest = struct {
+        fn nest(gpa: std.mem.Allocator, depth: usize, inner: []const u8) ![]const u8 {
+            var text: std.ArrayListUnmanaged(u8) = .empty;
+            try text.appendNTimes(gpa, '(', depth);
+            try text.appendSlice(gpa, inner);
+            try text.appendNTimes(gpa, ')', depth);
+            return text.items;
+        }
+    }.nest;
+    const deep = try nest(allocator, 1000, "a -> b");
+    // Its text nests 1002 levels: itself, the groups and `b`. The parser
+    // allows 1024.
+    const fits = try nest(allocator, 22, deep);
+    const too_deep = try nest(allocator, 23, deep);
+    try checkSharedReader(&fixture.parser, allocator, &fixture.vars, &.{
+        deep,            fits,          too_deep,                     deep,
+        "a -> (b -> a",  "(b -> a) b",  "(b -> a) -> b",              "(b -> a) -> (b -> )",
+        "(b -> )",       "((b -> a))",  "(b -> a))",                  "(c -> a)",
+        "(c -> a) -> b", "(_wff -> a)", "(_wff -> a) -> (_wff -> a)", "()",
+    });
+    _ = try fixture.parser.parseHoleyFormulaText(fits, &fixture.vars);
+    try std.testing.expectError(
+        error.MathTooDeep,
+        fixture.parser.parseHoleyFormulaText(too_deep, &fixture.vars),
+    );
+}
+
+test "a reader copes with a theory that gives `)` a meaning" {
+    var arena = ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var parser = MM0Parser.init(
+        \\delimiter $ ( ) $;
+        \\provable sort wff;
+        \\term a: wff;
+        \\notation ")";
+    , allocator);
+    while (try parser.next()) |_| {}
+    var vars = NameExprMap.init(allocator);
+    // `( ) a )` is one group, though its first `)` matches by count.
+    try checkSharedReader(&parser, allocator, &vars, &.{
+        "( ) a )", "( )", "( ( ) a ) )", "( ) a", "( a )", "( ( a ) )", "( ) a )",
+    });
+}
 
 test "hole detection walks nested surface expressions" {
     const allocator = std.testing.allocator;

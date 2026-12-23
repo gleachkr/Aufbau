@@ -6,6 +6,7 @@ test {
     _ = @import("fuzz/mutate.zig");
     _ = @import("fuzz/compile.zig");
     _ = @import("fuzz/kernel.zig");
+    _ = @import("fuzz/parsers.zig");
     _ = @import("fuzz/lsp.zig");
     _ = @import("fuzz/search.zig");
     _ = @import("fuzz/shapes.zig");

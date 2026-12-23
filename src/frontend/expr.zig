@@ -3,7 +3,8 @@ const NormalizeResult = @import("./normalizer/types.zig").NormalizeResult;
 const CommonTargetPair = @import("./normalizer/types.zig").CommonTargetPair;
 const CommonTargetResult = @import("./normalizer/types.zig").CommonTargetResult;
 const TemplateExpr = @import("./rules.zig").TemplateExpr;
-const Expr = @import("../trusted/expressions.zig").Expr;
+const Expr = @import("./parsed_expr.zig").Expr;
+const MathReader = @import("./math_reader.zig").MathReader;
 const AssertionStmt = @import("parse_recovery.zig").AssertionStmt;
 const ArgInfo = @import("parse_recovery.zig").ArgInfo;
 const MM0Parser = @import("parse_recovery.zig").MM0Parser;
@@ -1692,6 +1693,23 @@ pub const TheoremContext = struct {
             },
             .hole => return error.HoleNotConcrete,
         };
+    }
+
+    /// `internParsedExpr`, for an expression `reader` has read in this
+    /// theorem: a group its texts repeat is interned once.
+    pub fn internRead(self: *TheoremContext, reader: *MathReader, expr: *const Expr) !ExprId {
+        const term = switch (expr.*) {
+            .term => |term| term,
+            else => return try self.internParsedExpr(expr),
+        };
+        const known = reader.interned.getPtr(expr);
+        if (known) |slot| if (slot.*) |id| return id;
+        const args = try self.allocator.alloc(ExprId, term.args.len);
+        errdefer self.allocator.free(args);
+        for (term.args, args) |arg, *id| id.* = try self.internRead(reader, arg);
+        const id = try self.interner.internAppOwned(term.id, args);
+        if (known) |slot| slot.* = id;
+        return id;
     }
 
     /// Reverse of instantiateTemplate: given a TemplateExpr and a concrete

@@ -1,13 +1,13 @@
 const std = @import("std");
 const TheoremContext = @import("../expr.zig").TheoremContext;
 const ExprId = @import("../expr.zig").ExprId;
-const Expr = @import("../../trusted/expressions.zig").Expr;
+const Expr = @import("../parsed_expr.zig").Expr;
 const MM0Parser = @import("../parse_recovery.zig").MM0Parser;
+const MathReader = @import("../parse_recovery.zig").MathReader;
 const Sort = @import("../../trusted/sorts.zig").Sort;
 const Idents = @import("../idents.zig");
 
 const annotationMatchesTag = Idents.annotationMatchesTag;
-const isAsciiWhitespace = Idents.isAsciiWhitespace;
 
 const NameExprMap = std.StringHashMap(*const Expr);
 
@@ -174,35 +174,35 @@ fn firstSortVarCollision(
     return null;
 }
 
-/// Give `theorem` a variable for each `@vars` token of `math` it does not
-/// name yet. Most tokens are no `@vars` token, and one that is needs the
-/// checks only the first time the theorem meets it. (A theorem's own
-/// variable is never a hole token: the parser refuses such a binder.)
-pub fn ensureMathTextVars(
+/// Cut `math` for `reader`, and give `theorem` a variable for each `@vars`
+/// token of it that it does not name yet, so that it can be parsed. Only a
+/// word the reader has no meaning for can need one, and most of those are no
+/// `@vars` token. (A theorem's own variable is never a hole token: the parser
+/// refuses such a binder.)
+pub fn readMath(
     parser: *const MM0Parser,
     theorem: *TheoremContext,
     theorem_vars: *NameExprMap,
     sort_vars: *const SortVarRegistry,
+    reader: *MathReader,
     math: []const u8,
 ) !void {
+    try parser.cutMath(reader, math);
     if (sort_vars.count() == 0) return;
-    var pos: usize = 0;
-    while (nextMathToken(
-        math,
-        &pos,
-        &parser.core.left_delims,
-        &parser.core.right_delims,
-    )) |token| {
-        const decl = sort_vars.getTokenDecl(token) orelse continue;
-        if (theorem_vars.contains(token)) continue;
-        if (hasSyntaxCollision(parser, token)) continue;
-        if (parser.isRegisteredHoleToken(token)) {
+    for (reader.tokens.items) |token| {
+        if (reader.isOpen(token)) continue;
+        const word = reader.words.items[token.id orelse continue];
+        if (word.meaning != null) continue;
+        const decl = sort_vars.getTokenDecl(word.text) orelse continue;
+        if (theorem_vars.contains(word.text)) continue;
+        if (hasSyntaxCollision(parser, word.text)) continue;
+        if (parser.isRegisteredHoleToken(word.text)) {
             return error.HoleTokenNameCollision;
         }
         try theorem.ensureNamedDummyParserVar(
             parser.core.allocator,
             theorem_vars,
-            token,
+            word.text,
             decl.sort_name,
             decl.sort_id,
         );
@@ -224,32 +224,4 @@ fn hasSyntaxCollision(parser: *const MM0Parser, token: []const u8) bool {
         parser.core.formula_markers.contains(token) or
         parser.core.prefix_notations.contains(token) or
         parser.core.infix_notations.contains(token);
-}
-
-fn nextMathToken(
-    src: []const u8,
-    pos: *usize,
-    left_delims: *const [256]bool,
-    right_delims: *const [256]bool,
-) ?[]const u8 {
-    while (pos.* < src.len) {
-        const ch = src[pos.*];
-        if (isAsciiWhitespace(ch)) {
-            pos.* += 1;
-        } else break;
-    }
-    if (pos.* >= src.len) return null;
-
-    const start = pos.*;
-    while (pos.* < src.len) {
-        const ch = src[pos.*];
-        pos.* += 1;
-        if (left_delims[ch]) break;
-        if (pos.* >= src.len) break;
-
-        const next_ch = src[pos.*];
-        if (isAsciiWhitespace(next_ch) or right_delims[next_ch]) break;
-    }
-
-    return src[start..pos.*];
 }

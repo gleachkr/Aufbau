@@ -15,7 +15,7 @@ const CheckMemo = mm0.CheckMemo;
 const Context = mm0.CompilerSupport.Context;
 const HoleInferenceSink = Context.HoleInferenceSink;
 const ProofScript = mm0.ProofScript;
-const scanToStatementEnd = @import("../trusted/parse.zig").scanToStatementEnd;
+const scanToStatementEnd = @import("../frontend/parse.zig").scanToStatementEnd;
 
 /// Everything an analysis reports, rendered canonically.
 fn analyzeDump(
