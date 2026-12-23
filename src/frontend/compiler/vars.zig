@@ -30,14 +30,19 @@ pub const SortVarPool = struct {
 };
 
 pub const SortVarRegistry = struct {
+    /// Every token of a proof line is looked up here and most are not found,
+    /// which in a `StringHashMap` as full as it may get (80%) takes a dozen
+    /// steps.
+    const TokenMap = std.HashMap([]const u8, SortVarDecl, std.hash_map.StringContext, 50);
+
     allocator: std.mem.Allocator,
-    tokens: std.StringHashMap(SortVarDecl),
+    tokens: TokenMap,
     pools: std.StringHashMap(SortVarPool),
 
     pub fn init(allocator: std.mem.Allocator) SortVarRegistry {
         return .{
             .allocator = allocator,
-            .tokens = std.StringHashMap(SortVarDecl).init(allocator),
+            .tokens = TokenMap.init(allocator),
             .pools = std.StringHashMap(SortVarPool).init(allocator),
         };
     }
@@ -169,6 +174,10 @@ fn firstSortVarCollision(
     return null;
 }
 
+/// Give `theorem` a variable for each `@vars` token of `math` it does not
+/// name yet. Most tokens are no `@vars` token, and one that is needs the
+/// checks only the first time the theorem meets it. (A theorem's own
+/// variable is never a hole token: the parser refuses such a binder.)
 pub fn ensureMathTextVars(
     parser: *const MM0Parser,
     theorem: *TheoremContext,
@@ -176,34 +185,27 @@ pub fn ensureMathTextVars(
     sort_vars: *const SortVarRegistry,
     math: []const u8,
 ) !void {
+    if (sort_vars.count() == 0) return;
     var pos: usize = 0;
     while (nextMathToken(
         math,
         &pos,
-        parser.core.left_delims,
-        parser.core.right_delims,
+        &parser.core.left_delims,
+        &parser.core.right_delims,
     )) |token| {
-        if (theorem_vars.contains(token)) {
-            if (parser.isRegisteredHoleToken(token)) {
-                return error.HoleTokenNameCollision;
-            }
-            continue;
-        }
+        const decl = sort_vars.getTokenDecl(token) orelse continue;
+        if (theorem_vars.contains(token)) continue;
         if (hasSyntaxCollision(parser, token)) continue;
-        if (sort_vars.count() == 0) continue;
-
-        if (sort_vars.getTokenDecl(token)) |decl| {
-            if (parser.isRegisteredHoleToken(token)) {
-                return error.HoleTokenNameCollision;
-            }
-            try theorem.ensureNamedDummyParserVar(
-                parser.core.allocator,
-                theorem_vars,
-                token,
-                decl.sort_name,
-                decl.sort_id,
-            );
+        if (parser.isRegisteredHoleToken(token)) {
+            return error.HoleTokenNameCollision;
         }
+        try theorem.ensureNamedDummyParserVar(
+            parser.core.allocator,
+            theorem_vars,
+            token,
+            decl.sort_name,
+            decl.sort_id,
+        );
     }
 }
 
@@ -227,8 +229,8 @@ fn hasSyntaxCollision(parser: *const MM0Parser, token: []const u8) bool {
 fn nextMathToken(
     src: []const u8,
     pos: *usize,
-    left_delims: [256]bool,
-    right_delims: [256]bool,
+    left_delims: *const [256]bool,
+    right_delims: *const [256]bool,
 ) ?[]const u8 {
     while (pos.* < src.len) {
         const ch = src[pos.*];

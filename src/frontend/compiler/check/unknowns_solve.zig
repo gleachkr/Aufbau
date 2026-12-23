@@ -322,6 +322,8 @@ const Solver = struct {
     idle_steps: std.AutoHashMapUnmanaged([2]ExprId, IdleStep) = .empty,
     /// Each line's statement, by label.
     statements: std.StringHashMapUnmanaged(ExprId) = .empty,
+    /// The statements without holes, by their text (`readStatement`).
+    concrete_texts: std.StringHashMapUnmanaged(ExprId) = .empty,
     work: std.ArrayListUnmanaged([2]ExprId) = .empty,
     /// Bag equations not decided yet: retried while bindings are made.
     postponed: std.ArrayListUnmanaged(Waiting) = .empty,
@@ -416,6 +418,7 @@ const Solver = struct {
         if (self.reach_arena) |*arena| arena.deinit();
         self.idle_steps.deinit(allocator);
         self.statements.deinit(allocator);
+        self.concrete_texts.deinit(allocator);
         self.work.deinit(allocator);
         self.postponed.deinit(allocator);
         self.postponed_saved.deinit(allocator);
@@ -486,9 +489,19 @@ const Solver = struct {
     }
 
     /// Read `line`'s statement, and keep it for the walk: whether it holds
-    /// a hole. A statement that cannot be read is left out.
+    /// a hole. A statement that cannot be read is left out. A text without
+    /// holes reads the same wherever the block repeats it: nothing declares
+    /// notation inside a block, and reading it once gave the theorem every
+    /// variable it names. (Each hole is its own, so a text with one is read
+    /// afresh.)
     fn readStatement(self: *Solver, line: ProofLine) !bool {
         const theory = self.inputs.theory;
+        const allocator = self.inputs.allocator;
+        if (self.concrete_texts.get(line.assertion.text)) |expr| {
+            try self.read.put(allocator, @intFromPtr(line.assertion.text.ptr), .{ .concrete = expr });
+            try self.statements.put(allocator, line.label, expr);
+            return false;
+        }
         const parsed = Holes.parseAssertion(
             &theory.parser,
             self.inputs.theorem,
@@ -499,10 +512,11 @@ const Solver = struct {
             error.OutOfMemory => return err,
             else => return false,
         };
-        try self.read.put(self.inputs.allocator, @intFromPtr(line.assertion.text.ptr), parsed);
+        try self.read.put(allocator, @intFromPtr(line.assertion.text.ptr), parsed);
         switch (parsed) {
             .concrete => |expr| {
-                try self.statements.put(self.inputs.allocator, line.label, expr);
+                try self.concrete_texts.put(allocator, line.assertion.text, expr);
+                try self.statements.put(allocator, line.label, expr);
                 return false;
             },
             .holey => |surface| {
@@ -2258,9 +2272,21 @@ fn textMayName(parser: *const MM0Parser, text: []const u8) bool {
 fn textMayHold(parser: *const MM0Parser, text: []const u8) bool {
     var it = parser.core.hole_tokens.keyIterator();
     while (it.next()) |token| {
-        if (std.mem.indexOf(u8, text, token.*) != null) return true;
+        if (holds(text, token.*)) return true;
     }
     return textMayName(parser, text);
+}
+
+/// Whether `token`, not empty, occurs in `text`. (`std.mem.find`
+/// compares a short token at every byte; this looks for its first byte a
+/// vector at a time.)
+fn holds(text: []const u8, token: []const u8) bool {
+    var from: usize = 0;
+    while (std.mem.findScalarPos(u8, text, from, token[0])) |at| {
+        if (std.mem.startsWith(u8, text[at..], token)) return true;
+        from = at + 1;
+    }
+    return false;
 }
 
 /// Whether a `@freshen` annotation of `renamed` names argument `idx`.
