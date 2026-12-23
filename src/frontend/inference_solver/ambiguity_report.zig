@@ -145,6 +145,9 @@ fn recordUndetermined(
     };
 }
 
+/// The index in `distinct_idxs` of the candidate `preference` picks:
+/// `minimal_structural` is the first whose structural bindings have the
+/// fewest members in all.
 fn chooseDistinctSolution(
     self: anytype,
     states: []const BranchState,
@@ -157,31 +160,15 @@ fn chooseDistinctSolution(
         .minimal_structural => {},
     }
 
-    var best: usize = 0;
-    var best_rank = try structuralBindingRank(
-        self,
-        states[distinct_idxs[0]].rule_bindings,
-    );
-    for (distinct_idxs[1..], 1..) |state_idx, distinct_idx| {
-        const rank = try structuralBindingRank(
-            self,
-            states[state_idx].rule_bindings,
-        );
-        if (rank < best_rank) {
-            best = distinct_idx;
-            best_rank = rank;
-        }
-    }
-    return best;
-}
-
-fn structuralBindingRank(
-    self: anytype,
-    bindings: []const ?ExprId,
-) !usize {
-    var rank: usize = 0;
-    for (bindings, 0..) |maybe_binding, idx| {
-        const binding = maybe_binding orelse continue;
+    const ranks = try self.allocator.alloc(usize, distinct_idxs.len);
+    defer self.allocator.free(ranks);
+    @memset(ranks, 0);
+    const first = states[distinct_idxs[0]].rule_bindings;
+    for (first, 0..) |shared, idx| {
+        // A value every candidate shares adds the same to each rank.
+        for (distinct_idxs[1..]) |state_idx| {
+            if (states[state_idx].rule_bindings[idx] != shared) break;
+        } else continue;
         const sort_name = StructuralItems.getBinderSort(
             self,
             .rule,
@@ -192,17 +179,20 @@ fn structuralBindingRank(
             sort_name,
         ) orelse continue;
         const profile = types.StructuralProfile.init(combiner);
-        var items = std.ArrayListUnmanaged(ExprId).empty;
-        defer items.deinit(self.allocator);
-        try StructuralItems.collectCanonicalStructuralItems(
-            self,
-            binding,
-            profile,
-            &items,
-        );
-        rank += items.items.len;
+        for (distinct_idxs, ranks) |state_idx, *rank| {
+            const binding = states[state_idx].rule_bindings[idx] orelse continue;
+            var items = std.ArrayListUnmanaged(ExprId).empty;
+            defer items.deinit(self.allocator);
+            try StructuralItems.collectCanonicalStructuralItems(
+                self,
+                binding,
+                profile,
+                &items,
+            );
+            rank.* += items.items.len;
+        }
     }
-    return rank;
+    return std.mem.findMin(usize, ranks);
 }
 
 fn captureAmbiguityReport(
