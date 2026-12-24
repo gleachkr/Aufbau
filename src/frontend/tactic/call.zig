@@ -30,6 +30,9 @@ const CheckedIr = @import("../checked_ir.zig");
 const Holes = @import("../compiler/holes.zig");
 const OpenGoals = @import("../compiler/check/open_goals.zig");
 const CompilerContext = @import("../compiler/context.zig").CompilerContext;
+const KeptCalls = @import("../compiler/kept_calls.zig").KeptCalls;
+const KeyHasher = @import("../compiler/kept_calls.zig").KeyHasher;
+const ExprId = @import("../expr.zig").ExprId;
 const DiagnosticSink = @import("../compiler/diagnostic_sink.zig").DiagnosticSink;
 
 /// How deep calls may nest in the proofs of calls. A tactic whose proof
@@ -45,6 +48,16 @@ pub const Found = struct {
     application: RuleApplication,
 };
 
+/// Where the proofs of a line's calls come from.
+pub const Calls = struct {
+    /// Take the proof kept from an earlier check for a call that has one.
+    use_kept: bool = false,
+    /// How many were taken.
+    kept: usize = 0,
+    /// The proofs tactics found, to be kept once the line has checked.
+    found: std.ArrayListUnmanaged(struct { key: u64, proof: land.Proof }) = .empty,
+};
+
 /// Prove the calls of `line`, which states `assertion` and is the next line
 /// of `walk`. The result is allocated on the walk's allocator. A call that
 /// is malformed or finds nothing fails with its diagnostic set.
@@ -52,6 +65,7 @@ pub fn run(
     walk: *Check.LineWalk,
     line: ProofScript.ProofLine,
     assertion: Holes.ParsedAssertion,
+    calls: *Calls,
 ) !Found {
     const allocator = walk.allocator;
     if (walk.compiler.found_depth == max_found_depth) {
@@ -65,7 +79,7 @@ pub fn run(
         var marked = line;
         marked.application = application;
         const marker = applicationAtPath(application, path.items).?;
-        const proof = try prove(walk, marked, assertion, path.items, marker);
+        const proof = try prove(walk, marked, assertion, path.items, marker, calls);
         try lines.appendSlice(allocator, proof.lines);
         application = if (proof.whole_line or path.items.len == 0)
             proof.by.application
@@ -173,6 +187,7 @@ fn prove(
     assertion: Holes.ParsedAssertion,
     path: []const usize,
     marker: RuleApplication,
+    calls: *Calls,
 ) !land.Proof {
     const outer = walk.compiler;
     const theory = walk.theory;
@@ -227,6 +242,36 @@ fn prove(
         &theorem,
         &own.theorem_vars,
     );
+    const tactic = theory.provider_states.registry.find(marker.rule_name).?;
+    var place: Placement = .{ .allocator = walk.allocator, .span = marker.span, .walk = walk };
+    const key: ?u64 = if (outer.editor.kept_calls) |theorem_calls| key: {
+        const goal: ?ExprId = if (expectation) |expected| expected.query else switch (assertion) {
+            .concrete => |expr| if (path.len == 0) expr else null,
+            .holey => null,
+        };
+        var hasher: KeyHasher = .{};
+        hasher.application(marker);
+        if (tactic.scripted) hasher.number(theory.provider_states.registry.scripts);
+        hasher.number(@intFromBool(path.len == 0));
+        // A goal not known whole is known by its line.
+        hasher.text(if (goal) |expr| try OpenGoals.formatGoal(
+            work,
+            &theorem,
+            &theory.env,
+            &theory.parser,
+            &own.theorem_vars,
+            expr,
+        ) orelse line.assertion.text else line.assertion.text);
+        const key = hasher.final();
+        if (calls.use_kept) if (KeptCalls.proof(theorem_calls, key)) |kept| {
+            calls.kept += 1;
+            return try place.proof(kept);
+        };
+        // The proof this call is in is no good: the call it is of runs.
+        if (outer.only_kept) return error.TacticFailed;
+        outer.editor.memo.?.calls.runs += 1;
+        break :key key;
+    } else null;
     var site: api.Site = .{
         .work = work,
         .mm0_src = outer.source,
@@ -251,11 +296,13 @@ fn prove(
         .inline_expectation = expectation,
         .match_span = marker.span,
     };
-    const tactic = theory.provider_states.registry.find(marker.rule_name).?;
     const outcome = try tactic.run(tactic.ctx, &site);
     if (try land.first(&site, outcome)) |proof| {
-        var place: Placement = .{ .allocator = walk.allocator, .span = marker.span };
-        return try place.proof(walk, proof);
+        if (key) |known| try calls.found.append(walk.allocator, .{
+            .key = known,
+            .proof = try copyProof(walk.allocator, proof),
+        });
+        return try place.proof(proof);
     }
 
     const goal: ?[]const u8 = if (expectation) |expected| try OpenGoals.formatGoal(
@@ -300,22 +347,32 @@ fn proofText(walk: *const Check.LineWalk, span: Span) []const u8 {
     return walk.compiler.proof_source.?[span.start..span.end];
 }
 
+/// A copy of `proof`, whose spans mean nothing, on `allocator`.
+pub fn copyProof(allocator: std.mem.Allocator, proof: land.Proof) !land.Proof {
+    var place: Placement = .{ .allocator = allocator, .span = .{ .start = 0, .end = 0 } };
+    return try place.proof(proof);
+}
+
 /// Copies a proof out of a tactic's run into the walk.
 const Placement = struct {
     allocator: std.mem.Allocator,
     /// The call's, which every span in the copy is.
     span: Span,
+    /// The walk the copy is for. Null leaves its labels as they are.
+    walk: ?*Check.LineWalk = null,
     /// The labels of the proof's own lines, by those the tactic gave them.
     /// No label in a source has a `!`, and each is new in the walk: a line
     /// may hold several calls, and a call's proof further ones.
     labels: std.StringHashMapUnmanaged([]const u8) = .empty,
 
-    fn proof(self: *Placement, walk: *Check.LineWalk, from: land.Proof) !land.Proof {
+    fn proof(self: *Placement, from: land.Proof) !land.Proof {
         const lines = try self.allocator.alloc(ProofScript.ProofLine, from.lines.len);
         for (from.lines, lines) |line, *out| {
             const by = try self.application(line.application);
-            walk.found_lines += 1;
-            const label = try std.fmt.allocPrint(self.allocator, "{s}!{d}", .{ line.label, walk.found_lines });
+            const label = if (self.walk) |walk| label: {
+                walk.found_lines += 1;
+                break :label try std.fmt.allocPrint(self.allocator, "{s}!{d}", .{ line.label, walk.found_lines });
+            } else try self.allocator.dupe(u8, line.label);
             try self.labels.put(self.allocator, line.label, label);
             out.* = .{
                 .label = label,

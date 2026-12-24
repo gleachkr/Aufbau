@@ -1440,6 +1440,16 @@ proof puts in front get labels no source can have (`l1_1!3`), since a line
 may hold several calls and a call's proof further ones; those nest up to a
 fixed depth, which stops a tactic that calls itself for ever.
 
+In the editor, what the calls of a proof came to is kept from check to check
+(`compiler/kept_calls.zig`, part of the check memo). The proof kept for a
+call, found by its goal and arguments, stands in for the call, and the line's
+check judges it as any proof; only when that fails does the tactic run. So
+the editor can accept a proof the tactic would not find now, and a compile,
+which keeps nothing, may differ there. A line whose calls failed is known by
+all it can see (the theory, the facts before it, its text), and its error is
+reported again without a run. Once a proof holds, what its check did not use
+is dropped.
+
 There are distinct engines with different contracts:
 
 - `tactics/search/core/` is the search core behind `auto?` and `exact?`

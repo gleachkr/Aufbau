@@ -86,6 +86,7 @@ fn register(registry: *tactic.Registry, ctx: ?*anyopaque) tactic.RegisterError!v
         .doc = "A tactic this theory defines in Lua.",
         .params = &params,
         .takes_arguments = true,
+        .scripted = true,
         .ctx = ctx,
         .run = run,
     });

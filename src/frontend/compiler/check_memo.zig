@@ -38,6 +38,8 @@
 //!
 //! A proof with a tactic call also depends on the theory's scripts
 //! (`TacticRegistry.scripts`), which its key takes in; no other proof does.
+//! When such a proof is checked again, what its calls found before is
+//! tried first (`kept_calls.zig`).
 //!
 //! One thing a check reads outside the hashed prefix is the rule catalog
 //! (`RuleCatalog`), which spans the whole `.mm0` and is consulted for
@@ -73,6 +75,7 @@ const RuleCatalog = @import("./rule_catalog.zig");
 const Context = @import("./context.zig");
 const CompilerContext = Context.CompilerContext;
 const HoleInference = Context.HoleInference;
+const KeptCalls = @import("./kept_calls.zig").KeptCalls;
 
 pub const CheckMemo = struct {
     pub const Key = struct {
@@ -193,9 +196,10 @@ pub const CheckMemo = struct {
     added: ?Added = null,
     recording: bool = false,
     recording_failed: bool = false,
+    calls: KeptCalls,
 
     pub fn init(allocator: std.mem.Allocator) CheckMemo {
-        return .{ .allocator = allocator };
+        return .{ .allocator = allocator, .calls = .{ .allocator = allocator } };
     }
 
     pub fn deinit(self: *CheckMemo) void {
@@ -206,6 +210,7 @@ pub const CheckMemo = struct {
         self.latest_runs.deinit(self.allocator);
         self.lookups.deinit(self.allocator);
         self.discardAdded();
+        self.calls.deinit();
         self.* = undefined;
     }
 
@@ -459,6 +464,12 @@ pub const CheckMemo = struct {
         };
     }
 
+    /// How much the check being recorded has said and looked up so far.
+    pub fn recorded(self: *const CheckMemo) usize {
+        const added = &self.added.?;
+        return self.lookups.items.len + added.primary.items.len + added.warnings.items.len;
+    }
+
     /// Called at the catalog lookup site while a check is being recorded.
     pub fn noteCatalogLookup(self: *CheckMemo, name: []const u8, later: bool) void {
         if (!self.recording) return;
@@ -618,7 +629,7 @@ fn spanRecordable(source: CompilerDiag.DiagnosticSource, span: ?Span, block: Spa
     return source == .proof and spanWithin(actual, block);
 }
 
-fn spansRecordable(diag: Diagnostic, block: Span) bool {
+pub fn spansRecordable(diag: Diagnostic, block: Span) bool {
     if (!spanRecordable(diag.source, diag.span, block)) return false;
     for (diag.noteSlice()) |note| {
         if (!spanRecordable(note.source, note.span, block)) return false;
@@ -641,7 +652,7 @@ fn shiftOptionalSpan(span: ?Span, delta: i64) ?Span {
 }
 
 /// Every span of a recorded diagnostic lies in the block.
-fn relocateDiagnostic(diag: Diagnostic, delta: i64) Diagnostic {
+pub fn relocateDiagnostic(diag: Diagnostic, delta: i64) Diagnostic {
     var out = diag;
     out.span = shiftOptionalSpan(out.span, delta);
     for (out.notes[0..out.note_count]) |*note| {
@@ -656,7 +667,7 @@ fn relocateDiagnostic(diag: Diagnostic, delta: i64) Diagnostic {
 /// A copy whose every string lives in `arena`. Mirrors the sink's
 /// stable-copy (`DiagnosticSink.stableDiagnostic`): named string fields,
 /// the detail payload, and each note's message payload.
-fn dupeDiagnostic(arena: std.mem.Allocator, diag: Diagnostic) !Diagnostic {
+pub fn dupeDiagnostic(arena: std.mem.Allocator, diag: Diagnostic) !Diagnostic {
     var out = diag;
     out.theorem_name = try dupeOptional(arena, diag.theorem_name);
     out.block_name = try dupeOptional(arena, diag.block_name);

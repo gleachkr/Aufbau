@@ -1321,8 +1321,13 @@ pub fn analyzeBlock(
     const proof = self.proof_source.?;
     const parsed = try block.withLines(allocator, proof);
     const recording = active.beginRecording(self);
+    self.editor.kept_calls = try active.calls.begin(active.root, assertion.name);
+    defer self.editor.kept_calls = null;
     const outcome: ?anyerror =
         if (checkUnmemoized(self, scratch, theory, assertion, parsed)) null else |err| err;
+    // A half-typed line ends the check without failing it.
+    const holds = outcome == null and active.added.?.primary.items.len == 0;
+    if (holds) active.calls.settle(self.editor.kept_calls.?);
     // A stop after a check the memo could not keep would throw the check
     // away, and the next run would check it again, and stop again.
     const kept = active.finishRecording(self, recording, key, outcome, proof, parsed);

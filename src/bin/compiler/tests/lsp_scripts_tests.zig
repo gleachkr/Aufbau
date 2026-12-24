@@ -99,3 +99,116 @@ test "LSP offers the theory's tactics and puts in the proofs they find" {
     const edit = support.codeActionSingleEdit(actions[0].code_action, proof_uri).?;
     try std.testing.expectEqualStrings("pa", edit.newText);
 }
+
+const TestTactic = struct {
+    session: *Session,
+    version: i32 = 1,
+
+    /// Open or change the proof, and say how many tactics its check ran.
+    fn edit(self: *TestTactic, text: []const u8) !usize {
+        const calls = &self.session.handler.check_memo.calls;
+        const before = calls.runs;
+        self.session.transport.clearMessages();
+        self.version += 1;
+        try self.session.change(proof_uri, self.version, text);
+        return calls.runs - before;
+    }
+};
+
+const three_calls =
+    \\t
+    \\---
+    \\l1: $ b $ by pb
+    \\l2: $ a $ by easy!
+    \\l3: $ b $ by pb
+    \\l4: $ a $ by same! [l2]
+    \\
+    \\u
+    \\---
+    \\l1: $ a $ by pa
+    \\
+;
+
+const same_script = works ++
+    \\tactic("same", function(goal) return have(goal, call.easy {}) and rule.pa() end)
+    \\
+;
+
+/// `text` with `from`, which it has once, as `to`.
+fn with(arena: std.mem.Allocator, text: []const u8, from: []const u8, to: []const u8) ![]const u8 {
+    try std.testing.expectEqual(1, std.mem.count(u8, text, from));
+    return try std.mem.replaceOwned(u8, arena, text, from, to);
+}
+
+test "LSP runs only the tactics an edit affects" {
+    try Tactics.require("lua");
+    var session: Session = undefined;
+    session.init();
+    defer session.deinit();
+    const arena = session.arena();
+    try openAll(&session, same_script);
+    var proof: TestTactic = .{ .session = &session };
+
+    // Only `same!` is new: `easy!` had this goal in the text opened first,
+    // and has it again in the line `same!` states.
+    try std.testing.expectEqual(1, try proof.edit(three_calls));
+    try std.testing.expect(session.transport.lastPublishedNone(proof_uri));
+
+    // Another line; a line in front; a line that fails, or is half typed,
+    // for a while.
+    try std.testing.expectEqual(0, try proof.edit(try with(arena, three_calls, "l1: $ b $ by pb", "l1: $ a $ by pa")));
+    try std.testing.expectEqual(0, try proof.edit(try with(arena, three_calls, "l1: $ b", "l0: $ a $ by pa\nl1: $ b")));
+    try std.testing.expectEqual(0, try proof.edit(try with(arena, three_calls, "l3: $ b $ by pb", "l3: $ b $ by p")));
+    try std.testing.expect(!session.transport.lastPublishedNone(proof_uri));
+    try std.testing.expectEqual(0, try proof.edit(try with(arena, three_calls, "l1: $ b $ by pb", "l1: $ b")));
+    try std.testing.expect(!session.transport.lastPublishedNone(proof_uri));
+    // Not the text of before, whose check the memo has whole.
+    try std.testing.expectEqual(0, try proof.edit(try with(arena, three_calls, "l1: $ b $ by pb", "l1: $ b $  by pb")));
+    try std.testing.expect(session.transport.lastPublishedNone(proof_uri));
+
+    // The arguments of a call.
+    try std.testing.expectEqual(1, try proof.edit(try with(arena, three_calls, "same! [l2]", "same! [l1]")));
+
+    // The script: its tactics, each once for a goal.
+    session.transport.clearMessages();
+    const before = session.handler.check_memo.calls.runs;
+    try session.change(script_uri, 2, same_script ++ "\n");
+    try std.testing.expectEqual(before + 2, session.handler.check_memo.calls.runs);
+}
+
+test "LSP runs a tactic again when the proof kept for its call no longer checks" {
+    try Tactics.require("lua");
+    var session: Session = undefined;
+    session.init();
+    defer session.deinit();
+    const arena = session.arena();
+    // The proof cites the first line it finds that says so.
+    try openAll(&session, "local facts = fact_index(function(s) return s end)\n" ++
+        "tactic(\"old\", function(goal) local s, p = facts(goal)() return s and rule.both { p } or fail 'none' end)\n");
+    try session.change(mm0_uri, 2, mm0_text ++ "axiom both: $ a $ > $ a $;\ntheorem v: $ a $;\n");
+    var proof: TestTactic = .{ .session = &session };
+    const text = "t\n---\nl1: $ a $ by pa\n\nu\n---\nl1: $ a $ by pa\n\nv\n---\nl1: $ a $ by pa\nl2: $ b $ by pb\nl3: $ a $ by old!\n";
+    try std.testing.expectEqual(1, try proof.edit(text));
+    try std.testing.expect(session.transport.lastPublishedNone(proof_uri));
+    try std.testing.expectEqual(0, try proof.edit(try with(arena, text, "l2: $ b $ by pb", "l2: $ a $ by pa")));
+
+    // The line it cites is another; then there is none.
+    const renamed = try with(arena, text, "l1: $ a $ by pa\nl2", "m1: $ a $ by pa\nl2");
+    try std.testing.expectEqual(1, try proof.edit(renamed));
+    try std.testing.expect(session.transport.lastPublishedNone(proof_uri));
+    const none = try with(arena, renamed, "m1: $ a $ by pa\n", "");
+    try std.testing.expectEqual(1, try proof.edit(none));
+    try std.testing.expect(session.transport.containsMessage("none"));
+
+    // The miss is kept while nothing the call can see changes, and is
+    // shown where the line is.
+    const moved = try with(arena, none, "l2: $ b $ by pb\n", "l2: $ b $   by   pb\n");
+    try std.testing.expectEqual(0, try proof.edit(moved));
+    try std.testing.expect(session.transport.containsMessage("none"));
+    const ranges = try session.transport.publishedRanges(arena, proof_uri);
+    try support.expectRangeText(moved, ranges[0], "old!");
+
+    // The proof that cited `l1` went when one without it held.
+    try std.testing.expectEqual(1, try proof.edit(text));
+    try std.testing.expect(session.transport.lastPublishedNone(proof_uri));
+}

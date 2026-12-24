@@ -16,6 +16,7 @@ const ArgBinding = ProofScript.ArgBinding;
 const RuleApplication = ProofScript.RuleApplication;
 const StatementSink = @import("../statement_sink.zig").StatementSink;
 const CheckMemo = @import("./check_memo.zig").CheckMemo;
+const KeptCalls = @import("./kept_calls.zig").KeptCalls;
 const ExprModule = @import("../expr.zig");
 const TheoremContext = ExprModule.TheoremContext;
 const MM0Parser = @import("../parse_recovery.zig").MM0Parser;
@@ -444,6 +445,8 @@ pub const AnalysisProgress = struct {
 pub const EditorHooks = struct {
     /// Memo of block check outcomes across analyses. See `check_memo.zig`.
     memo: ?*CheckMemo = null,
+    /// The memo's calls of the theorem being checked. Null keeps none.
+    kept_calls: ?*KeptCalls.Theorem = null,
     /// Null runs to the end. See `AnalysisInterrupt`.
     interrupt: ?AnalysisInterrupt = null,
     /// Null checks every proof. See `CheckScope`.
@@ -471,6 +474,10 @@ pub const CompilerContext = struct {
     /// How many proofs of tactic calls, each found while the one before was
     /// checked, the line being checked is part of (`tactic/call.zig`).
     found_depth: u32 = 0,
+    /// The proof being checked is one a call found in an earlier check
+    /// (`kept_calls.zig`): its own calls run no tactic, as one that needs
+    /// to is no better than the call.
+    only_kept: bool = false,
     /// Set while the analysis walks the proofs; null on the compile path,
     /// which stops at the first failure.
     keep_checking: ?KeepChecking = null,

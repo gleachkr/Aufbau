@@ -28,6 +28,9 @@ const CheckedLine = CheckedIr.CheckedLine;
 const CheckedLines = CheckedIr.CheckedLines;
 const Inference = @import("./inference.zig");
 const Indexes = @import("../tactic/indexes.zig").Indexes;
+const CheckMemo = @import("./check_memo.zig").CheckMemo;
+const KeptCalls = @import("./kept_calls.zig").KeptCalls;
+const KeyHasher = @import("./kept_calls.zig").KeyHasher;
 const Matching = @import("./check/matching.zig");
 const DiagNotes = @import("./check/diag_notes.zig");
 const TheoryState = @import("./theory_state.zig").TheoryState;
@@ -140,6 +143,9 @@ pub const LineWalk = struct {
     /// How many lines the proofs of tactic calls have had, by which each
     /// has a label of its own (`tactic/call.zig`).
     found_lines: usize = 0,
+    /// How many facts `facts_hash` is of (`failureKey`).
+    hashed_facts: usize = 0,
+    facts_hash: KeyHasher = .{},
     /// With `CompilerContext.keep_checking`: the latest failed line's
     /// diagnostic. It is held back so the theorem's own failure carries it;
     /// an earlier one is reported when a later line fails.
@@ -677,10 +683,7 @@ pub const LineWalk = struct {
             }
         }
 
-        if (calls_tactic) {
-            const found = try TacticCall.run(self, line, parsed_assertion);
-            return try self.checkFound(line, found);
-        }
+        if (calls_tactic) return try self.checkCalls(line, parsed_assertion);
 
         if (ProofScript.isSorryRuleName(line.application.rule_name)) {
             try self.admit(line, try admitSorryLine(
@@ -754,6 +757,101 @@ pub const LineWalk = struct {
 
         try self.admit(line, line_idx);
         return .next;
+    }
+
+    /// Check `line`, which has tactic calls and states `parsed`. In an
+    /// editor, what they came to in an earlier check is used where it can
+    /// be (`kept_calls.zig`).
+    fn checkCalls(self: *LineWalk, line: ProofLine, parsed: Holes.ParsedAssertion) !Next {
+        const compiler = self.compiler;
+        const theorem = compiler.editor.kept_calls orelse {
+            var calls: TacticCall.Calls = .{};
+            return self.checkWithCalls(line, parsed, &calls);
+        };
+        const memo = compiler.editor.memo.?;
+        const failure_key = try self.failureKey(line, parsed, memo);
+        if (failure_key) |key| if (KeptCalls.failure(theorem, key, line.span)) |failed| {
+            compiler.setProof(failed.diagnostic);
+            return failed.err;
+        };
+        const recorded = memo.recorded();
+        var calls: TacticCall.Calls = .{ .use_kept = true };
+        const next = self.checkWithCalls(line, parsed, &calls) catch |first| next: {
+            if (first == error.OutOfMemory or compiler.only_kept) return first;
+            var err = first;
+            if (calls.kept != 0) {
+                compiler.restoreDiagnostic(null);
+                calls = .{};
+                if (self.checkWithCalls(line, parsed, &calls)) |next| break :next next else |again| err = again;
+            }
+            // What the check said besides its error is not kept.
+            const only_error = memo.recorded() == recorded and self.open_goals.items.len == 0;
+            if (failure_key) |key| if (only_error and err != error.OutOfMemory) {
+                if (compiler.getDiagnostic()) |diag| {
+                    try memo.calls.keepFailure(theorem, key, line.span, err, diag);
+                }
+            };
+            return err;
+        };
+        for (calls.found.items) |found| try memo.calls.keepProof(theorem, found.key, found.proof);
+        return next;
+    }
+
+    fn checkWithCalls(
+        self: *LineWalk,
+        line: ProofLine,
+        parsed: Holes.ParsedAssertion,
+        calls: *TacticCall.Calls,
+    ) !Next {
+        // Its frame is large, and the check of what it found may nest calls.
+        const found = try @call(.never_inline, TacticCall.run, .{ self, line, parsed, calls });
+        const only_kept = self.compiler.only_kept;
+        defer self.compiler.only_kept = only_kept;
+        if (calls.kept != 0) self.compiler.only_kept = true;
+        return self.checkFound(line, found);
+    }
+
+    /// The key a failure of `line`'s calls is kept under: all their run can
+    /// see. Null when that is more than the theory, the facts and the line:
+    /// a line with holes is proved to fit the rest of the proof.
+    fn failureKey(
+        self: *LineWalk,
+        line: ProofLine,
+        parsed: Holes.ParsedAssertion,
+        memo: *const CheckMemo,
+    ) !?u64 {
+        if (self.compiler.found_depth != 0 or self.hold_goals or parsed != .concrete) return null;
+        const count = self.factCount();
+        if (self.hashed_facts < count) {
+            var names = try ViewTrace.DiagNames.build(
+                self.allocator,
+                self.theorem,
+                &self.theory.parser,
+                &self.theorem_vars,
+            );
+            defer names.deinit(self.allocator);
+            while (self.hashed_facts < count) : (self.hashed_facts += 1) {
+                const known = self.fact(self.hashed_facts);
+                const statement = try ViewTrace.formatExprNamed(
+                    self.allocator,
+                    self.theorem,
+                    &self.theory.env,
+                    &names,
+                    known.statement,
+                );
+                defer self.allocator.free(statement);
+                if (known.ref == .line) self.facts_hash.text(known.ref.line.label);
+                self.facts_hash.text(statement);
+            }
+        }
+        var key = self.facts_hash;
+        key.number(memo.fingerprint);
+        key.number(memo.scripts);
+        key.text(line.label);
+        key.text(line.assertion.text);
+        // With its spans, which its error has too.
+        key.text(self.compiler.proof_source.?[line.span.start..line.span.end]);
+        return key.final();
     }
 
     /// Check `line` with the proof its tactic calls found in their place.

@@ -22,7 +22,8 @@ This file records notable user-facing changes to Aufbau. The project follows
   language server and the browser packages all load scripts; in the editor
   component a theory names its own with `tactics="x.lua"`. What a call may do
   is limited (`work:`, in millions of Lua instructions), so a script that
-  never ends does not stop the editor.
+  never ends does not stop the editor. After an edit the editor runs again
+  only the tactic calls, `auto!` among them, that the edit affects.
 
 ### Changed
 

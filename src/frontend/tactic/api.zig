@@ -62,6 +62,8 @@ pub const Tactic = struct {
     /// A call of it may cite facts and bind terms, `rw! (at := $ x $) [l1]`,
     /// which it reads from `Site.marker`.
     takes_arguments: bool = false,
+    /// One of the theory's scripts defines it (`Registry.scripts`).
+    scripted: bool = false,
     /// Handed back to `run`; a provider's own state.
     ctx: ?*anyopaque = null,
     /// Search at `site`. The result is allocated on `site.work`.
