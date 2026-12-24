@@ -21,7 +21,7 @@ const DebugConfig = @import("../debug.zig").DebugConfig;
 const DebugTrace = @import("../debug.zig");
 const ViewTrace = @import("../view_trace.zig");
 const CheckedIr = @import("../checked_ir.zig");
-const CheckedLine = CheckedIr.CheckedLine;
+const CheckedLines = CheckedIr.CheckedLines;
 const CheckedRef = CheckedIr.CheckedRef;
 
 const NameExprMap = std.StringHashMap(*const Expr);
@@ -61,7 +61,7 @@ pub fn tryFreshenBindings(
     bindings: []const ExprId,
     freshen_decls: []const FreshenDecl,
     dep_detail: DepViolationDetail,
-    checked: *std.ArrayListUnmanaged(CheckedLine),
+    checked: *CheckedLines,
     scratch: *CompilerDiag.Scratch,
     debug: DebugConfig,
     report: *FreshenAttemptReport,
@@ -223,7 +223,7 @@ pub fn buildRelationProofFromTargetChange(
     theorem: *TheoremContext,
     registry: *RewriteRegistry,
     env: *const GlobalEnv,
-    checked: *std.ArrayListUnmanaged(CheckedLine),
+    checked: *CheckedLines,
     scratch: *CompilerDiag.Scratch,
     old_expr: ExprId,
     new_expr: ExprId,
@@ -255,7 +255,7 @@ pub fn transportRefAlongProof(
     theorem: *TheoremContext,
     registry: *RewriteRegistry,
     env: *const GlobalEnv,
-    checked: *std.ArrayListUnmanaged(CheckedLine),
+    checked: *CheckedLines,
     scratch: *CompilerDiag.Scratch,
     target_expr: ExprId,
     source_expr: ExprId,
@@ -291,7 +291,7 @@ pub fn transportRefBackwardAlongProof(
     theorem: *TheoremContext,
     registry: *RewriteRegistry,
     env: *const GlobalEnv,
-    checked: *std.ArrayListUnmanaged(CheckedLine),
+    checked: *CheckedLines,
     scratch: *CompilerDiag.Scratch,
     target_expr: ExprId,
     source_expr: ExprId,
@@ -587,7 +587,7 @@ fn relationForExpr(
     theorem: *TheoremContext,
     expr_id: ExprId,
 ) ?ResolvedRelation {
-    var dummy_lines = std.ArrayListUnmanaged(CheckedLine).empty;
+    var dummy_lines: CheckedLines = .empty;
     defer dummy_lines.deinit(theorem.allocator);
     var normalizer = Normalizer.init(
         theorem.allocator,

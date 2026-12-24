@@ -37,7 +37,7 @@ const Normalize = @import("../normalize.zig");
 const ViewTrace = @import("../../view_trace.zig");
 const Diagnostic = CompilerDiag.Diagnostic;
 const CheckedIr = @import("../../checked_ir.zig");
-const CheckedLine = CheckedIr.CheckedLine;
+const CheckedLines = CheckedIr.CheckedLines;
 const CheckedRef = CheckedIr.CheckedRef;
 const Inference = @import("../inference.zig");
 const Matching = @import("./matching.zig");
@@ -61,7 +61,56 @@ const findRuleArgIndex = Idents.findRuleArgIndex;
 
 pub const NameExprMap = std.StringHashMap(*const Expr);
 
-pub const LabelIndexMap = std.StringHashMap(usize);
+/// The checked line each label names. A fork (`base`) sees the labels of the
+/// map it was cut from, which must not change meanwhile, and holds only
+/// those added to it.
+pub const LabelIndexMap = struct {
+    base: ?*const LabelIndexMap = null,
+    own: std.StringHashMap(usize),
+
+    pub fn init(allocator: std.mem.Allocator) LabelIndexMap {
+        return .{ .own = .init(allocator) };
+    }
+
+    pub fn deinit(self: *LabelIndexMap) void {
+        self.own.deinit();
+        self.* = undefined;
+    }
+
+    pub fn get(self: *const LabelIndexMap, label: []const u8) ?usize {
+        if (self.own.get(label)) |idx| return idx;
+        return if (self.base) |base| base.get(label) else null;
+    }
+
+    pub fn contains(self: *const LabelIndexMap, label: []const u8) bool {
+        return self.get(label) != null;
+    }
+
+    pub fn put(self: *LabelIndexMap, label: []const u8, idx: usize) !void {
+        try self.own.put(label, idx);
+    }
+
+    /// Forget `label`, which is not one of the base's.
+    pub fn remove(self: *LabelIndexMap, label: []const u8) bool {
+        return self.own.remove(label);
+    }
+
+    pub fn iterator(self: *const LabelIndexMap) Iterator {
+        return .{ .base = self.base, .own = self.own.iterator() };
+    }
+
+    pub const Iterator = struct {
+        base: ?*const LabelIndexMap,
+        own: std.StringHashMap(usize).Iterator,
+
+        pub fn next(self: *Iterator) ?std.StringHashMap(usize).Entry {
+            while (true) {
+                if (self.own.next()) |entry| return entry;
+                self.* = (self.base orelse return null).iterator();
+            }
+        }
+    };
+};
 
 pub const UnresolvedHypothesis = struct {
     index: usize,
@@ -216,7 +265,7 @@ pub const RuleApplyContext = struct {
     /// reference to a line that appears later in the proof. Empty for the
     /// search's own contexts, which check one line at a time.
     block_lines: []const ProofScript.ProofLine = &.{},
-    checked: *std.ArrayListUnmanaged(CheckedLine),
+    checked: *CheckedLines,
     diag_scratch: *CompilerDiag.Scratch,
     rule_unify_cache: *Inference.RuleUnifyCache,
     /// The goals the line walk's check learns for the line's open goals;

@@ -7,7 +7,7 @@ const helpers = @import("./helpers.zig");
 const std = helpers.std;
 const ExprId = helpers.ExprId;
 const TheoremContext = helpers.TheoremContext;
-const CheckedLine = helpers.CheckedLine;
+const CheckedLines = helpers.CheckedLines;
 const CheckedIr = helpers.CheckedIr;
 const fixtureFor = helpers.fixtureFor;
 const ContextHarness = helpers.ContextHarness;
@@ -226,9 +226,9 @@ test "proof-free and proof-producing normal forms agree on ACUI bags" {
                 {},
             );
             defer canonicalizer.deinit();
-            var lines: std.ArrayListUnmanaged(CheckedLine) = .empty;
+            var lines: CheckedLines = .empty;
             defer {
-                CheckedIr.deinitLines(allocator, lines.items);
+                CheckedIr.deinitLines(allocator, lines.own.items);
                 lines.deinit(allocator);
             }
             var normalizer = Normalizer.init(

@@ -36,7 +36,7 @@ const Normalize = @import("../normalize.zig");
 const ViewTrace = @import("../../view_trace.zig");
 const Diagnostic = CompilerDiag.Diagnostic;
 const CheckedIr = @import("../../checked_ir.zig");
-const CheckedLine = CheckedIr.CheckedLine;
+const CheckedLines = CheckedIr.CheckedLines;
 const CheckedRef = CheckedIr.CheckedRef;
 const Inference = @import("../inference.zig");
 const Matching = @import("./matching.zig");
@@ -185,7 +185,7 @@ pub fn applyRuleApplication(
         const speculative = first_err != null or next_fallback != null or
             pins.len != 0;
         restoreDiagnostic(self, if (speculative) null else saved_diag);
-        const checked_mark = context.checked.items.len;
+        const checked_mark = context.checked.len();
 
         if (speculative) {
             var attempt = SpeculativeAttempt.run(
@@ -250,7 +250,7 @@ pub fn applyRuleApplication(
                 context.parser,
                 &attempt.theorem_vars,
                 diag_context.theorem_name,
-                context.checked.items[checked_mark..],
+                context.checked.since(checked_mark),
                 diag_context.line_label,
                 diag_context.span,
                 .theorem_application,
@@ -286,7 +286,7 @@ pub fn applyRuleApplication(
             context.parser,
             theorem_vars,
             diag_context.theorem_name,
-            context.checked.items[checked_mark..],
+            context.checked.since(checked_mark),
             diag_context.line_label,
             diag_context.span,
             .theorem_application,
@@ -354,7 +354,7 @@ pub fn probeRuleConclusion(
     theorem_vars: *NameExprMap,
     premise_refs: []const Ref,
 ) anyerror!ConclusionProbe {
-    const checked_mark = context.checked.items.len;
+    const checked_mark = context.checked.len();
     defer CheckedIr.rollbackToMark(
         context.allocator,
         context.checked,
@@ -596,7 +596,7 @@ fn applyRuleCandidateCore(
     defer allocator.free(ref_exprs);
 
     if (kind == .full_application) while (true) {
-        const checked_mark = checked.items.len;
+        const checked_mark = checked.len();
         const sink_mark = if (self.inline_conclusion_sink) |sink| sink.mark() else 0;
         const oracle_mark = if (self.binding_oracle) |oracle| oracle.mark() else 0;
         const open_goals_mark = if (context.open_goals) |records| records.items.len else 0;
@@ -907,7 +907,7 @@ noinline fn finishCandidate(
             )) return error.ConclusionMismatch;
             filled_bindings_owned = false;
         } else {
-            const conclusion_mark = checked.items.len;
+            const conclusion_mark = checked.len();
             _ = (Matching.tryBuildConclusionLine(
                 probe_conversion,
                 candidate.displayed_conclusion,
@@ -916,11 +916,11 @@ noinline fn finishCandidate(
                 filled_bindings,
                 refs,
             ) catch |err| {
-                if (checkedRangeOwnsRefs(checked.items[conclusion_mark..], refs)) {
+                if (checkedRangeOwnsRefs(checked.since(conclusion_mark), refs)) {
                     refs_owned.* = false;
                 }
                 if (checkedRangeOwnsBindings(
-                    checked.items[conclusion_mark..],
+                    checked.since(conclusion_mark),
                     filled_bindings,
                 )) {
                     filled_bindings_owned = false;
@@ -1184,7 +1184,7 @@ noinline fn finishCandidate(
         );
     }
 
-    const concl_checked_mark = checked.items.len;
+    const concl_checked_mark = checked.len();
     const concl_mark = diag_scratch.mark();
     const line_idx = (Matching.tryBuildConclusionLine(
         conversion,
@@ -1194,7 +1194,7 @@ noinline fn finishCandidate(
         candidate.resolved_bindings,
         refs,
     ) catch |err| {
-        if (checkedRangeOwnsRefs(checked.items[concl_checked_mark..], refs)) {
+        if (checkedRangeOwnsRefs(checked.since(concl_checked_mark), refs)) {
             refs_owned.* = false;
         }
         if (self.setProofScratchDiagnosticIfPresent(
@@ -1946,7 +1946,7 @@ fn tryApplyRuleApplicationWithCandidate(
 /// returned attempt (`run` aborts a failed one itself).
 const SpeculativeAttempt = struct {
     allocator: std.mem.Allocator,
-    checked: *std.ArrayListUnmanaged(CheckedLine),
+    checked: *CheckedLines,
     checked_mark: usize,
     sink: ?*InlineConclusionSink,
     sink_mark: usize,
@@ -1982,7 +1982,7 @@ const SpeculativeAttempt = struct {
         var attempt: SpeculativeAttempt = .{
             .allocator = allocator,
             .checked = context.checked,
-            .checked_mark = context.checked.items.len,
+            .checked_mark = context.checked.len(),
             .sink = self.inline_conclusion_sink,
             .sink_mark = if (self.inline_conclusion_sink) |sink| sink.mark() else 0,
             .oracle = self.binding_oracle,
@@ -2127,7 +2127,7 @@ fn elaborateRefs(
                 const line_idx = context.labels.get(label.label) orelse
                     return reportUnknownLabel(self, context, line.label, label);
                 refs[idx] = .{ .line = line_idx };
-                break :blk context.checked.items[line_idx].expr;
+                break :blk context.checked.at(line_idx).expr;
             },
             .application => |inline_app| blk: {
                 const hint = try refinedInlineHint(
@@ -2175,11 +2175,11 @@ fn elaborateRefs(
                         return err;
                     };
                     refs[idx] = .{ .line = line_idx };
-                    break :blk context.checked.items[line_idx].expr;
+                    break :blk context.checked.at(line_idx).expr;
                 }
                 if (try admitNestedPlaceholder(self, context, theorem, inline_app, hint)) |line_idx| {
                     refs[idx] = .{ .line = line_idx };
-                    break :blk context.checked.items[line_idx].expr;
+                    break :blk context.checked.at(line_idx).expr;
                 }
                 const line_idx = try applyRuleApplication(
                     self,
@@ -2198,7 +2198,7 @@ fn elaborateRefs(
                 );
                 refs[idx] = .{ .line = line_idx };
                 const conclusion =
-                    context.checked.items[line_idx].expr;
+                    context.checked.at(line_idx).expr;
                 try recordInlineConclusion(
                     self,
                     context,
@@ -2239,8 +2239,8 @@ fn knownRef(
         },
         .line => |label| {
             const line_idx = context.labels.get(label.label) orelse return null;
-            if (line_idx >= context.checked.items.len) return null;
-            return .{ .ref = .{ .line = line_idx }, .expr = context.checked.items[line_idx].expr };
+            if (line_idx >= context.checked.len()) return null;
+            return .{ .ref = .{ .line = line_idx }, .expr = context.checked.at(line_idx).expr };
         },
         .application => null,
     };

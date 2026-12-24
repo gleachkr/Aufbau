@@ -151,12 +151,11 @@ fn prove(
 
     var theorem = try walk.theorem.fork(work);
     var own = try Check.LineWalk.init(&compiler, work, theory, walk.assertion, walk.block, &theorem);
-    try own.checked.appendSlice(work, walk.checked.items);
+    own.checked = try walk.checked.fork(work, walk.checked.len());
+    own.labels.base = &walk.labels;
     own.last = walk.last;
     // Read only: a tactic's lines have no holes.
     own.unknowns = walk.unknowns;
-    var labels = walk.labels.iterator();
-    while (labels.next()) |entry| try own.labels.put(entry.key_ptr.*, entry.value_ptr.*);
     var vars = walk.theorem_vars.iterator();
     while (vars.next()) |entry| try own.theorem_vars.put(entry.key_ptr.*, entry.value_ptr.*);
 

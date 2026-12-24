@@ -389,7 +389,7 @@ test "apply search does not use checked proof lines as refs" {
             if (hyp.expected == null) null_count += 1;
         }
         try std.testing.expectEqual(@as(usize, 2), null_count);
-        try std.testing.expectEqual(@as(usize, 1), harness.checked.items.len);
+        try std.testing.expectEqual(@as(usize, 1), harness.checked.len());
         return;
     }
     return error.ExpectedApplyCandidate;
@@ -824,7 +824,7 @@ test "search candidate failure leaves no checked lines" {
         theorem.theorem_placeholders.items.len,
     );
     try std.testing.expectEqual(theorem_vars_count, theorem_vars.count());
-    try std.testing.expectEqual(@as(usize, 0), harness.checked.items.len);
+    try std.testing.expectEqual(@as(usize, 0), harness.checked.len());
     try std.testing.expectEqual(@as(usize, 0), harness.diag_scratch.entries.items.len);
     try std.testing.expect(compiler.getDiagnostic() == null);
 }
@@ -896,7 +896,7 @@ test "search candidate rejects boundness failures" {
         block.lines[0],
     );
     try std.testing.expectError(error.BoundnessMismatch, err);
-    try std.testing.expectEqual(@as(usize, 0), harness.checked.items.len);
+    try std.testing.expectEqual(@as(usize, 0), harness.checked.len());
     try std.testing.expectEqual(@as(usize, 0), harness.diag_scratch.entries.items.len);
     try std.testing.expect(compiler.getDiagnostic() == null);
 }
@@ -1062,12 +1062,12 @@ fn commitLineFailingAt(
     ) catch |err| {
         try std.testing.expect(failing.has_induced_failure);
         try std.testing.expectEqual(error.OutOfMemory, err);
-        try std.testing.expectEqual(@as(usize, 0), harness.checked.items.len);
+        try std.testing.expectEqual(@as(usize, 0), harness.checked.len());
         try std.testing.expectEqual(interner_count, theorem.interner.count());
         try std.testing.expectEqual(vars_count, theorem_vars.count());
         return false;
     };
-    try std.testing.expectEqual(harness.checked.items.len - 1, line_idx);
+    try std.testing.expectEqual(harness.checked.len() - 1, line_idx);
     return !failing.has_induced_failure;
 }
 

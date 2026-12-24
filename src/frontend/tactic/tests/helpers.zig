@@ -44,7 +44,7 @@ pub const CompilerContext = @import("../../compiler/context.zig").CompilerContex
 
 pub const CheckedIr = @import("../../checked_ir.zig");
 
-pub const CheckedLine = CheckedIr.CheckedLine;
+pub const CheckedLines = CheckedIr.CheckedLines;
 
 pub const Inference = @import("../../compiler/inference.zig");
 
@@ -166,7 +166,7 @@ pub fn probeSearchLine(
     compiler: *CompilerContext,
     fixture: *Fixture,
     labels: *LabelIndexMap,
-    checked: *std.ArrayListUnmanaged(CheckedLine),
+    checked: *CheckedLines,
     theorem: *TheoremContext,
     theorem_vars: *NameExprMap,
     diag_scratch: *CompilerDiag.Scratch,
@@ -199,7 +199,7 @@ pub fn commitSearchLine(
     compiler: *CompilerContext,
     fixture: *Fixture,
     labels: *LabelIndexMap,
-    checked: *std.ArrayListUnmanaged(CheckedLine),
+    checked: *CheckedLines,
     theorem: *TheoremContext,
     theorem_vars: *NameExprMap,
     diag_scratch: *CompilerDiag.Scratch,
@@ -251,7 +251,7 @@ pub fn expectTimingCounter(value: u64) !void {
 pub const ContextHarness = struct {
     allocator: std.mem.Allocator,
     labels: LabelIndexMap,
-    checked: std.ArrayListUnmanaged(CheckedLine) = .empty,
+    checked: CheckedLines = .empty,
     diag_scratch: CompilerDiag.Scratch,
     cache: Inference.RuleUnifyCache,
 
@@ -266,7 +266,7 @@ pub const ContextHarness = struct {
 
     pub fn deinit(self: *ContextHarness) void {
         self.labels.deinit();
-        CheckedIr.deinitLines(self.allocator, self.checked.items);
+        CheckedIr.deinitLines(self.allocator, self.checked.own.items);
         self.checked.deinit(self.allocator);
         self.diag_scratch.deinit();
         self.cache.deinit();
@@ -345,7 +345,7 @@ pub fn expectCaseLineSearch(
     defer result.deinit();
     try std.testing.expect(result.checked_lines.len > 0);
     try CheckedIr.validateLinesCached(&result.theorem, result.checked_lines);
-    try std.testing.expectEqual(line_index, harness.checked.items.len);
+    try std.testing.expectEqual(line_index, harness.checked.len());
 }
 
 pub fn expectApplyContains(
@@ -404,7 +404,7 @@ pub fn expectApplyContains(
             }
             try std.testing.expectEqual(expected_count, actual_count);
         }
-        try std.testing.expectEqual(@as(usize, 0), harness.checked.items.len);
+        try std.testing.expectEqual(@as(usize, 0), harness.checked.len());
         return;
     }
     return error.ExpectedApplyCandidate;
@@ -458,7 +458,7 @@ pub fn expectApplyNotContains(
             return error.UnexpectedApplyCandidate;
         }
     }
-    try std.testing.expectEqual(@as(usize, 0), harness.checked.items.len);
+    try std.testing.expectEqual(@as(usize, 0), harness.checked.len());
 }
 
 pub fn expectRuleIsUnavailableAtSearchPoint(
@@ -522,7 +522,7 @@ pub fn expectApplyRuleOrder(
     for (expected_names, results.candidates) |expected, actual| {
         try std.testing.expectEqualStrings(expected, actual.rule_name);
     }
-    try std.testing.expectEqual(@as(usize, 0), harness.checked.items.len);
+    try std.testing.expectEqual(@as(usize, 0), harness.checked.len());
 }
 
 pub fn expectInlineSearch(
@@ -565,7 +565,7 @@ pub fn expectInlineSearch(
     );
     defer result.deinit();
     try std.testing.expect(result.checked_lines.len > 0);
-    try std.testing.expectEqual(@as(usize, 0), harness.checked.items.len);
+    try std.testing.expectEqual(@as(usize, 0), harness.checked.len());
 }
 
 // `auto?` recursive generation. Goal `Q` is not provable by any

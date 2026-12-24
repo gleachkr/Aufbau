@@ -13,7 +13,7 @@ const DiagScratch = @import("./diag_scratch.zig");
 const DebugConfig = @import("./debug.zig").DebugConfig;
 const DefOps = @import("./def_ops.zig");
 const AcuiSupport = @import("./acui_support.zig");
-const CheckedLine = @import("./checked_ir.zig").CheckedLine;
+const CheckedLines = @import("./checked_ir.zig").CheckedLines;
 const CheckedRef = @import("./checked_ir.zig").CheckedRef;
 const Types = @import("./normalizer/types.zig");
 const Support = @import("./normalizer/support.zig");
@@ -47,7 +47,7 @@ fn Engine(comptime mode: Mode) type {
     return struct {
         const Self = @This();
         pub const Lines = switch (mode) {
-            .proofs => *std.ArrayListUnmanaged(CheckedLine),
+            .proofs => *CheckedLines,
             .proof_free => void,
         };
 

@@ -31,10 +31,10 @@ pub fn sourceRefExpr(
             const line_idx = context.labels.get(line.label) orelse {
                 return error.UnknownLabel;
             };
-            if (line_idx >= context.checked.items.len) {
+            if (line_idx >= context.checked.len()) {
                 return error.UnknownLabel;
             }
-            break :blk context.checked.items[line_idx].expr;
+            break :blk context.checked.at(line_idx).expr;
         },
         .application => error.UnexpectedInlineRef,
     };
@@ -63,7 +63,7 @@ pub fn buildReferencePool(
     var labels = context.labels.iterator();
     while (labels.next()) |entry| {
         const line_idx = entry.value_ptr.*;
-        if (line_idx >= context.checked.items.len) continue;
+        if (line_idx >= context.checked.len()) continue;
         try line_refs.append(allocator, .{
             .ref = .{ .line = .{
                 .label = entry.key_ptr.*,

@@ -25,6 +25,7 @@ const ViewTrace = @import("../view_trace.zig");
 const DebugTrace = @import("../debug.zig");
 const CheckedIr = @import("../checked_ir.zig");
 const CheckedLine = CheckedIr.CheckedLine;
+const CheckedLines = CheckedIr.CheckedLines;
 const Inference = @import("./inference.zig");
 const Matching = @import("./check/matching.zig");
 const DiagNotes = @import("./check/diag_notes.zig");
@@ -91,7 +92,7 @@ pub fn checkTheoremBlock(
         };
     }
     try walk.raiseHeldFailure();
-    return try walk.checked.toOwnedSlice(allocator);
+    return try walk.checked.own.toOwnedSlice(allocator);
 }
 
 /// The line half of `checkTheoremBlock`: `step` admits or checks one line
@@ -108,7 +109,7 @@ pub const LineWalk = struct {
     theorem: *TheoremContext,
     theorem_vars: NameExprMap,
     labels: LabelIndexMap,
-    checked: std.ArrayListUnmanaged(CheckedLine) = .empty,
+    checked: CheckedLines = .empty,
     rule_unify_cache: Inference.RuleUnifyCache,
     diag_scratch: CompilerDiag.Scratch,
     /// Analysis only: lines with no statement to admit. A placeholder line
@@ -179,7 +180,7 @@ pub const LineWalk = struct {
     }
 
     pub fn deinit(self: *LineWalk) void {
-        CheckedIr.deinitLines(self.allocator, self.checked.items);
+        CheckedIr.deinitLines(self.allocator, self.checked.own.items);
         self.checked.deinit(self.allocator);
         self.unfinished.deinit(self.allocator);
         self.open_goals.deinit(self.allocator);
@@ -197,15 +198,15 @@ pub const LineWalk = struct {
     pub const Mark = struct { checked: usize, last: ?LastLine };
 
     pub fn mark(self: *const LineWalk) Mark {
-        return .{ .checked = self.checked.items.len, .last = self.last };
+        return .{ .checked = self.checked.len(), .last = self.last };
     }
 
     /// Forget the lines stepped since `at`, whose labels are `labels`: for
     /// lines checked on trial, which are not the proof's.
     pub fn rewind(self: *LineWalk, at: Mark, labels: []const []const u8) void {
         for (labels) |label| _ = self.labels.remove(label);
-        CheckedIr.deinitLines(self.allocator, self.checked.items[at.checked..]);
-        self.checked.shrinkRetainingCapacity(at.checked);
+        CheckedIr.deinitLines(self.allocator, self.checked.since(at.checked));
+        self.checked.shrink(at.checked);
         self.last = at.last;
     }
 
@@ -213,7 +214,7 @@ pub const LineWalk = struct {
     /// is reported and its statement taken as written, so the walk goes on,
     /// unless it does not go past this failure (`KeepChecking.goesPast`).
     pub fn step(self: *LineWalk, line: ProofLine) !Next {
-        const checked_mark = self.checked.items.len;
+        const checked_mark = self.checked.len();
         self.open_goals.clearRetainingCapacity();
         const next = self.checkLine(line) catch |err| {
             if (err == error.OutOfMemory) return err;
@@ -678,7 +679,7 @@ pub const LineWalk = struct {
         if (ProofScript.isOpenGoalRuleName(line.application.rule_name)) {
             return try self.admitOpenGoalLine(&apply_context, line, parsed_assertion);
         }
-        const checked_mark = self.checked.items.len;
+        const checked_mark = self.checked.len();
         const line_idx = try applyRuleApplication(
             compiler,
             &apply_context,
@@ -702,7 +703,7 @@ pub const LineWalk = struct {
                 &self.theorem_vars,
                 line,
                 written_assertion.holey,
-                self.checked.items[line_idx].expr,
+                self.checked.at(line_idx).expr,
             );
         }
         const record_surface = read_surface orelse switch (parsed_assertion) {
@@ -710,7 +711,7 @@ pub const LineWalk = struct {
             .concrete => null,
         };
         if (record_surface) |surface| {
-            try self.recordUnknowns(line, surface, self.checked.items[line_idx].expr);
+            try self.recordUnknowns(line, surface, self.checked.at(line_idx).expr);
         }
         try self.checkHoleyBindings(line, line.application, line_idx);
 
@@ -1087,7 +1088,7 @@ pub const LineWalk = struct {
         line_idx: usize,
     ) !void {
         var idx = line_idx;
-        const rule_line = while (true) switch (self.checked.items[idx].data) {
+        const rule_line = while (true) switch (self.checked.at(idx).data) {
             .rule => |rule_line| break rule_line,
             .transport => |transport| switch (transport.source) {
                 .line => |source| idx = source,
@@ -1214,7 +1215,7 @@ pub const LineWalk = struct {
     fn admit(self: *LineWalk, line: ProofLine, line_idx: usize) !void {
         try self.labels.put(line.label, line_idx);
         self.last = .{
-            .expr = self.checked.items[line_idx].expr,
+            .expr = self.checked.at(line_idx).expr,
             .idx = line_idx,
             .label = line.label,
             .span = line.span,
@@ -1233,8 +1234,8 @@ pub const LineWalk = struct {
     ) !void {
         const compiler = self.compiler;
         // Lines an inline application added before the line failed.
-        CheckedIr.deinitLines(self.allocator, self.checked.items[checked_mark..]);
-        self.checked.shrinkRetainingCapacity(checked_mark);
+        CheckedIr.deinitLines(self.allocator, self.checked.since(checked_mark));
+        self.checked.shrink(checked_mark);
 
         const diag = compiler.getDiagnostic().?;
         compiler.restoreDiagnostic(null);
@@ -1253,8 +1254,8 @@ pub const LineWalk = struct {
         line: ProofLine,
         checked_mark: usize,
     ) !void {
-        CheckedIr.deinitLines(self.allocator, self.checked.items[checked_mark..]);
-        self.checked.shrinkRetainingCapacity(checked_mark);
+        CheckedIr.deinitLines(self.allocator, self.checked.since(checked_mark));
+        self.checked.shrink(checked_mark);
         if (self.compiler.getDiagnostic()) |diag| switch (diag.detail) {
             .open_goal => |info| try self.open_goals.append(self.allocator, .{
                 .at = diag.span.?.start,
@@ -1347,7 +1348,7 @@ pub const LineWalk = struct {
         };
         if (final.expr != theorem_concl) {
             const final_mark = diag_scratch.mark();
-            const checked_mark = checked.items.len;
+            const checked_mark = checked.len();
             DebugTrace.traceBoundary(
                 compiler.debug,
                 "reconciling the final line with the theorem conclusion",
@@ -1398,7 +1399,7 @@ pub const LineWalk = struct {
                     parser,
                     theorem_vars,
                     assertion.name,
-                    checked.items[checked_mark..],
+                    checked.since(checked_mark),
                     final.label,
                     final.span,
                     .final_reconciliation,
@@ -1569,12 +1570,11 @@ fn filledLineChecks(
     };
     if (parsed == .holey) return false;
 
-    var scratch: std.ArrayListUnmanaged(CheckedLine) = .empty;
+    var scratch = try apply_context.checked.fork(allocator, checked_mark);
     defer {
         CheckedIr.rollbackToMark(allocator, &scratch, checked_mark);
         scratch.deinit(allocator);
     }
-    try scratch.appendSlice(allocator, apply_context.checked.items[0..checked_mark]);
     var probe_context = apply_context.*;
     probe_context.checked = &scratch;
     _ = applyRuleApplication(
@@ -1591,7 +1591,7 @@ fn filledLineChecks(
         error.OutOfMemory => return err,
         else => return false,
     };
-    CheckedIr.validateLinesCached(&probe_theorem, scratch.items[checked_mark..]) catch
+    CheckedIr.validateLinesCached(&probe_theorem, scratch.since(checked_mark)) catch
         return false;
     return true;
 }
@@ -1719,7 +1719,7 @@ fn checkOpenGoalRefs(
 fn admitSorryLine(
     self: *CompilerContext,
     allocator: std.mem.Allocator,
-    checked: *std.ArrayListUnmanaged(CheckedLine),
+    checked: *CheckedLines,
     assertion: AssertionStmt,
     line: ProofLine,
     parsed_assertion: Holes.ParsedAssertion,

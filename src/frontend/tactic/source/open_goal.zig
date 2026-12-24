@@ -135,9 +135,9 @@ fn facts(allocator: std.mem.Allocator, site: Site) ![]const Fact {
     }
     for (site.block_lines[0..site.line_index]) |line| {
         const line_idx = site.context.labels.get(line.label) orelse continue;
-        if (line_idx >= site.context.checked.items.len) continue;
+        if (line_idx >= site.context.checked.len()) continue;
         try out.append(allocator, .{
-            .expr = site.context.checked.items[line_idx].expr,
+            .expr = site.context.checked.at(line_idx).expr,
             .text = line.label,
         });
     }

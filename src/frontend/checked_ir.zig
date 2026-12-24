@@ -35,6 +35,56 @@ pub const CheckedLine = struct {
     };
 };
 
+/// The checked lines of a proof, by index. A fork shares the lines it was
+/// cut from and holds only those added to it, so that a trial costs what it
+/// adds, not what the proof already has.
+pub const CheckedLines = struct {
+    /// Another list's lines, in front of `own`. Not to be freed here.
+    base: []const CheckedLine = &.{},
+    own: std.ArrayListUnmanaged(CheckedLine) = .empty,
+
+    pub const empty: CheckedLines = .{};
+
+    /// Frees the list, not what its lines hold (`deinitLines`).
+    pub fn deinit(self: *CheckedLines, allocator: std.mem.Allocator) void {
+        self.own.deinit(allocator);
+        self.* = undefined;
+    }
+
+    /// A list that starts with the first `count` lines of this one, which
+    /// must not change while the fork is in use.
+    pub fn fork(self: *const CheckedLines, allocator: std.mem.Allocator, count: usize) !CheckedLines {
+        if (count <= self.base.len) return .{ .base = self.base[0..count] };
+        const own = self.own.items[0 .. count - self.base.len];
+        if (self.base.len == 0) return .{ .base = own };
+        var copy: CheckedLines = .{ .base = self.base };
+        try copy.own.appendSlice(allocator, own);
+        return copy;
+    }
+
+    pub fn len(self: *const CheckedLines) usize {
+        return self.base.len + self.own.items.len;
+    }
+
+    pub fn at(self: *const CheckedLines, idx: usize) CheckedLine {
+        return if (idx < self.base.len) self.base[idx] else self.own.items[idx - self.base.len];
+    }
+
+    /// The lines from `mark` on, none of which is the base's.
+    pub fn since(self: *const CheckedLines, mark: usize) []const CheckedLine {
+        return self.own.items[mark - self.base.len ..];
+    }
+
+    pub fn append(self: *CheckedLines, allocator: std.mem.Allocator, line: CheckedLine) !void {
+        try self.own.append(allocator, line);
+    }
+
+    /// Drop the lines from `mark` on, none of which is the base's.
+    pub fn shrink(self: *CheckedLines, mark: usize) void {
+        self.own.shrinkRetainingCapacity(mark - self.base.len);
+    }
+};
+
 pub const DepViolation = struct {
     line_idx: usize,
     rule_id: u32,
@@ -224,14 +274,14 @@ fn depViolationDetail(
 }
 
 pub fn appendRuleLine(
-    lines: *std.ArrayListUnmanaged(CheckedLine),
+    lines: *CheckedLines,
     allocator: std.mem.Allocator,
     expr: ExprId,
     rule_id: u32,
     bindings: []const ExprId,
     refs: []const CheckedRef,
 ) !usize {
-    const idx = lines.items.len;
+    const idx = lines.len();
     try lines.append(allocator, .{
         .expr = expr,
         .data = .{ .rule = .{
@@ -244,13 +294,13 @@ pub fn appendRuleLine(
 }
 
 pub fn appendTransportLine(
-    lines: *std.ArrayListUnmanaged(CheckedLine),
+    lines: *CheckedLines,
     allocator: std.mem.Allocator,
     expr: ExprId,
     source_expr: ExprId,
     source: CheckedRef,
 ) !usize {
-    const idx = lines.items.len;
+    const idx = lines.len();
     try lines.append(allocator, .{
         .expr = expr,
         .data = .{ .transport = .{
@@ -262,11 +312,11 @@ pub fn appendTransportLine(
 }
 
 pub fn appendSorryLine(
-    lines: *std.ArrayListUnmanaged(CheckedLine),
+    lines: *CheckedLines,
     allocator: std.mem.Allocator,
     expr: ExprId,
 ) !usize {
-    const idx = lines.items.len;
+    const idx = lines.len();
     try lines.append(allocator, .{ .expr = expr, .data = .sorry });
     return idx;
 }
@@ -295,11 +345,42 @@ pub fn deinitLines(
 
 pub fn rollbackToMark(
     allocator: std.mem.Allocator,
-    lines: *std.ArrayListUnmanaged(CheckedLine),
+    lines: *CheckedLines,
     mark: usize,
 ) void {
-    deinitLines(allocator, lines.items[mark..]);
-    lines.shrinkRetainingCapacity(mark);
+    deinitLines(allocator, lines.since(mark));
+    lines.shrink(mark);
+}
+
+test "a fork of checked lines adds nothing to the list it was cut from" {
+    const allocator = std.testing.allocator;
+    var lines: CheckedLines = .empty;
+    defer lines.deinit(allocator);
+    for (0..3) |expr| _ = try appendSorryLine(&lines, allocator, @intCast(expr));
+
+    var fork = try lines.fork(allocator, 2);
+    defer fork.deinit(allocator);
+    try std.testing.expectEqual(2, try appendSorryLine(&fork, allocator, 7));
+    try std.testing.expectEqual(3, try appendSorryLine(&fork, allocator, 8));
+
+    // A fork of a fork, cut inside its own lines and inside its base.
+    var second = try fork.fork(allocator, 3);
+    defer second.deinit(allocator);
+    var first = try fork.fork(allocator, 1);
+    defer first.deinit(allocator);
+    try std.testing.expectEqual(3, try appendSorryLine(&second, allocator, 9));
+
+    try expectExprs(&.{ 0, 1, 2 }, &lines);
+    try expectExprs(&.{ 0, 1, 7, 8 }, &fork);
+    try expectExprs(&.{ 0, 1, 7, 9 }, &second);
+    try expectExprs(&.{0}, &first);
+    rollbackToMark(allocator, &fork, 2);
+    try expectExprs(&.{ 0, 1 }, &fork);
+}
+
+fn expectExprs(expected: []const ExprId, lines: *const CheckedLines) !void {
+    try std.testing.expectEqual(expected.len, lines.len());
+    for (expected, 0..) |expr, idx| try std.testing.expectEqual(expr, lines.at(idx).expr);
 }
 
 test "validateLinesCached rejects placeholder bindings" {

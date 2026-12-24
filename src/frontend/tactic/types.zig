@@ -19,7 +19,7 @@ const CompilerViews = @import("../views.zig");
 const FreshSelect = @import("../compiler/fresh_select.zig");
 const CompilerDiag = @import("../diag.zig");
 const CheckedIr = @import("../checked_ir.zig");
-const CheckedLine = CheckedIr.CheckedLine;
+const CheckedLines = CheckedIr.CheckedLines;
 const Inference = @import("../compiler/inference.zig");
 const Check = @import("../compiler/check.zig");
 const Analyze = @import("../compiler/pipeline/analyze.zig");
@@ -86,7 +86,7 @@ pub const Context = struct {
     sort_vars: *const SortVarRegistry,
     assertion: AssertionStmt,
     labels: *const LabelIndexMap,
-    checked: *std.ArrayListUnmanaged(CheckedLine),
+    checked: *CheckedLines,
     diag_scratch: *CompilerDiag.Scratch,
     rule_unify_cache: *Inference.RuleUnifyCache,
     available_rule_count: usize,
@@ -99,7 +99,7 @@ pub const Context = struct {
     pub fn ruleApplyContext(
         self: *const Context,
         allocator: std.mem.Allocator,
-        checked: *std.ArrayListUnmanaged(CheckedLine),
+        checked: *CheckedLines,
     ) Check.RuleApplyContext {
         return .{
             .allocator = allocator,

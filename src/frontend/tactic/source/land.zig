@@ -103,7 +103,16 @@ pub const Proof = struct {
 
 /// The first of `outcome`'s fragments that checks at `site`, with its
 /// bindings as the tactic gave them, or null. Allocated on `site.work`.
+/// The only one is returned unchecked: there is no other to take, and the
+/// check of its line, which comes next, says what is wrong with it.
 pub fn first(site: *Site, outcome: tactic.Outcome) !?Proof {
+    if (outcome.fragments.len == 1) {
+        const only = outcome.fragments[0];
+        const fits = only.by == .application or (site.path.len != 0 and !only.whole_line);
+        if (fits and only.lines.len == 0) {
+            return .{ .lines = &.{}, .by = only.by, .whole_line = only.whole_line };
+        }
+    }
     // As in `land`, the checks have a budget of their own.
     var checks: ?types.GlobalBudget =
         if (site.options.work_budget) |limit| types.GlobalBudget.init(limit) else null;

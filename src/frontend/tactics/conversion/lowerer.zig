@@ -38,7 +38,7 @@ const flattenAcExpr = conversion.flattenAcExpr;
 const Normalizer = @import("../../normalizer.zig").Normalizer;
 const Canonicalizer = @import("../../normalizer.zig").Canonicalizer;
 const CheckedIr = @import("../../checked_ir.zig");
-const CheckedLine = CheckedIr.CheckedLine;
+const CheckedLines = CheckedIr.CheckedLines;
 const CompilerDiag = @import("../../diag.zig");
 const Matching = @import("../../compiler/check/matching.zig");
 const AcuiBag = @import("../../acui_bag.zig");
@@ -279,7 +279,7 @@ pub const Lowerer = struct {
     const NormState = struct {
         /// Proof lines the normalizer emits as it reduces; discarded —
         /// only the resulting expressions gate the grouping.
-        lines: std.ArrayListUnmanaged(CheckedLine) = .empty,
+        lines: CheckedLines = .empty,
         normalizer: Normalizer,
     };
 
@@ -2666,9 +2666,9 @@ pub const Lowerer = struct {
     /// Whether the checker's conversion ladder turns a line deriving
     /// `derived` into one stating `stated`.
     fn checkerConverts(self: *Lowerer, derived: ExprId, stated: ExprId) !bool {
-        var checked = std.ArrayListUnmanaged(CheckedLine).empty;
+        var checked: CheckedLines = .empty;
         defer {
-            CheckedIr.deinitLines(self.work, checked.items);
+            CheckedIr.deinitLines(self.work, checked.own.items);
             checked.deinit(self.work);
         }
         var scratch = CompilerDiag.Scratch.init(self.work);

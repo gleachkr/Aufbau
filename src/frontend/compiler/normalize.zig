@@ -8,7 +8,7 @@ const Normalizer = @import("../normalizer.zig").Normalizer;
 const Canonicalizer = @import("../normalizer.zig").Canonicalizer;
 const CommonTargetResult = @import("../normalizer.zig").CommonTargetResult;
 const CheckedIr = @import("../checked_ir.zig");
-const CheckedLine = CheckedIr.CheckedLine;
+const CheckedLines = CheckedIr.CheckedLines;
 const CompilerDiag = @import("../diag.zig");
 const DebugConfig = @import("../debug.zig").DebugConfig;
 const DebugTrace = @import("../debug.zig");
@@ -91,7 +91,7 @@ pub fn buildNormalizedConversionWithProviderAndDebug(
     theorem: *TheoremContext,
     registry: *RewriteRegistry,
     env: *const GlobalEnv,
-    checked: *std.ArrayListUnmanaged(CheckedLine),
+    checked: *CheckedLines,
     scratch: *CompilerDiag.Scratch,
     actual: ExprId,
     expected: ExprId,
@@ -131,7 +131,7 @@ pub fn buildNormalizedConversionWithProviderAndDebug(
     // Two sides that differ only in the order of their ACUI members are
     // proved equal by moving the members out of place, which costs far
     // less than sorting both sides.
-    const lines_mark = checked.items.len;
+    const lines_mark = checked.len();
     const rearrange_mark = scratch.mark();
     if (normalizer.buildRearrangement(actual, expected)) |rearranged| {
         if (rearranged) |conv_line_idx| {
@@ -252,7 +252,7 @@ pub fn buildExpectedNormalizationWithDebug(
     theorem: *TheoremContext,
     registry: *RewriteRegistry,
     env: *const GlobalEnv,
-    checked: *std.ArrayListUnmanaged(CheckedLine),
+    checked: *CheckedLines,
     scratch: *CompilerDiag.Scratch,
     expected: ExprId,
     debug: DebugConfig,

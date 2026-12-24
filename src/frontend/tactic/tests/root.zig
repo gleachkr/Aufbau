@@ -3,6 +3,7 @@
 //! its own `tests/` (`tactics/search/tests/`, `tactics/conversion/tests/`).
 
 comptime {
+    _ = @import("./call_tests.zig");
     _ = @import("./open_goal_tests.zig");
     // The two normalizer engines, on the bags inference and the checker
     // both read.

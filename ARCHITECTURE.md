@@ -1403,7 +1403,11 @@ compile. When the line walk (`compiler/check.zig`) reaches a line with calls,
 (`TheoremContext.fork`), with the line's other calls standing as markers, and
 hands back proof source. The line is then checked with that proof in place of
 its calls. Terms, variables and diagnostics of the search never reach the
-theorem, and the checker's application code knows nothing of tactics.
+theorem, and the checker's application code knows nothing of tactics. The
+walk's checked lines and labels are forks too (`CheckedLines`,
+`LabelIndexMap`): they borrow the proof's and hold only what is added, so a
+call costs the same at the end of a long proof as at its start. A tactic's
+only proof is not checked before the line is (`land.zig` `first`).
 
 There are distinct engines with different contracts:
 

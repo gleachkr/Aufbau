@@ -7,7 +7,7 @@ const RewriteRegistry = @import("./rewrite_registry.zig").RewriteRegistry;
 const TemplateExpr = @import("./rules.zig").TemplateExpr;
 const Normalizer = @import("./normalizer.zig").Normalizer;
 const Canonicalizer = @import("./normalizer.zig").Canonicalizer;
-const CheckedLine = @import("./checked_ir.zig").CheckedLine;
+const CheckedLines = @import("./checked_ir.zig").CheckedLines;
 const CompilerDiag = @import("./diag.zig");
 
 /// Finish a normalized comparison by canonicalizing both mirrored
@@ -56,7 +56,7 @@ pub fn finish(
     // the two sides together exceed the one step budget they share here.
     if (canonicalizer.all_provable.? and steps <= canonicalizer.step_limit) return true;
 
-    var checked = std.ArrayListUnmanaged(CheckedLine).empty;
+    var checked: CheckedLines = .empty;
     defer checked.deinit(allocator);
     var normalizer = Normalizer.initWithScratch(
         allocator,

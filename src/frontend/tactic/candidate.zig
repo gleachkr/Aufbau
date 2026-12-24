@@ -7,6 +7,7 @@ const RuleApplication = ProofScript.RuleApplication;
 const CompilerContext = @import("../compiler/context.zig").CompilerContext;
 const CheckedIr = @import("../checked_ir.zig");
 const CheckedLine = CheckedIr.CheckedLine;
+const CheckedLines = CheckedIr.CheckedLines;
 const Check = @import("../compiler/check.zig");
 const Goal = types.Goal;
 const Context = types.Context;
@@ -106,9 +107,10 @@ pub fn commit(
         result.theorem_vars.deinit();
         result.theorem.deinit();
     }
-    try context.checked.ensureUnusedCapacity(allocator, result.checked_lines.len);
+    const checked = &context.checked.own;
+    try checked.ensureUnusedCapacity(allocator, result.checked_lines.len);
     try theorem.promote(&result.theorem);
-    context.checked.appendSliceAssumeCapacity(result.checked_lines);
+    checked.appendSliceAssumeCapacity(result.checked_lines);
     theorem_vars.deinit();
     theorem_vars.* = result.theorem_vars;
     return result.line_idx;
@@ -123,7 +125,7 @@ const AttemptOutput = struct {
 };
 
 /// Validate one assembly: run the checker on COW clones of the caller's
-/// theorem and vars and a scratch copy of the checked IR. The caller's state
+/// theorem and vars and a fork of the checked IR. The caller's state
 /// is only read; `probe` and `commit` decide what happens to the result.
 fn tryCandidate(
     compiler: *CompilerContext,
@@ -150,10 +152,9 @@ fn tryCandidate(
     );
     errdefer attempt_theorem_vars.deinit();
 
-    var scratch_checked = std.ArrayListUnmanaged(CheckedLine).empty;
+    const checked_mark = context.checked.len();
+    var scratch_checked = try context.checked.fork(allocator, checked_mark);
     defer scratch_checked.deinit(allocator);
-    try scratch_checked.appendSlice(allocator, context.checked.items);
-    const checked_mark = scratch_checked.items.len;
 
     var attempt_context = context.ruleApplyContext(allocator, &scratch_checked);
     const line = Check.ApplicationLine{
@@ -211,9 +212,9 @@ fn tryCandidate(
     );
     const new_lines = try allocator.dupe(
         CheckedLine,
-        scratch_checked.items[checked_mark..],
+        scratch_checked.since(checked_mark),
     );
-    scratch_checked.shrinkRetainingCapacity(checked_mark);
+    scratch_checked.shrink(checked_mark);
 
     return .{
         .line_idx = line_idx,

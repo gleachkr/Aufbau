@@ -14,7 +14,7 @@ const ProofScript = @import("../proof_script.zig");
 const CompilerDiag = @import("../diag.zig");
 const CompilerContext = @import("../compiler/context.zig").CompilerContext;
 const CheckedIr = @import("../checked_ir.zig");
-const CheckedLine = CheckedIr.CheckedLine;
+const CheckedLines = CheckedIr.CheckedLines;
 const Inference = @import("../compiler/inference.zig");
 const Holes = @import("../compiler/holes.zig");
 const DiagnosticSink = @import("../compiler/diagnostic_sink.zig").DiagnosticSink;
@@ -106,7 +106,7 @@ pub fn searchContext(
     allocator: std.mem.Allocator,
     fixture: *Fixture,
     labels: *LabelIndexMap,
-    checked: *std.ArrayListUnmanaged(CheckedLine),
+    checked: *CheckedLines,
     diag_scratch: *CompilerDiag.Scratch,
     rule_unify_cache: *Inference.RuleUnifyCache,
 ) Context {

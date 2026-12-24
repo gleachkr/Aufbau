@@ -8,7 +8,7 @@ const Inference = @import("../inference.zig");
 const Normalize = @import("../normalize.zig");
 const DebugConfig = @import("../../debug.zig").DebugConfig;
 const CheckedIr = @import("../../checked_ir.zig");
-const CheckedLine = CheckedIr.CheckedLine;
+const CheckedLines = CheckedIr.CheckedLines;
 const CheckedRef = CheckedIr.CheckedRef;
 const appendRuleLine = CheckedIr.appendRuleLine;
 const appendTransportLine = CheckedIr.appendTransportLine;
@@ -56,7 +56,7 @@ pub const ConversionContext = struct {
     theorem: *TheoremContext,
     registry: *RewriteRegistry,
     env: *const GlobalEnv,
-    checked: *std.ArrayListUnmanaged(CheckedLine),
+    checked: *CheckedLines,
     scratch: *CompilerDiag.Scratch,
     debug: DebugConfig,
     /// Lets a rung name hidden def dummies with theorem variables. Null
@@ -137,7 +137,7 @@ pub fn convertTo(
         convertNormalizedThenUnfolded,
         convertUnfoldedToNormalForm,
     }) |rung| {
-        const mark = ctx.checked.items.len;
+        const mark = ctx.checked.len();
         const rung_scratch = ctx.scratch.mark();
         if (rung(ctx, provider, source, have, want)) |maybe_ref| {
             if (maybe_ref) |ref| return ref;

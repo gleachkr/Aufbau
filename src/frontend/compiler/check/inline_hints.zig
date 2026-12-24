@@ -871,8 +871,8 @@ fn knownInlineSiblingRefExpr(
             const line_idx = context.labels.get(label.label) orelse {
                 break :blk null;
             };
-            if (line_idx >= context.checked.items.len) break :blk null;
-            break :blk context.checked.items[line_idx].expr;
+            if (line_idx >= context.checked.len()) break :blk null;
+            break :blk context.checked.at(line_idx).expr;
         },
         .application => null,
     };

@@ -132,9 +132,9 @@ fn considerSuggestion(
 pub fn closestKeyName(map: anytype, name: []const u8) ?[]const u8 {
     var best: ?[]const u8 = null;
     var best_dist: usize = std.math.maxInt(usize);
-    var it = map.keyIterator();
-    while (it.next()) |key| {
-        considerSuggestion(name, key.*, &best, &best_dist);
+    var it = map.iterator();
+    while (it.next()) |entry| {
+        considerSuggestion(name, entry.key_ptr.*, &best, &best_dist);
     }
     return best;
 }
