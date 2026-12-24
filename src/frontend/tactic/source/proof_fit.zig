@@ -102,6 +102,7 @@ fn failures(
     var held: ?Diagnostic = null;
     point.checkAlone(allocator, mm0_src, proof_src, block, .{
         .placeholders = true,
+        .run_tactics = false,
         .past_failures = if (only_past) |labels| .{ .of_lines = labels } else .all,
         .diagnostics = sink,
     }) catch |err| switch (err) {

@@ -2,8 +2,11 @@
 //! offers.
 //!
 //! A tactic is a marker `name?` in a proof that a host (the editor,
-//! `abc search`) replaces by the proof text the tactic finds. A compile
-//! never runs one. The parser accepts any `IDENT?` as a marker
+//! `abc search`) replaces by the proof text the tactic finds. Written
+//! `name!` it is a call instead: a compile runs the tactic and goes on with
+//! the proof it finds (`call.zig`). What a tactic finds may therefore
+//! depend only on its `Site`, and its limits count work, never time. The
+//! parser accepts any `IDENT?` as a marker
 //! (`proof_script.isSearchPlaceholderRuleName`); which names mean something
 //! is decided here, at run time.
 //!

@@ -464,6 +464,10 @@ pub const CompilerContext = struct {
     /// result in a line that holds another). False on the compile path,
     /// which rejects every placeholder.
     allow_search_placeholders: bool = false,
+    /// Whether a line's check runs its tactic calls (`auto!`). False in the
+    /// checks a tactic's own run makes of the proof around its marker,
+    /// which take a call for the placeholder `auto?`.
+    run_tactics: bool = true,
     /// Set while the analysis walks the proofs; null on the compile path,
     /// which stops at the first failure.
     keep_checking: ?KeepChecking = null,

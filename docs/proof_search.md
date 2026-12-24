@@ -38,7 +38,8 @@ any other. So a bug in the search can only ever produce a *rejected* or a
 
 Two consequences follow:
 
-- **A placeholder is scaffolding, not a finished step.** The compiler
+- **A placeholder is scaffolding, not a finished step** (a [tactic
+  call](#tactic-calls-auto) is the exception). The compiler
   will not emit MMB for a theorem whose proof still contains an `auto?`,
   `exact?`, `ref?` or `conversion?`. You replace the placeholder with
   the concrete line the search proposes, in the editor or with
@@ -385,6 +386,40 @@ abstraction off. Such a rule works out its abstraction by comparing the
 proved premise with the line, so until the premise is proved the slot says
 nothing about what to prove. Write that statement on a line of its own and
 cite it.
+
+## Tactic calls: `auto!`
+
+Written with a `!`, a tactic is run by the compiler:
+
+```text
+l1: $ a $ by exact!
+l2: $ b $ by mp [#1, auto! (depth: 3)]
+```
+
+Each time the line is checked the search runs, and the line is checked with
+the proof it finds, as if you had written that proof. The verifier sees only
+the finished proof. `auto!`, `exact!`, `ref!` and `conversion!` take the
+parameters their `?` forms take, and go wherever those go.
+
+Use a call for a step whose proof is of no interest, such as a side
+condition. Keep in mind:
+
+- **It costs its search on every compile**, and in the editor on every check
+  of its proof.
+- **It finds what `auto?` would.** To see the proof, or to write it out for
+  good, change the `!` to `?` and take the suggestion, or run
+  `abc search --fill`.
+- **A later version may search differently**, and miss a proof this one
+  finds, or find another. A proof written out does not have this problem.
+- **It fails like any other step.** The error gives the goal of a call in a
+  reference slot, and says whether the search was complete or which limit it
+  reached.
+- Calls on one line are proved from left to right. A call may take its goal
+  from any premise that is written out, on either side of it.
+- A call does not help determine a [named unknown](holes.md): those are
+  worked out from the rules the proof names, before any search runs.
+
+`sorry!` is not a tactic. It admits its line without a proof.
 
 ## The editing workflow
 

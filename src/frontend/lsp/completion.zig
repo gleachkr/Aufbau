@@ -304,7 +304,7 @@ fn proofCompletionsAt(
             app.block_index,
             offset,
             replacement,
-            placeholderTokenAt(text, replacement),
+            tacticMarkAt(text, replacement),
             .{
                 .write = app.refs_span == null and
                     app.binding_list_span == null,
@@ -326,7 +326,7 @@ fn proofCompletionsAt(
             app.block_index,
             app.line_start,
             replacement,
-            placeholderTokenAt(text, replacement),
+            tacticMarkAt(text, replacement),
         ),
         .rule_position => |block_index| try appendProofRuleCompletions(
             self,
@@ -335,7 +335,7 @@ fn proofCompletionsAt(
             block_index,
             offset,
             replacement,
-            placeholderTokenAt(text, replacement),
+            tacticMarkAt(text, replacement),
             .{
                 .write = !argumentsFollow(text, replacement.end),
                 .snippet = options.snippet_support,
@@ -590,7 +590,7 @@ const SearchTactic = struct {
 
 /// `sorry!` is offered after the search tactics: it is the other non-rule
 /// justification a line can carry. Only in rule-name position (a reference
-/// slot has no goal to admit), and not for a token already holding a `?`.
+/// slot has no goal to admit), and not for a token that is a tactic's.
 const sorry_completion = SearchTactic{
     .label = proof_script.sorry_name,
     .detail = "admit this line without a proof",
@@ -612,19 +612,24 @@ const tactic_sort_texts = blk: {
 /// rule name is, so they ride along with the rule completions instead of
 /// forming a context of their own, and they lead the list: a few fixed
 /// entries a reader can learn, ahead of the theory's rules. A line's own
-/// proof (`in_slot` false) leaves out those that fill only a slot.
+/// proof (`in_slot` false) leaves out those that fill only a slot. Over a
+/// token with a `!` they are offered as calls (`auto!`).
 fn appendSearchTacticCompletions(
     list: *std.ArrayListUnmanaged(CompletionItem),
     allocator: std.mem.Allocator,
     replacement: SourceRange,
     in_slot: bool,
+    mark: ?u8,
 ) !void {
     var registry = try tactic_mod.Registry.initBuiltin(allocator);
     defer registry.deinit();
     for (registry.tactics.items, 0..) |tactic, idx| {
         if (tactic.slot_only and !in_slot) continue;
         try appendTacticCompletion(list, allocator, replacement, .{
-            .label = tactic.marker,
+            .label = if (mark == '!')
+                try std.mem.concat(allocator, u8, &.{ tactic.marker[0 .. tactic.marker.len - 1], "!" })
+            else
+                tactic.marker,
             .detail = tactic.summary,
             .sort_text = tactic_sort_texts[@min(idx, tactic_sort_texts.len - 1)],
             .markdown = tactic.doc,
@@ -649,15 +654,17 @@ fn appendTacticCompletion(
     });
 }
 
-/// Whether the token being completed already holds a `?`. No rule name can
-/// contain one, so the reader has committed to a placeholder and the theory's
+/// The `?` or `!` the token being completed already holds. No rule name can
+/// contain either, so the reader has committed to a tactic and the theory's
 /// rules are noise. Narrowing here rather than leaving it to the client keeps
 /// the answer the same in every editor: clients disagree about whether `?` is
 /// part of a word, and the ones that say no do not filter the list at all.
-fn placeholderTokenAt(text: []const u8, replacement: SourceRange) bool {
+fn tacticMarkAt(text: []const u8, replacement: SourceRange) ?u8 {
     const end = @min(replacement.end, text.len);
     const start = @min(replacement.start, end);
-    return std.mem.indexOfScalar(u8, text[start..end], '?') != null;
+    const at = std.mem.indexOfAny(u8, text[start..end], "?!") orelse return null;
+    if (proof_script.isSorryRuleName(text[start..end])) return null;
+    return text[start + at];
 }
 
 /// How a rule completion writes the rule's premises.
@@ -733,12 +740,12 @@ fn appendProofRuleCompletions(
     block_index: usize,
     use_start: usize,
     replacement: SourceRange,
-    placeholder_token: bool,
+    mark: ?u8,
     slots: PremiseSlots,
     in_slot: bool,
 ) !void {
-    try appendSearchTacticCompletions(list, allocator, replacement, in_slot);
-    if (placeholder_token) return;
+    try appendSearchTacticCompletions(list, allocator, replacement, in_slot, mark);
+    if (mark != null) return;
     try appendTacticCompletion(list, allocator, replacement, sorry_completion);
     var seen = std.StringHashMapUnmanaged(void){};
     for (self.proof_rules) |rule| {
@@ -788,13 +795,13 @@ fn appendProofReferenceCompletions(
     block_index: usize,
     line_start: usize,
     replacement: SourceRange,
-    placeholder_token: bool,
+    mark: ?u8,
 ) !void {
     // A reference slot also accepts a placeholder — `mp [auto?, #1]` fills just
     // the first premise — so the tactics belong here too, with those that fill
     // only a slot.
-    try appendSearchTacticCompletions(list, allocator, replacement, true);
-    if (placeholder_token) return;
+    try appendSearchTacticCompletions(list, allocator, replacement, true, mark);
+    if (mark != null) return;
     const block = self.proof_blocks[block_index];
     if (block.hyp_count_known) {
         var i: usize = 1;
@@ -1212,7 +1219,7 @@ fn identifierCompletionReplacementRange(
 }
 
 fn tokenChar(ch: u8, placeholder_position: bool) bool {
-    return completionTokenChar(ch) or (placeholder_position and ch == '?');
+    return completionTokenChar(ch) or (placeholder_position and (ch == '?' or ch == '!'));
 }
 
 fn mathCompletionReplacementRange(

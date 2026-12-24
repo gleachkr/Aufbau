@@ -6,6 +6,7 @@ const proof_case_loop_test = @import("test_options").proof_case_loop_test;
 
 const Compiler = mm0.Compiler;
 const Mmb = mm0.Mmb;
+const Tactics = mm0.CompilerSupport.Tactics;
 
 const ProofCaseOutcome = union(enum) {
     pass,
@@ -22,6 +23,9 @@ const ProofCaseOutcome = union(enum) {
 const ProofCase = struct {
     stem: []const u8,
     outcome: ProofCaseOutcome,
+    /// It calls the tactics of the providers compiled in by default, and is
+    /// skipped in a build without one of them.
+    calls_tactics: bool = false,
 };
 
 const ProofCaseMetadata = struct {
@@ -1100,6 +1104,11 @@ const proof_cases = [_]ProofCase{
         .outcome = .{ .fail = error.TermInPureSort },
     },
     .{ .stem = "pass_sorry_line", .outcome = .sorry },
+    .{ .stem = "pass_tactic_call", .outcome = .pass, .calls_tactics = true },
+    .{ .stem = "fail_tactic_call_miss", .outcome = .{ .fail = error.TacticFailed }, .calls_tactics = true },
+    .{ .stem = "fail_tactic_call_unknown", .outcome = .{ .fail = error.UnknownTactic }, .calls_tactics = true },
+    .{ .stem = "fail_tactic_call_arguments", .outcome = .{ .fail = error.TacticArguments }, .calls_tactics = true },
+    .{ .stem = "fail_tactic_call_parameter", .outcome = .{ .fail = error.TacticParameter }, .calls_tactics = true },
     .{
         .stem = "fail_sorry_line_arguments",
         .outcome = .{ .fail = error.SorryLineArguments },
@@ -1416,6 +1425,7 @@ test "compiler proof cases from files" {
 
     for (proof_cases) |case| {
         if (!matchesTestFilter(case.stem)) continue;
+        if (case.calls_tactics and !(Tactics.has("search") and Tactics.has("conversion"))) continue;
         // A case's `.mm0` may import other files (under `lib/`); the join
         // is what the compiler, the verifier, and mm0-c all see.
         var case_arena = std.heap.ArenaAllocator.init(allocator);

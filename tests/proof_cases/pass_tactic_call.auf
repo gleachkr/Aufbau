@@ -1,0 +1,34 @@
+-- A tactic call `name!` runs the tactic `name?` in the compile, and the
+-- line is checked with the proof it finds.
+on_a_line
+---------
+l1: $ (a /\ b) /\ a $ by auto!
+
+in_a_slot
+---------
+l1: $ a /\ b $ by an_i [ref!, exact!]
+
+-- The slot's goal, `a`, comes from the premise beside it.
+goal_from_either_side
+---------------------
+l1: $ b $ by mp [#1, auto!]
+
+several
+-------
+l1: $ a /\ b $ by exact!
+l2: $ (a /\ b) /\ (b /\ a) $ by an_i [ref!, an_i [auto!, #1]]
+
+with_params
+-----------
+l1: $ a /\ a $ by auto! (depth: 3)
+
+-- `conversion!` finds lines of its own, which no other line can cite.
+new_lines
+---------
+l1: $ f (f (f (f s))) = s $ by conversion!
+
+new_lines_twice
+---------------
+l1: $ f (f s) = s $ by conversion!
+l2: $ f (f (f (f t))) = t $ by conversion!
+l3: $ f (f s) = s /\ f (f (f (f t))) = t $ by an_i [l1, l2]

@@ -2303,5 +2303,6 @@ fn freshens(renamed: []const FreshenDecl, idx: usize) bool {
 fn isOrdinaryRuleName(name: []const u8) bool {
     return !ProofScript.isOpenGoalRuleName(name) and
         !ProofScript.isSorryRuleName(name) and
+        !ProofScript.isTacticCallName(name) and
         !ProofScript.isSearchPlaceholderRuleName(name);
 }

@@ -1,0 +1,4 @@
+-- A call takes no references.
+t
+---
+l1: $ a /\ b $ by auto! [#1]

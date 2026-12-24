@@ -99,6 +99,8 @@ fn fail(name: []const u8, comptime format: []const u8, args: anytype) noreturn {
     @panic("compile oracle failed");
 }
 
+// A proof may call tactics (`auto!`), each a search with its own budget, so
+// the limit is that of the search target.
 test "fuzz compile then verify" {
-    try harness.run("compile", .{}, try harness.seeds(), compileThenVerify);
+    try harness.run("compile", .{ .time_limit_s = 120 }, try harness.seeds(), compileThenVerify);
 }

@@ -1,0 +1,4 @@
+-- Nothing proves `b`.
+t
+---
+l1: $ a /\ b $ by an_i [#1, auto!]

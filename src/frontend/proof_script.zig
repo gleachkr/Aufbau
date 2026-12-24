@@ -1022,10 +1022,8 @@ pub const Parser = struct {
         if (self.peek() == '?') {
             self.pos += 1;
             rule_name = self.src[rule_start..self.pos];
-        } else if (std.mem.eql(u8, rule_name, sorry_base) and self.peek() == '!') {
-            // `sorry!` is a line-level justification only: a reference slot
-            // has no stated goal to admit, so the reference path below does
-            // not lex it and `[sorry!]` fails on the `!`.
+        } else if (self.peek() == '!') {
+            // A tactic call, or `sorry!`.
             self.pos += 1;
             rule_name = self.src[rule_start..self.pos];
         }
@@ -1059,7 +1057,7 @@ pub const Parser = struct {
         var search_params: []const SearchParam = &.{};
         var binding_list_span: ?Span = null;
         if (self.consumeOptionalProofDelimiter('(')) |binding_start| {
-            if (isSearchPlaceholderRuleName(rule_name)) {
+            if (isSearchPlaceholderRuleName(rule_name) or isTacticCallName(rule_name)) {
                 const parsed = try self.parsePlaceholderBindings();
                 arg_bindings = parsed.bindings;
                 search_params = parsed.params;
@@ -1265,7 +1263,11 @@ pub const Parser = struct {
             };
         }
         var label = try self.parseIdentifier();
-        if (self.peek() == '?') {
+        // `sorry!` is a line-level justification only: a reference slot has
+        // no stated goal to admit, so `[sorry!]` fails on the `!`.
+        if (self.peek() == '?' or
+            (self.peek() == '!' and !std.mem.eql(u8, label, sorry_base)))
+        {
             self.pos += 1;
             label = self.src[start..self.pos];
             return .{
@@ -1888,6 +1890,23 @@ pub fn isOpenGoalRuleName(name: []const u8) bool {
 /// `?` is not an identifier character, so no rule can have such a name.
 pub fn isSearchPlaceholderRuleName(name: []const u8) bool {
     return name.len > 1 and name[name.len - 1] == '?';
+}
+
+/// A tactic call, `name!`: the tactic whose marker is `name?`, run by the
+/// check of its line, which goes on with the proof the tactic finds
+/// (`tactic/call.zig`). `!` is not an identifier character, so no rule can
+/// have such a name. `sorry!` is not a call.
+pub fn isTacticCallName(name: []const u8) bool {
+    return name.len > 1 and name[name.len - 1] == '!' and !isSorryRuleName(name);
+}
+
+pub fn applicationHasTacticCall(application: RuleApplication) bool {
+    if (isTacticCallName(application.rule_name)) return true;
+    for (application.refs) |ref| switch (ref) {
+        .application => |child| if (applicationHasTacticCall(child)) return true,
+        .hyp, .line => {},
+    };
+    return false;
 }
 
 /// The first open goal in `application`, itself or an inline application

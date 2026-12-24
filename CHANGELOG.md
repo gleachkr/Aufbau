@@ -5,6 +5,14 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ## [Unreleased]
 
+### Added
+
+- Tactic calls. A tactic written with `!` instead of `?` (`auto!`, `exact!`,
+  `ref!`, `conversion!`) runs in the compile, on a line or in a reference
+  slot (`mp [#1, auto!]`), and the line is checked with the proof it finds.
+  A call that finds none is an error that gives its goal and how the search
+  ended, also as data (`tactic_failure`).
+
 ### Changed
 
 - Compiling a large development takes much less time and memory. The Lean0

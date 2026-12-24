@@ -100,6 +100,7 @@ pub fn suggestionsAtSourceOffset(
     // A result is checked in the whole line, where another placeholder may
     // still stand: the checker admits it as the goal it fills.
     compiler.allow_search_placeholders = true;
+    compiler.run_tactics = false;
 
     var theorem = TheoremContext.init(work);
     defer theorem.deinit();
@@ -133,7 +134,7 @@ pub fn suggestionsAtSourceOffset(
         work,
         fixture.theory,
         fixture.assertion,
-        target.block.lines,
+        target.block,
         &theorem,
     );
     defer walk.deinit();

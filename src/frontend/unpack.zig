@@ -144,10 +144,11 @@ fn countInlineApplications(app: RuleApplication) usize {
     return count;
 }
 
-/// A search placeholder or an open goal: an inline application with no
+/// A search placeholder, a tactic call or an open goal: an inline application with no
 /// conclusion of its own to lift onto a line.
 fn containsUnfinishedMarker(app: RuleApplication) bool {
     if (ProofScript.isSearchPlaceholderRuleName(app.rule_name) or
+        ProofScript.isTacticCallName(app.rule_name) or
         ProofScript.isOpenGoalRuleName(app.rule_name)) return true;
     for (app.refs) |ref| switch (ref) {
         .application => |child| {

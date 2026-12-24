@@ -1397,6 +1397,14 @@ source-offset adapter used by editor requests. `fixture.zig` builds the
 theory at a proof point through the analysis walk. Source queries use a per-call work arena
 and copy returned suggestions into the caller's allocator.
 
+A tactic call, `auto!`, runs the tactic of the marker `auto?` during a
+compile. When the line walk (`compiler/check.zig`) reaches a line with calls,
+`tactic/call.zig` proves each on a walk of its own over a fork of the theorem
+(`TheoremContext.fork`), with the line's other calls standing as markers, and
+hands back proof source. The line is then checked with that proof in place of
+its calls. Terms, variables and diagnostics of the search never reach the
+theorem, and the checker's application code knows nothing of tactics.
+
 There are distinct engines with different contracts:
 
 - `tactics/search/core/` is the search core behind `auto?` and `exact?`

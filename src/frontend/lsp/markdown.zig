@@ -256,6 +256,14 @@ pub const sorry_markdown =
     \\warning here, and the verifier rejects the output.
 ;
 
+/// Hover text for a tactic call, `name!`, which resolves to no rule.
+pub const tactic_call_markdown =
+    \\A tactic call: the compiler runs the search each time it checks this
+    \\line, and goes on with the proof found.
+    \\
+    \\To see that proof, write `?` for the `!` and ask for code actions.
+;
+
 /// Hover text for an open goal, `?`, which resolves to no rule.
 pub const open_goal_markdown =
     \\`?` is an open goal: this step is still to be proved.

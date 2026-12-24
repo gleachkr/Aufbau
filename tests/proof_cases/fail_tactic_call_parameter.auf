@@ -1,0 +1,4 @@
+-- The depth is out of range.
+t
+---
+l1: $ a /\ b $ by auto! (depth: 0)

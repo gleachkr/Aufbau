@@ -513,6 +513,14 @@ pub const DiagnosticSink = struct {
             .open_goal => |info| .{ .open_goal = .{
                 .goal = self.stableString(info.goal),
             } },
+            .tactic_failure => |info| .{ .tactic_failure = .{
+                .goal = self.stableString(info.goal),
+                .stop = self.stableString(info.stop),
+                .exhaustive = info.exhaustive,
+            } },
+            .tactic_parameter => |info| .{ .tactic_parameter = .{
+                .problem = self.stableRequiredString(info.problem),
+            } },
         };
     }
 

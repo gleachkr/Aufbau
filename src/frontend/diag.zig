@@ -111,6 +111,7 @@ pub const DiagnosticKind = enum {
     sorry_line_arguments,
     open_goal,
     open_goal_bindings,
+    tactic_call,
     cites_unfinished_line,
     proof_heap_large,
 };
@@ -228,6 +229,21 @@ pub const DiagnosticDetail = union(enum) {
     /// line does not determine it.
     open_goal: struct {
         goal: ?[]const u8,
+    },
+    /// Why a tactic call (`auto!`) found no proof.
+    tactic_failure: struct {
+        /// The goal of a call in a reference slot, with `_` for what the
+        /// line does not fix; null when it fixes none of it, and for a call
+        /// that justifies its line.
+        goal: ?[]const u8,
+        /// The limit the search reached (`SearchEnd.Stop`), if any.
+        stop: ?[]const u8,
+        /// No limit hid a proof, so larger ones would not help.
+        exhaustive: bool,
+    },
+    /// What is wrong with a tactic call's parameter, in the active locale.
+    tactic_parameter: struct {
+        problem: []const u8,
     },
 };
 
@@ -678,6 +694,10 @@ pub const DiagnosticError = error{
     SorryLineArguments,
     OpenGoal,
     OpenGoalBindings,
+    UnknownTactic,
+    TacticArguments,
+    TacticParameter,
+    TacticFailed,
     CitesUnfinishedLine,
     SortMismatch,
     TermMismatch,
@@ -1352,6 +1372,7 @@ pub fn diagnosticSummary(diag: Diagnostic) []const u8 {
         .sorry_line_arguments => t("kind_sorry_line_arguments"),
         .open_goal => t("kind_open_goal"),
         .open_goal_bindings => t("kind_open_goal_bindings"),
+        .tactic_call => compilerErrorSummary(diag.err),
         .cites_unfinished_line => t("kind_cites_unfinished_line"),
         .proof_heap_large => t("kind_proof_heap_large"),
     };
@@ -1651,6 +1672,10 @@ fn compilerErrorSummary(err: DiagnosticError) []const u8 {
         error.SorryLineArguments => t("kind_sorry_line_arguments"),
         error.OpenGoal => t("kind_open_goal"),
         error.OpenGoalBindings => t("kind_open_goal_bindings"),
+        error.UnknownTactic => t("err_UnknownTactic"),
+        error.TacticArguments => t("err_TacticArguments"),
+        error.TacticParameter => t("err_TacticParameter"),
+        error.TacticFailed => t("err_TacticFailed"),
         error.CitesUnfinishedLine => t("kind_cites_unfinished_line"),
         error.ProofHeapLarge => t("kind_proof_heap_large"),
     };
@@ -2014,6 +2039,19 @@ fn writeDetailContextLines(
                 try writer.writeAll(line_separator);
                 try writer.writeAll(t("detail_goal_undetermined"));
             }
+        },
+        .tactic_failure => |info| {
+            if (info.goal) |goal| try writeContextLine(writer, line_separator, "detail_goal", .{goal});
+            if (info.stop) |stop| {
+                try writeContextLine(writer, line_separator, "detail_tactic_stop", .{stop});
+            } else if (info.exhaustive) {
+                try writer.writeAll(line_separator);
+                try writer.writeAll(t("detail_tactic_exhaustive"));
+            }
+        },
+        .tactic_parameter => |info| {
+            try writer.writeAll(line_separator);
+            try writer.writeAll(info.problem);
         },
         .name_suggestion => |info| {
             try writeContextLine(

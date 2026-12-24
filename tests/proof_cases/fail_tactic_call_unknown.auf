@@ -1,0 +1,4 @@
+-- No tactic has this name.
+t
+---
+l1: $ a /\ b $ by an_i [#1, magic!]

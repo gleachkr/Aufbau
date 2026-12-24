@@ -39,6 +39,12 @@ pub fn writeDetail(
         .name_suggestion => |info| try writeFields(jw, .{ .suggestion = info.suggestion }),
         .expected_char => |info| try writeFields(jw, .{ .expected = &[1]u8{info.ch} }),
         .open_goal => |info| try writeFields(jw, .{ .goal = info.goal }),
+        .tactic_failure => |info| try writeFields(jw, .{
+            .goal = info.goal,
+            .stop = info.stop,
+            .exhaustive = info.exhaustive,
+        }),
+        .tactic_parameter => |info| try writeFields(jw, .{ .problem = info.problem }),
         .proof_heap => |info| try writeFields(jw, .{ .heapLen = info.heap_len }),
         .missing_binder_assignment => |info| try writeFields(jw, .{
             .binder = info.binder_name,

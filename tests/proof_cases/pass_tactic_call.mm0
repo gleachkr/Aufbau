@@ -1,0 +1,30 @@
+delimiter $ ( ) $;
+provable sort wff;
+sort obj;
+term imp (a b: wff): wff; infixr imp: $->$ prec 25;
+term an (a b: wff): wff; infixl an: $/\$ prec 30;
+term eq (s t: obj): wff; infixl eq: $=$ prec 40;
+term f (s: obj): obj;
+
+axiom ax_1 (a b: wff): $ a -> b -> a $;
+axiom ax_2 (a b c: wff): $ (a -> b -> c) -> (a -> b) -> a -> c $;
+axiom mp (a b: wff): $ a -> b $ > $ a $ > $ b $;
+axiom an_i (a b: wff): $ a $ > $ b $ > $ a /\ b $;
+axiom an_l (a b: wff): $ a /\ b $ > $ a $;
+
+--| @relation obj eq eq_refl eq_trans eq_sym _
+axiom eq_refl (s: obj): $ s = s $;
+axiom eq_trans (s t u: obj): $ s = t $ > $ t = u $ > $ s = u $;
+axiom eq_sym (s t: obj): $ s = t $ > $ t = s $;
+--| @congr
+axiom f_congr (s t: obj): $ s = t $ > $ f s = f t $;
+--| @conversion ltr
+axiom ff (s: obj): $ f (f s) = s $;
+
+theorem on_a_line (a b: wff): $ a $ > $ b $ > $ (a /\ b) /\ a $;
+theorem in_a_slot (a b: wff): $ a $ > $ b $ > $ a /\ b $;
+theorem goal_from_either_side (a b c: wff): $ a -> b $ > $ a /\ c $ > $ b $;
+theorem several (a b: wff): $ a $ > $ b $ > $ (a /\ b) /\ (b /\ a) $;
+theorem with_params (a: wff): $ a $ > $ a /\ a $;
+theorem new_lines (s: obj): $ f (f (f (f s))) = s $;
+theorem new_lines_twice (s t: obj): $ f (f s) = s /\ f (f (f (f t))) = t $;

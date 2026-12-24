@@ -127,6 +127,9 @@ pub const BlockPoint = struct {
         inline_conclusions: ?*InlineConclusionSink = null,
         /// Admit search placeholders, as an editor's analysis does.
         placeholders: bool = false,
+        /// Run the proof's tactic calls; otherwise they are taken for
+        /// placeholders, which `placeholders` admits.
+        run_tactics: bool = true,
         /// Go on past a line that fails, as an analysis does. Either way
         /// the check fails with the proof's first error.
         past_failures: PastFailures = .none,
@@ -159,6 +162,7 @@ pub const BlockPoint = struct {
         context.hole_inference_sink = alone.holes;
         context.inline_conclusion_sink = alone.inline_conclusions;
         context.allow_search_placeholders = alone.placeholders;
+        context.run_tactics = alone.run_tactics;
         // Which failures a whole analysis would report does not matter
         // here, so no rule counts as invalid.
         const no_rules = std.StringHashMap(void).init(allocator);

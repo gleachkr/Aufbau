@@ -1382,6 +1382,40 @@ test "global hover renders prose annotations as a doc comment" {
     );
 }
 
+test "a tactic call hovers and completes as a call" {
+    try @import("../tactics.zig").require("search");
+    const mm0_text =
+        \\provable sort wff;
+        \\axiom use (p: wff): $ p $ > $ p $;
+        \\theorem main (p: wff): $ p $ > $ p $;
+    ;
+    const proof_text =
+        \\main
+        \\----
+        \\l1: $ p $ by use [auto!]
+    ;
+    var snapshot = try buildSnapshot(mm0_text, proof_text);
+    defer snapshot.deinit();
+
+    const offset = std.mem.indexOf(u8, proof_text, "auto!").?;
+    const hover = try snapshot.hoverAt(.proof, offset + 1) orelse return error.MissingHover;
+    try std.testing.expectEqualStrings(
+        "auto!",
+        snapshot.proof_text.?[hover.range.start..hover.range.end],
+    );
+
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const items = try snapshot.completionsAt(arena_state.allocator(), .proof, offset + "auto!".len, .{});
+    // Swapping the tactic takes the `!` along, and the theory's rules are
+    // not offered.
+    for (items) |item| {
+        try std.testing.expect(std.mem.endsWith(u8, item.label, "!"));
+        try std.testing.expectEqualStrings("auto!", proof_text[item.replacement.start..item.replacement.end]);
+    }
+    try std.testing.expect(items.len > 1);
+}
+
 test "sorry! hovers as an admitted line and is offered with the tactics" {
     const mm0_text =
         \\provable sort wff;

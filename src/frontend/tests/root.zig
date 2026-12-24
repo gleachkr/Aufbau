@@ -775,14 +775,33 @@ test "proof script parser recovery requires underlines on later blocks" {
     try std.testing.expect(!parser.recoverToNextItemBoundary());
 }
 
+test "a name with a ! is a tactic call, except sorry!" {
+    const src =
+        \\main
+        \\----
+        \\l1: $ top $ by a! (depth: 3)
+        \\l2: $ top $ by keep [b!, l1]
+        \\l3: $ top $ by sorry!
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var parser = ProofScript.Parser.init(arena.allocator(), src);
+    const lines = (try parser.nextBlock()).?.lines;
+    try std.testing.expect(ProofScript.isTacticCallName(lines[0].application.rule_name));
+    try std.testing.expectEqual(@as(u64, 3), lines[0].application.search_params[0].value);
+    try std.testing.expectEqualStrings("b!", lines[1].application.refs[0].application.rule_name);
+    try std.testing.expect(ProofScript.applicationHasTacticCall(lines[1].application));
+    try std.testing.expect(!ProofScript.applicationHasTacticCall(lines[2].application));
+}
+
 test "lenient parser keeps a broken line's label and goal" {
-    // `by a!` does not parse: only `sorry` takes a `!`. (`by a?` does: any
-    // name with a `?` is a tactic marker.)
+    // `by a~` does not parse. (`by a?` and `by a!` do: any name with a `?` is
+    // a tactic marker, and any with a `!` a tactic call.)
     const src =
         \\main
         \\----
         \\l1: $ top $ by keep []
-        \\l2: $ top $ by a!
+        \\l2: $ top $ by a~
         \\l3: $ top $ by keep [l1]
     ;
 
@@ -808,7 +827,7 @@ test "lenient parser keeps a broken line's label and goal" {
     );
     // The line claims its own text and no more.
     try std.testing.expectEqualStrings(
-        "l2: $ top $ by a!",
+        "l2: $ top $ by a~",
         src[broken.span.start..broken.span.end],
     );
     try std.testing.expect((try parser.nextBlock()) == null);
@@ -859,7 +878,7 @@ test "lenient parser stops a block at the next item header" {
     const src =
         \\main
         \\----
-        \\l1: $ top $ by a!
+        \\l1: $ top $ by a~
         \\
         \\later
         \\-----
@@ -886,9 +905,9 @@ test "lenient parser terminates on a run of broken lines at eof" {
     const src =
         \\main
         \\----
-        \\l1: $ top $ by a!
-        \\l2: $ top $ by a!
-        \\l3: $ top $ by a!
+        \\l1: $ top $ by a~
+        \\l2: $ top $ by a~
+        \\l3: $ top $ by a~
     ;
 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -949,7 +968,7 @@ test "strict parser still rejects a broken proof line" {
         \\main
         \\----
         \\l1: $ top $ by keep []
-        \\l2: $ top $ by a!
+        \\l2: $ top $ by a~
         \\l3: $ top $ by keep [l1]
     ;
 

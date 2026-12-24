@@ -187,6 +187,14 @@ const BodyBuilder = struct {
             });
             return;
         }
+        if (proof_script.isTacticCallName(app.rule_name)) {
+            try self.addSymbol(.{
+                .source_range = proofSpanRange(app.rule_span),
+                .target_range = null,
+                .markdown = markdown.tactic_call_markdown,
+            });
+            return;
+        }
         if (proof_script.isOpenGoalRuleName(app.rule_name)) {
             try self.addSymbol(.{
                 .source_range = proofSpanRange(app.rule_span),

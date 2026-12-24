@@ -779,6 +779,26 @@ pub const TheoremContext = struct {
         return copy;
     }
 
+    /// A copy-on-write clone for work that is thrown away: it allocates on
+    /// `allocator` and shares no memo with this theorem, so `allocator` may
+    /// be released whole while this theorem lives on. This theorem must not
+    /// change meanwhile.
+    pub fn fork(self: *const TheoremContext, allocator: std.mem.Allocator) !TheoremContext {
+        // A shallow view whose lists are only read; the clone's own land on
+        // `allocator`.
+        var view = self.*;
+        view.allocator = allocator;
+        view.shared_memo = null;
+        view.stable_limit = std.math.maxInt(ExprId);
+        var copy = try view.clone();
+        copy.interner.base = &self.interner;
+        copy.interner.allocator = allocator;
+        copy.stable_limit = std.math.maxInt(ExprId);
+        copy.shared_memo = allocator.create(SharedMemo) catch null;
+        if (copy.shared_memo) |memo| memo.* = .{};
+        return copy;
+    }
+
     /// Materialize a copy-on-write clone into a standalone theorem, for a
     /// clone that outlives its base (see `ExprInterner.flatten`); `promote`
     /// does this itself.

@@ -54,6 +54,7 @@ const ensureConcreteCheckedIrRange = @import("./check/checked_range.zig").ensure
 const findSearchPlaceholder = @import("./check/suggest.zig").findSearchPlaceholder;
 const OpenGoals = @import("./check/open_goals.zig");
 const AcuiBag = @import("../acui_bag.zig");
+const TacticCall = @import("../tactic/call.zig");
 const NamedUnknowns = @import("./check/unknowns.zig");
 const UnknownsSolve = @import("./check/unknowns_solve.zig");
 const Apply = @import("./check/apply.zig");
@@ -69,7 +70,7 @@ pub fn checkTheoremBlock(
     theorem: *TheoremContext,
     theorem_concl: ExprId,
 ) ![]const CheckedLine {
-    var walk = try LineWalk.init(self, allocator, theory, assertion, block.lines, theorem);
+    var walk = try LineWalk.init(self, allocator, theory, assertion, block, theorem);
     defer walk.deinit();
     try walk.solveUnknowns(theorem_concl);
     errdefer walk.reportHeldGoals(false) catch {};
@@ -103,8 +104,7 @@ pub const LineWalk = struct {
     allocator: std.mem.Allocator,
     theory: *TheoryState,
     assertion: AssertionStmt,
-    /// Every line of the block, for the unknown-label diagnostic.
-    block_lines: []const ProofLine,
+    block: TheoremBlock,
     theorem: *TheoremContext,
     theorem_vars: NameExprMap,
     labels: LabelIndexMap,
@@ -161,7 +161,7 @@ pub const LineWalk = struct {
         allocator: std.mem.Allocator,
         theory: *TheoryState,
         assertion: AssertionStmt,
-        block_lines: []const ProofLine,
+        block: TheoremBlock,
         theorem: *TheoremContext,
     ) !LineWalk {
         return .{
@@ -169,7 +169,7 @@ pub const LineWalk = struct {
             .allocator = allocator,
             .theory = theory,
             .assertion = assertion,
-            .block_lines = block_lines,
+            .block = block,
             .theorem = theorem,
             .theorem_vars = try buildTheoremVarMap(allocator, assertion),
             .labels = LabelIndexMap.init(allocator),
@@ -336,6 +336,9 @@ pub const LineWalk = struct {
             error.DuplicateLabel,
             error.OpenGoal,
             error.OpenGoalBindings,
+            error.UnknownTactic,
+            error.TacticArguments,
+            error.TacticParameter,
             error.CheckStackExhausted,
             error.FallbackCycle,
             => false,
@@ -489,7 +492,7 @@ pub const LineWalk = struct {
         );
     }
 
-    fn checkLine(self: *LineWalk, line: ProofLine) !Next {
+    fn checkLine(self: *LineWalk, line: ProofLine) anyerror!Next {
         const compiler = self.compiler;
         const allocator = self.allocator;
         const assertion = self.assertion;
@@ -507,8 +510,10 @@ pub const LineWalk = struct {
             return .stop;
         }
 
+        const calls_tactic = ProofScript.applicationHasTacticCall(line.application);
         const has_placeholder =
-            ProofScript.applicationHasSearchPlaceholder(line.application);
+            ProofScript.applicationHasSearchPlaceholder(line.application) or
+            (calls_tactic and !compiler.run_tactics);
         if (has_placeholder and !compiler.allow_search_placeholders) {
             const placeholder =
                 findSearchPlaceholder(line.application) orelse line.application;
@@ -634,6 +639,11 @@ pub const LineWalk = struct {
             }
         }
 
+        if (calls_tactic) {
+            const found = try TacticCall.run(self, line, parsed_assertion);
+            return try self.checkFound(line, found);
+        }
+
         if (ProofScript.isSorryRuleName(line.application.rule_name)) {
             try self.admit(line, try admitSorryLine(
                 compiler,
@@ -658,7 +668,7 @@ pub const LineWalk = struct {
             .sort_vars = &self.theory.sort_vars,
             .assertion = assertion,
             .labels = &self.labels,
-            .block_lines = self.block_lines,
+            .block_lines = self.block.lines,
             .checked = &self.checked,
             .diag_scratch = &self.diag_scratch,
             .rule_unify_cache = &self.rule_unify_cache,
@@ -708,18 +718,35 @@ pub const LineWalk = struct {
         return .next;
     }
 
+    /// Check `line` with the proof its tactic calls found in their place.
+    /// The lines that proof needs stand in front of it, and no other line
+    /// can cite them.
+    fn checkFound(self: *LineWalk, line: ProofLine, found: TacticCall.Found) anyerror!Next {
+        const start = self.mark();
+        const labels = try self.allocator.alloc([]const u8, found.lines.len);
+        defer self.allocator.free(labels);
+        for (found.lines, labels) |new, *label| label.* = new.label;
+        errdefer self.rewind(start, labels);
+        for (found.lines) |new| _ = try self.checkLine(new);
+        var proved = line;
+        proved.application = found.application;
+        const next = try self.checkLine(proved);
+        for (labels) |label| _ = self.labels.remove(label);
+        return next;
+    }
+
     /// Solve the block's named unknowns from all its lines before the walk
     /// (`unknowns_solve.zig`); `conclusion` is the theorem's, when the last
     /// line is to prove it.
     pub fn solveUnknowns(self: *LineWalk, conclusion: ?ExprId) !void {
         if (self.compiler.hole_inference_sink) |sink| self.hover_from = sink.items.items.len;
-        self.hold_goals = UnknownsSolve.mayNameUnknowns(&self.theory.parser, self.block_lines);
+        self.hold_goals = UnknownsSolve.mayNameUnknowns(&self.theory.parser, self.block.lines);
         try UnknownsSolve.solve(.{
             .allocator = self.allocator,
             .theory = self.theory,
             .theorem = self.theorem,
             .theorem_vars = &self.theorem_vars,
-            .lines = self.block_lines,
+            .lines = self.block.lines,
             .conclusion = conclusion,
         }, &self.unknowns);
     }
@@ -763,7 +790,7 @@ pub const LineWalk = struct {
             &self.theorem_vars,
         );
         defer names.deinit(self.allocator);
-        for (self.block_lines) |line| {
+        for (self.block.lines) |line| {
             const parsed = Holes.parseAssertion(
                 &self.theory.parser,
                 self.theorem,
@@ -791,7 +818,7 @@ pub const LineWalk = struct {
         const sink = self.compiler.hole_inference_sink orelse return;
         if (!sink.fixed_unknowns) return;
         if (self.unknowns.bound.count() == 0 and self.unknowns.partial.count() == 0) return;
-        for (self.block_lines) |line| {
+        for (self.block.lines) |line| {
             const parsed = Holes.parseAssertion(
                 &self.theory.parser,
                 self.theorem,

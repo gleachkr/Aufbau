@@ -56,17 +56,7 @@ pub fn land(site: *Site, outcome: tactic.Outcome) !SourceSuggestions {
     defer site.compiler.work_budget = saved_budget;
 
     var stats: TrimStats = .{};
-    const landing: SuggestionSite = .{
-        .compiler = site.compiler,
-        .context = site.context,
-        .checks = if (checks) |*budget| budget else null,
-        .stats = &stats,
-        .line = site.line,
-        .line_goal = site.line_goal,
-        .path = site.path,
-        .theorem = site.theorem,
-        .theorem_vars = site.theorem_vars,
-    };
+    const landing: SuggestionSite = .of(site, if (checks) |*budget| budget else null, &stats);
     const max_results = site.maxResults();
     var items: std.ArrayListUnmanaged(SourceSuggestion) = .empty;
     for (outcome.fragments) |fragment| {
@@ -104,6 +94,85 @@ pub fn land(site: *Site, outcome: tactic.Outcome) !SourceSuggestions {
     return result;
 }
 
+/// A fragment that checks, as source: what a tactic call goes on with.
+pub const Proof = struct {
+    lines: []const ProofScript.ProofLine,
+    by: Ref,
+    whole_line: bool,
+};
+
+/// The first of `outcome`'s fragments that checks at `site`, with its
+/// bindings as the tactic gave them, or null. Allocated on `site.work`.
+pub fn first(site: *Site, outcome: tactic.Outcome) !?Proof {
+    // As in `land`, the checks have a budget of their own.
+    var checks: ?types.GlobalBudget =
+        if (site.options.work_budget) |limit| types.GlobalBudget.init(limit) else null;
+    const saved_budget = site.compiler.work_budget;
+    site.compiler.work_budget = if (checks) |*budget| budget.workBudget() else null;
+    defer site.compiler.work_budget = saved_budget;
+    var stats: TrimStats = .{};
+    const landing: SuggestionSite = .of(site, if (checks) |*budget| budget else null, &stats);
+    var fitting = Fitting.init(site);
+
+    for (outcome.fragments) |fragment| {
+        const mark = site.walk.mark();
+        var stood: std.ArrayListUnmanaged(ProofScript.ProofLine) = .empty;
+        defer forget(site, mark, stood.items);
+        if (!try stand(site, fragment.lines, &stood)) continue;
+        if (!try landing.forFragment(fragment).validatesRef(site.work, fragment.by)) continue;
+        if (fitting) |*fit| if (!try fit.admits(fragment.by, fragment.whole_line)) continue;
+        return .{ .lines = stood.items, .by = fragment.by, .whole_line = fragment.whole_line };
+    }
+    return null;
+}
+
+/// Check `lines`, a fragment's, as the next lines of the proof, and add
+/// each that checks to `stood`. They stand in the walk until `forget`.
+/// False at the first that fails.
+fn stand(
+    site: *Site,
+    lines: []const tactic.NewLine,
+    stood: *std.ArrayListUnmanaged(ProofScript.ProofLine),
+) !bool {
+    if (lines.len == 0) return true;
+    const names = try ViewTrace.DiagNames.build(
+        site.work,
+        site.theorem,
+        site.context.parser,
+        site.theorem_vars,
+    );
+    for (lines) |new| {
+        const line = lineOf(new, try ViewTrace.formatExprNamed(
+            site.work,
+            site.theorem,
+            site.context.env,
+            &names,
+            new.assertion,
+        ));
+        if (!try checksAsLine(site, line)) return false;
+        try stood.append(site.work, line);
+    }
+    return true;
+}
+
+fn forget(site: *Site, mark: Check.LineWalk.Mark, stood: []const ProofScript.ProofLine) void {
+    for (stood) |line| _ = site.walk.labels.remove(line.label);
+    site.walk.rewind(mark, &.{});
+}
+
+/// `new`, stated as `assertion`, as a line of the proof. It has no place
+/// in the source.
+fn lineOf(new: tactic.NewLine, assertion: []const u8) ProofScript.ProofLine {
+    const none: Span = .{ .start = 0, .end = 0 };
+    return .{
+        .label = new.label,
+        .label_span = none,
+        .assertion = .{ .text = assertion, .span = none },
+        .application = new.by,
+        .span = none,
+    };
+}
+
 /// The edit for `fragment`, or null when it does not check.
 fn offer(site: *Site, landing: SuggestionSite, fragment: tactic.Fragment) !?SourceSuggestion {
     const work = site.work;
@@ -112,36 +181,17 @@ fn offer(site: *Site, landing: SuggestionSite, fragment: tactic.Fragment) !?Sour
     // The new lines stand, as lines of the proof, only while `by` is
     // checked against them.
     const mark = site.walk.mark();
-    var stepped: std.ArrayListUnmanaged([]const u8) = .empty;
-    defer site.walk.rewind(mark, stepped.items);
-    if (fragment.lines.len != 0) {
-        const names = try ViewTrace.DiagNames.build(
-            work,
-            site.theorem,
-            site.context.parser,
-            site.theorem_vars,
-        );
-        const indent = site.proof_src[site.line.span.start..site.line.label_span.start];
-        for (fragment.lines) |new| {
-            const assertion = try ViewTrace.formatExprNamed(
-                work,
-                site.theorem,
-                site.context.env,
-                &names,
-                new.assertion,
-            );
-            if (!try checksAsLine(site, new, assertion)) return null;
-            try stepped.append(work, new.label);
-            try text.print(work, "{s}{s}: $ {s} $ by ", .{ indent, new.label, assertion });
-            try renderApplication(work, &text, new.by);
-            try text.append(work, '\n');
-        }
+    var stood: std.ArrayListUnmanaged(ProofScript.ProofLine) = .empty;
+    defer forget(site, mark, stood.items);
+    if (!try stand(site, fragment.lines, &stood)) return null;
+    const indent = site.proof_src[site.line.span.start..site.line.label_span.start];
+    for (stood.items) |line| {
+        try text.print(work, "{s}{s}: $ {s} $ by ", .{ indent, line.label, line.assertion.text });
+        try renderApplication(work, &text, line.application);
+        try text.append(work, '\n');
     }
 
-    // A fragment for the whole line lands as one for a marker that
-    // justifies the line.
-    var where = landing;
-    if (fragment.whole_line) where.path = &.{};
+    const where = landing.forFragment(fragment);
     if (!try where.validatesRef(work, fragment.by)) return null;
     const by: Ref = switch (fragment.by) {
         .application => |app| .{ .application = try trim_mod.withNeededBindings(work, where, app) },
@@ -214,7 +264,7 @@ pub const Trial = struct {
             &self.names,
             new.assertion,
         );
-        return try checksAsLine(site, new, assertion);
+        return try checksAsLine(site, lineOf(new, assertion));
     }
 
     /// Forget the lines admitted since `at`, whose labels are `labels`.
@@ -280,22 +330,15 @@ fn onOneLine(allocator: std.mem.Allocator, text: []const u8) ![]const u8 {
     return out.items;
 }
 
-/// Whether `new` checks as the next line of the proof, stated as
-/// `assertion`. A line that checks stays in the walk (`LineWalk.rewind`).
-fn checksAsLine(site: *Site, new: tactic.NewLine, assertion: []const u8) !bool {
+/// Whether `line` checks as the next line of the proof. A line that checks
+/// stays in the walk (`LineWalk.rewind`).
+fn checksAsLine(site: *Site, line: ProofScript.ProofLine) !bool {
     const compiler = site.compiler;
-    const none: Span = .{ .start = 0, .end = 0 };
     // A marker is admitted in the lines of the proof, not in a tactic's.
     const admits = compiler.allow_search_placeholders;
     compiler.allow_search_placeholders = false;
     defer compiler.allow_search_placeholders = admits;
-    const next = site.walk.step(.{
-        .label = new.label,
-        .label_span = none,
-        .assertion = .{ .text = assertion, .span = none },
-        .application = new.by,
-        .span = none,
-    }) catch |err| switch (err) {
+    const next = site.walk.step(line) catch |err| switch (err) {
         error.OutOfMemory => return err,
         else => {
             compiler.restoreDiagnostic(null);
@@ -366,6 +409,29 @@ pub const SuggestionSite = struct {
     path: []const usize,
     theorem: *const TheoremContext,
     theorem_vars: *const NameExprMap,
+
+    /// Where a fragment for `site`'s marker lands.
+    fn of(site: *Site, checks: ?*types.GlobalBudget, stats: *TrimStats) SuggestionSite {
+        return .{
+            .compiler = site.compiler,
+            .context = site.context,
+            .checks = checks,
+            .stats = stats,
+            .line = site.line,
+            .line_goal = site.line_goal,
+            .path = site.path,
+            .theorem = site.theorem,
+            .theorem_vars = site.theorem_vars,
+        };
+    }
+
+    /// A fragment for the whole line lands as one for a marker that
+    /// justifies the line.
+    fn forFragment(self: SuggestionSite, fragment: tactic.Fragment) SuggestionSite {
+        var where = self;
+        if (fragment.whole_line) where.path = &.{};
+        return where;
+    }
 
     pub fn checksExhausted(self: SuggestionSite) bool {
         return if (self.checks) |checks| checks.exhausted else false;
