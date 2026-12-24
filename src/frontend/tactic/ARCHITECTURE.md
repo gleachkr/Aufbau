@@ -12,8 +12,9 @@ The code is in two parts. `tactic/` is the framework: the tactic API
 what a tactic returns (`source/land.zig`), an open goal's rule probe, and
 the matching and indexing support a tactic may use. `tactics/` holds the
 providers, one file and one directory each: `tactics/search.zig` (`exact?`,
-`auto?`, `@auto`) and `tactics/conversion.zig` (`conversion?`,
-`@conversion`, `@compute`). The framework imports no provider.
+`auto?`, `@auto`), `tactics/conversion.zig` (`conversion?`,
+`@conversion`, `@compute`) and `tactics/lua.zig` (the tactics of a theory's
+scripts). The framework imports no provider.
 `tactics.zig` lists the providers of the build, which `-Dproviders=a,b`
 selects (default: all; empty: none); a provider left out is not compiled,
 its markers are unknown tactics and its annotations unknown annotations. A

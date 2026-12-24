@@ -1,0 +1,36 @@
+add_13_11
+---------
+l2: $ b1 (b0 (b1 (b1 0))) + b1 (b1 (b0 (b1 0))) = b0 (b0 (b0 (b1 (b1 0)))) $ by add!
+
+mul_13_11
+---------
+l0: $ b1 (b0 (b1 (b1 0))) + b1 (b1 (b0 (b1 0))) = _ $ by add!
+l1: $ b1 (b0 (b1 (b1 0))) * b1 (b1 (b0 (b1 0))) = b1 (b1 (b1 (b1 (b0 (b0 (b0 (b1 0))))))) $ by add!
+
+rw1
+---
+l1: $ c + b = b $ by rw! [#2, #1]
+
+rw2
+---
+l1: $ A. x (x + b = suc a) $ by rw! [#2, #1]
+
+dbl_congr
+---------
+l1: $ dbl a = dbl b $ by congr! [#1]
+
+even_congr
+----------
+l1: $ even a <-> even b $ by congr! [#1]
+
+mul_156_225
+-----------
+l1: $ b0 (b0 (b1 (b1 (b1 (b0 (b0 (b1 0))))))) * b1 (b0 (b0 (b0 (b0 (b1 (b1 (b1 0))))))) = b0 (b0 (b1 (b1 (b1 (b0 (b0 (b0 (b1 (b0 (b0 (b1 (b0 (b0 (b0 (b1 0))))))))))))))) $ by add!
+
+zero_add
+--------
+base: $ 0 + 0 = 0 $ by add0 []
+s1: $ 0 + z = z -> suc (0 + z) = suc z $ by suc_im []
+s2: $ 0 + suc z = suc (0 + z) $ by addS []
+step: $ 0 + z = z -> 0 + suc z = suc z $ by rw! [s1, s2]
+l1: $ 0 + a = a $ by induct! (at := $ a $) [base, step]

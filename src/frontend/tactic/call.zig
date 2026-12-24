@@ -32,6 +32,11 @@ const OpenGoals = @import("../compiler/check/open_goals.zig");
 const CompilerContext = @import("../compiler/context.zig").CompilerContext;
 const DiagnosticSink = @import("../compiler/diagnostic_sink.zig").DiagnosticSink;
 
+/// How deep calls may nest in the proofs of calls. A tactic whose proof
+/// calls the tactic again on a goal no smaller would go on for ever. Checking
+/// each level takes stack, which this also bounds.
+const max_found_depth = 64;
+
 /// The proof of a line, with every call's proof in its place. Every span
 /// in what a call found is the call's.
 pub const Found = struct {
@@ -44,11 +49,15 @@ pub const Found = struct {
 /// of `walk`. The result is allocated on the walk's allocator. A call that
 /// is malformed or finds nothing fails with its diagnostic set.
 pub fn run(
-    walk: *const Check.LineWalk,
+    walk: *Check.LineWalk,
     line: ProofScript.ProofLine,
     assertion: Holes.ParsedAssertion,
 ) !Found {
     const allocator = walk.allocator;
+    if (walk.compiler.found_depth == max_found_depth) {
+        // The line is part of a call's proof, so its every span is that call.
+        return fail(walk, line, line.application, error.TacticNesting, .none, line.application.rule_span);
+    }
     var application = try asMarkers(walk, line, line.application);
     var lines: std.ArrayListUnmanaged(ProofScript.ProofLine) = .empty;
     var path: std.ArrayListUnmanaged(usize) = .empty;
@@ -81,7 +90,9 @@ fn asMarkers(
         const registry = walk.theory.provider_states.registry;
         var tactic = (registry.find(marker) orelse
             return fail(walk, line, application, error.UnknownTactic, .none, application.rule_span)).*;
-        if (application.refs_span orelse blk: {
+        if (tactic.takes_arguments) {
+            for (application.refs) |ref| try checkCitation(walk, line, application, ref);
+        } else if (application.refs_span orelse blk: {
             break :blk if (application.arg_bindings.len == 0) null else application.arg_bindings[0].span;
         }) |span| return fail(walk, line, application, error.TacticArguments, .none, span);
         // The messages name the tactic as it is written here.
@@ -101,6 +112,33 @@ fn asMarkers(
     };
     out.refs = refs;
     return out;
+}
+
+/// Report `ref`, an argument of the call `application`, when it cites
+/// nothing.
+fn checkCitation(
+    walk: *const Check.LineWalk,
+    line: ProofScript.ProofLine,
+    application: RuleApplication,
+    ref: Ref,
+) !void {
+    const err: CompilerDiag.DiagnosticError, const span = switch (ref) {
+        .application => return,
+        .line => |cited| if (walk.labels.get(cited.label) == null)
+            .{ error.UnknownLabel, cited.span }
+        else
+            return,
+        .hyp => |cited| switch (ProofScript.resolveHypRef(
+            walk.theorem.theorem_hyp_names,
+            walk.theorem.theorem_hyps.items.len,
+            cited,
+        )) {
+            .index => return,
+            .unknown => .{ error.UnknownHypothesisRef, cited.span },
+            .ambiguous => .{ error.AmbiguousHypothesisRef, cited.span },
+        },
+    };
+    return fail(walk, line, application, err, .none, span);
 }
 
 /// Append the path to the first marker of `application` to `path`; false
@@ -124,7 +162,7 @@ fn markerPath(
 
 /// The proof of the marker at `path` in `line`.
 fn prove(
-    walk: *const Check.LineWalk,
+    walk: *Check.LineWalk,
     line: ProofScript.ProofLine,
     assertion: Holes.ParsedAssertion,
     path: []const usize,
@@ -207,7 +245,10 @@ fn prove(
     };
     const tactic = theory.provider_states.registry.find(marker.rule_name).?;
     const outcome = try tactic.run(tactic.ctx, &site);
-    if (try land.first(&site, outcome)) |proof| return try placed(walk.allocator, proof, marker.span);
+    if (try land.first(&site, outcome)) |proof| {
+        var place: Placement = .{ .allocator = walk.allocator, .span = marker.span };
+        return try place.proof(walk, proof);
+    }
 
     const goal: ?[]const u8 = if (expectation) |expected| try OpenGoals.formatGoal(
         work,
@@ -217,8 +258,10 @@ fn prove(
         &own.theorem_vars,
         expected.query,
     ) else null;
-    return fail(walk, line, marker, error.TacticFailed, .{ .tactic_failure = .{
+    const reason = outcome.broken orelse outcome.detail;
+    return fail(walk, line, marker, if (outcome.broken == null) error.TacticFailed else error.TacticBroken, .{ .tactic_failure = .{
         .goal = if (goal) |text| try walk.allocator.dupe(u8, text) else null,
+        .reason = if (reason) |text| try walk.allocator.dupe(u8, text) else null,
         .stop = if (outcome.end.stop) |stop| @tagName(stop) else null,
         .exhaustive = outcome.end.exhaustive,
     } }, marker.rule_span);
@@ -249,56 +292,82 @@ fn proofText(walk: *const Check.LineWalk, span: Span) []const u8 {
     return walk.compiler.proof_source.?[span.start..span.end];
 }
 
-/// `proof` copied to `allocator`, every span in it `span`.
-fn placed(allocator: std.mem.Allocator, proof: land.Proof, span: Span) !land.Proof {
-    const lines = try allocator.alloc(ProofScript.ProofLine, proof.lines.len);
-    for (proof.lines, lines) |line, *out| out.* = .{
-        .label = try allocator.dupe(u8, line.label),
-        .label_span = span,
-        .assertion = .{ .text = try allocator.dupe(u8, line.assertion.text), .span = span },
-        .application = try placedApplication(allocator, line.application, span),
-        .span = span,
-    };
-    return .{
-        .lines = lines,
-        .by = try placedRef(allocator, proof.by, span),
-        .whole_line = proof.whole_line,
-    };
-}
-
-fn placedRef(allocator: std.mem.Allocator, ref: Ref, span: Span) std.mem.Allocator.Error!Ref {
-    return switch (ref) {
-        .hyp => |hyp| .{ .hyp = .{
-            .index = hyp.index,
-            .name = if (hyp.name) |name| try allocator.dupe(u8, name) else null,
-            .span = span,
-        } },
-        .line => |line| .{ .line = .{ .label = try allocator.dupe(u8, line.label), .span = span } },
-        .application => |app| .{ .application = try placedApplication(allocator, app, span) },
-    };
-}
-
-fn placedApplication(
+/// Copies a proof out of a tactic's run into the walk.
+const Placement = struct {
     allocator: std.mem.Allocator,
-    app: RuleApplication,
+    /// The call's, which every span in the copy is.
     span: Span,
-) std.mem.Allocator.Error!RuleApplication {
-    const bindings = try allocator.alloc(ProofScript.ArgBinding, app.arg_bindings.len);
-    for (app.arg_bindings, bindings) |binding, *out| out.* = .{
-        .name = try allocator.dupe(u8, binding.name),
-        .name_span = span,
-        .formula = .{ .text = try allocator.dupe(u8, binding.formula.text), .span = span },
-        .span = span,
-    };
-    const refs = try allocator.alloc(Ref, app.refs.len);
-    for (app.refs, refs) |ref, *out| out.* = try placedRef(allocator, ref, span);
-    return .{
-        // A marker the proof leaves standing keeps its parameters.
-        .search_params = try allocator.dupe(ProofScript.SearchParam, app.search_params),
-        .rule_name = try allocator.dupe(u8, app.rule_name),
-        .rule_span = span,
-        .arg_bindings = bindings,
-        .refs = refs,
-        .span = span,
-    };
-}
+    /// The labels of the proof's own lines, by those the tactic gave them.
+    /// No label in a source has a `!`, and each is new in the walk: a line
+    /// may hold several calls, and a call's proof further ones.
+    labels: std.StringHashMapUnmanaged([]const u8) = .empty,
+
+    fn proof(self: *Placement, walk: *Check.LineWalk, from: land.Proof) !land.Proof {
+        const lines = try self.allocator.alloc(ProofScript.ProofLine, from.lines.len);
+        for (from.lines, lines) |line, *out| {
+            const by = try self.application(line.application);
+            walk.found_lines += 1;
+            const label = try std.fmt.allocPrint(self.allocator, "{s}!{d}", .{ line.label, walk.found_lines });
+            try self.labels.put(self.allocator, line.label, label);
+            out.* = .{
+                .label = label,
+                .label_span = self.span,
+                .assertion = .{
+                    .text = try self.allocator.dupe(u8, line.assertion.text),
+                    .span = self.span,
+                },
+                .application = by,
+                .span = self.span,
+            };
+        }
+        return .{ .lines = lines, .by = try self.ref(from.by), .whole_line = from.whole_line };
+    }
+
+    fn ref(self: *Placement, from: Ref) std.mem.Allocator.Error!Ref {
+        return switch (from) {
+            .hyp => |hyp| .{ .hyp = .{
+                .index = hyp.index,
+                .name = if (hyp.name) |name| try self.allocator.dupe(u8, name) else null,
+                .span = self.span,
+            } },
+            .line => |line| .{ .line = .{
+                .label = self.labels.get(line.label) orelse try self.allocator.dupe(u8, line.label),
+                .span = self.span,
+            } },
+            .application => |app| .{ .application = try self.application(app) },
+        };
+    }
+
+    fn application(self: *Placement, from: RuleApplication) std.mem.Allocator.Error!RuleApplication {
+        const bindings = try self.allocator.alloc(ProofScript.ArgBinding, from.arg_bindings.len);
+        for (from.arg_bindings, bindings) |binding, *out| out.* = .{
+            .name = try self.allocator.dupe(u8, binding.name),
+            .name_span = self.span,
+            .formula = .{
+                .text = try self.allocator.dupe(u8, binding.formula.text),
+                .span = self.span,
+            },
+            .span = self.span,
+        };
+        const refs = try self.allocator.alloc(Ref, from.refs.len);
+        for (from.refs, refs) |each, *out| out.* = try self.ref(each);
+        const params = try self.allocator.dupe(ProofScript.SearchParam, from.search_params);
+        for (params) |*param| param.* = .{
+            .name = try self.allocator.dupe(u8, param.name),
+            .name_span = self.span,
+            .value = param.value,
+            .value_span = self.span,
+            .span = self.span,
+        };
+        return .{
+            .rule_name = try self.allocator.dupe(u8, from.rule_name),
+            .rule_span = self.span,
+            .arg_bindings = bindings,
+            .search_params = params,
+            .refs = refs,
+            // A call the proof leaves standing is refused arguments by this.
+            .refs_span = if (from.refs.len == 0) null else self.span,
+            .span = self.span,
+        };
+    }
+};

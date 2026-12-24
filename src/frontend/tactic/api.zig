@@ -59,6 +59,9 @@ pub const Tactic = struct {
     /// It fills only a premise slot of a rule application (`mp [ref?, #1]`),
     /// never a line's whole proof, so an editor offers it only there.
     slot_only: bool = false,
+    /// A call of it may cite facts and bind terms, `rw! (at := $ x $) [l1]`,
+    /// which it reads from `Site.marker`.
+    takes_arguments: bool = false,
     /// Handed back to `run`; a provider's own state.
     ctx: ?*anyopaque = null,
     /// Search at `site`. The result is allocated on `site.work`.
@@ -117,6 +120,8 @@ pub const Outcome = struct {
     /// More on a miss, for the user; built when
     /// `SourceSuggestionOptions.status_detail` asks.
     detail: ?[]const u8 = null,
+    /// The tactic itself is at fault, whatever the goal: what went wrong.
+    broken: ?[]const u8 = null,
     /// After a miss that larger limits might fix: the parameters to raise,
     /// with their new values. The framework rewrites the marker.
     retry: []const ParamValue = &.{},

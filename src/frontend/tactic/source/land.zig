@@ -87,7 +87,7 @@ pub fn land(site: *Site, outcome: tactic.Outcome) !SourceSuggestions {
     }
     result.status = outcome.miss;
     result.end = outcome.end;
-    result.status_detail = outcome.detail;
+    result.status_detail = outcome.broken orelse outcome.detail;
     if (outcome.retry.len != 0) {
         result.retry = try report_mod.retrySuggestion(work, site.proof_src, site.marker, outcome.retry);
     }
@@ -109,9 +109,11 @@ pub fn first(site: *Site, outcome: tactic.Outcome) !?Proof {
     if (outcome.fragments.len == 1) {
         const only = outcome.fragments[0];
         const fits = only.by == .application or (site.path.len != 0 and !only.whole_line);
-        if (fits and only.lines.len == 0) {
-            return .{ .lines = &.{}, .by = only.by, .whole_line = only.whole_line };
-        }
+        if (fits) return .{
+            .lines = try written(site, only.lines) orelse return null,
+            .by = only.by,
+            .whole_line = only.whole_line,
+        };
     }
     // As in `land`, the checks have a budget of their own.
     var checks: ?types.GlobalBudget =
@@ -143,25 +145,31 @@ fn stand(
     lines: []const tactic.NewLine,
     stood: *std.ArrayListUnmanaged(ProofScript.ProofLine),
 ) !bool {
-    if (lines.len == 0) return true;
+    for (try written(site, lines) orelse return false) |line| {
+        if (!try checksAsLine(site, line)) return false;
+        try stood.append(site.work, line);
+    }
+    return true;
+}
+
+/// `lines` as lines of the proof. Null when no text states one of them.
+fn written(site: *Site, lines: []const tactic.NewLine) !?[]const ProofScript.ProofLine {
+    if (lines.len == 0) return &.{};
     const names = try ViewTrace.DiagNames.build(
         site.work,
         site.theorem,
         site.context.parser,
         site.theorem_vars,
     );
-    for (lines) |new| {
-        const line = lineOf(new, try ViewTrace.formatExprNamed(
-            site.work,
-            site.theorem,
-            site.context.env,
-            &names,
-            new.assertion,
-        ));
-        if (!try checksAsLine(site, line)) return false;
-        try stood.append(site.work, line);
-    }
-    return true;
+    const out = try site.work.alloc(ProofScript.ProofLine, lines.len);
+    for (lines, out) |new, *line| line.* = lineOf(new, try ViewTrace.formatExprSource(
+        site.work,
+        site.theorem,
+        site.context.env,
+        &names,
+        new.assertion,
+    ) orelse return null);
+    return out;
 }
 
 fn forget(site: *Site, mark: Check.LineWalk.Mark, stood: []const ProofScript.ProofLine) void {

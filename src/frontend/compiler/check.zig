@@ -133,6 +133,9 @@ pub const LineWalk = struct {
     last: ?LastLine = null,
     /// The last line walked was unfinished.
     ends_unfinished: bool = false,
+    /// How many lines the proofs of tactic calls have had, by which each
+    /// has a label of its own (`tactic/call.zig`).
+    found_lines: usize = 0,
     /// With `CompilerContext.keep_checking`: the latest failed line's
     /// diagnostic. It is held back so the theorem's own failure carries it;
     /// an earlier one is reported when a later line fails.
@@ -340,6 +343,7 @@ pub const LineWalk = struct {
             error.UnknownTactic,
             error.TacticArguments,
             error.TacticParameter,
+            error.TacticNesting,
             error.CheckStackExhausted,
             error.FallbackCycle,
             => false,
@@ -723,6 +727,8 @@ pub const LineWalk = struct {
     /// The lines that proof needs stand in front of it, and no other line
     /// can cite them.
     fn checkFound(self: *LineWalk, line: ProofLine, found: TacticCall.Found) anyerror!Next {
+        self.compiler.found_depth += 1;
+        defer self.compiler.found_depth -= 1;
         const start = self.mark();
         const labels = try self.allocator.alloc([]const u8, found.lines.len);
         defer self.allocator.free(labels);

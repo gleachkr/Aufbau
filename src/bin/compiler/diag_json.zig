@@ -41,6 +41,7 @@ pub fn writeDetail(
         .open_goal => |info| try writeFields(jw, .{ .goal = info.goal }),
         .tactic_failure => |info| try writeFields(jw, .{
             .goal = info.goal,
+            .reason = info.reason,
             .stop = info.stop,
             .exhaustive = info.exhaustive,
         }),

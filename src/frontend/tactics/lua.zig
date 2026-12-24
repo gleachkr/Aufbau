@@ -1,0 +1,121 @@
+//! The Lua provider: the tactics a theory writes for itself, in scripts.
+//!
+//! A script defines tactics, `tactic("rw", function(goal, ...) .. end)`.
+//! One reads its goal, builds terms and returns a proof, a tree of rule
+//! applications, which the checker reads as if the user had written it. So
+//! no script is trusted, and nothing here knows of any logic.
+//!
+//! Every call starts clean: it has a Lua state of its own, in which the
+//! theory's scripts run again before the tactic does, so no call can depend
+//! on an earlier one. (`Scripts` keeps them compiled.) What a script does is
+//! counted, in instructions and in bytes, and never timed, and what differs
+//! between two runs of one program (addresses, the clock) is kept from it:
+//! a compile finds the same proofs every time.
+//!
+//! What a script can call is in `lua/host.zig`.
+
+const std = @import("std");
+const tactic = @import("../tactic/api.zig");
+const host_mod = @import("./lua/host.zig");
+const Host = host_mod.Host;
+const tunables = @import("../tactic/tunables.zig");
+
+/// A script file: `nat.lua` beside `nat.mm0`.
+pub const File = struct {
+    /// As Lua's messages show it.
+    name: []const u8,
+    text: []const u8,
+};
+
+/// A theory's scripts, compiled, and the tactics they define.
+pub const Scripts = struct {
+    /// In the order they run, all in one environment, so that a later file
+    /// can use what an earlier one defines.
+    chunks: []const Chunk = &.{},
+    /// As markers: `rw?`.
+    tactics: []const []const u8 = &.{},
+
+    pub const Chunk = host_mod.Chunk;
+
+    pub const Loaded = union(enum) {
+        scripts: Scripts,
+        /// What is wrong, with its file and line: `nat.lua:3: ..`.
+        broken: []const u8,
+    };
+
+    /// Compile `files` and run them once, for the names of their tactics.
+    /// There is no theory yet, so a script that uses it outside a tactic is
+    /// broken. Allocated on `arena`.
+    pub fn load(arena: std.mem.Allocator, files: []const File) !Loaded {
+        const chunks = try arena.alloc(Chunk, files.len);
+        for (files, chunks) |file, *chunk| chunk.* = .{
+            .name = try std.fmt.allocPrintSentinel(arena, "@{s}", .{file.name}, 0),
+            .code = file.text,
+        };
+        var host: Host = .{ .work = arena };
+        return switch (try host.load(chunks)) {
+            .done => {
+                const markers = try arena.alloc([]const u8, host.defined.items.len);
+                for (host.defined.items, markers) |name, *marker| {
+                    marker.* = try std.mem.concat(arena, u8, &.{ name, "?" });
+                }
+                return .{ .scripts = .{ .chunks = chunks, .tactics = markers } };
+            },
+            .broken => |why| .{ .broken = why },
+            .stopped => |stop| .{ .broken = switch (stop) {
+                .work => "the script does too much work outside its tactics",
+                .memory => "the script takes too much memory outside its tactics",
+            } },
+            .failed, .miss => .{ .broken = "fail is for tactics" },
+        };
+    }
+};
+
+/// The provider of the tactics of `scripts`, which outlives it.
+pub fn provider(scripts: *const Scripts) tactic.Provider {
+    return .{ .name = "lua", .ctx = @constCast(scripts), .register = register };
+}
+
+const params = [_]tactic.ParamSpec{.{ .name = "work", .min = 1, .max = 1_000_000 }};
+/// `work:` counts in this many Lua instructions.
+const work_unit = 1_000_000;
+
+fn register(registry: *tactic.Registry, ctx: ?*anyopaque) tactic.RegisterError!void {
+    const scripts: *const Scripts = @ptrCast(@alignCast(ctx.?));
+    for (scripts.tactics) |marker| try registry.add(.{
+        .marker = marker,
+        .summary = "a tactic of this theory",
+        .doc = "A tactic this theory defines in Lua.",
+        .params = &params,
+        .takes_arguments = true,
+        .ctx = ctx,
+        .run = run,
+    });
+}
+
+fn run(ctx: ?*anyopaque, site: *tactic.Site) anyerror!tactic.Outcome {
+    const scripts: *const Scripts = @ptrCast(@alignCast(ctx.?));
+    const marker = site.marker.rule_name;
+    var host: Host = .{ .work = site.work, .site = site };
+    for (site.params) |param| {
+        if (!tunables.accepted(&params, param)) continue;
+        host.work_left = param.value * work_unit;
+    }
+    switch (try host.call(scripts.chunks, marker[0 .. marker.len - 1])) {
+        .done => {
+            const fragments = try site.work.alloc(tactic.Fragment, 1);
+            fragments[0] = .{ .by = host.result.?, .lines = host.lines.items };
+            return .{ .fragments = fragments };
+        },
+        .miss => return .{},
+        .failed => |why| return .{ .detail = why },
+        .broken => |why| return .{ .broken = why },
+        .stopped => |stop| return .{
+            .miss = .budget_exhausted,
+            .end = .{ .stop = switch (stop) {
+                .work => .work,
+                .memory => .memory,
+            } },
+        },
+    }
+}

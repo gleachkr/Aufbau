@@ -21,7 +21,7 @@ const TheoremContext = ExprModule.TheoremContext;
 const MM0Parser = @import("../parse_recovery.zig").MM0Parser;
 const Inference = @import("./inference.zig");
 const ArenaAllocator = @import("../arena_allocator.zig").ArenaAllocator;
-const TacticRegistry = @import("../tactic/api.zig").Registry;
+pub const TacticRegistry = @import("../tactic/api.zig").Registry;
 
 pub const HoleInference = struct {
     span: Span,
@@ -468,6 +468,9 @@ pub const CompilerContext = struct {
     /// checks a tactic's own run makes of the proof around its marker,
     /// which take a call for the placeholder `auto?`.
     run_tactics: bool = true,
+    /// How many proofs of tactic calls, each found while the one before was
+    /// checked, the line being checked is part of (`tactic/call.zig`).
+    found_depth: u32 = 0,
     /// Set while the analysis walks the proofs; null on the compile path,
     /// which stops at the first failure.
     keep_checking: ?KeepChecking = null,

@@ -21,6 +21,12 @@ pub const search = @import("./tactics/search.zig");
 /// `has("conversion")`.
 pub const conversion = @import("./tactics/conversion.zig");
 
+/// The tactics of a theory's own scripts, `lua.provider(&scripts)`. Not in
+/// `all`: which tactics it has depends on the theory. Only for a build that
+/// `has("lua")`.
+pub const lua = @import("./tactics/lua.zig");
+
+/// The providers whose tactics every theory has.
 pub const all = (if (has("search")) [_]tactic.Provider{search.provider(null)} else [_]tactic.Provider{}) ++
     (if (has("conversion")) [_]tactic.Provider{conversion.provider} else [_]tactic.Provider{});
 

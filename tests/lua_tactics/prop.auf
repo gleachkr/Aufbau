@@ -1,0 +1,19 @@
+peirce
+---
+l: $ _ ==> ((p → q) → p) → p $ by prop!
+
+dm
+---
+l: $ ¬ (p ∧ q) ==> ¬ p ∨ ¬ q $ by prop!
+
+distr
+---
+l: $ p ∧ (q ∨ r) ==> (p ∧ q) ∨ (p ∧ r) $ by prop!
+
+chain
+---
+l: $ p → q , q → r , r → s ==> p → s $ by prop!
+
+php
+---
+l: $ (a ∨ b) ∧ (c ∨ d) ∧ (e ∨ f) ==> (a ∧ c) ∨ (a ∧ e) ∨ (c ∧ e) ∨ (b ∧ d) ∨ (b ∧ f) ∨ (d ∧ f) $ by prop!

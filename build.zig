@@ -175,7 +175,7 @@ const proof_case_loop_test = "compiler proof cases from files";
 
 /// The tactic providers a build can take (`-Dproviders`), in the order
 /// their tactics are offered. Each is a file under `src/frontend/tactics/`.
-const known_providers = [_][]const u8{ "search", "conversion" };
+const known_providers = [_][]const u8{ "search", "conversion", "lua" };
 
 /// The providers `-Dproviders=a,b` names, in `known_providers` order; all
 /// of them when the option is not given, none when it is empty.
@@ -183,7 +183,7 @@ fn selectedProviders(b: *std.Build) []const []const u8 {
     const requested = b.option(
         []const u8,
         "providers",
-        "Tactic providers to compile in, comma-separated (default: search,conversion; empty for none)",
+        "Tactic providers to compile in, comma-separated (default: search,conversion,lua; empty for none)",
     ) orelse return &known_providers;
     var names = std.mem.tokenizeScalar(u8, requested, ',');
     while (names.next()) |name| {
@@ -202,6 +202,58 @@ fn selectedProviders(b: *std.Build) []const []const u8 {
     }
     return selected.items;
 }
+
+/// Link Lua into `module` when the `lua` provider is compiled in. It is a
+/// library of its own, so an executable whose code never calls it, the
+/// verifier's, takes nothing from it.
+fn linkLua(b: *std.Build, module: *std.Build.Module, providers: []const []const u8) void {
+    for (providers) |name| {
+        if (std.mem.eql(u8, name, "lua")) break;
+    } else return;
+    const source = b.dependency("lua", .{}).path("src");
+    const target = module.resolved_target.?;
+    const is_wasm = target.result.cpu.arch.isWasm();
+    const libc = b.path("src/frontend/tactics/lua/libc");
+    const lua = b.createModule(.{
+        .root_source_file = if (is_wasm) libc.path(b, "libc.zig") else null,
+        .target = target,
+        .optimize = module.optimize.?,
+        .link_libc = !is_wasm,
+    });
+    // Lua seeds its string hashes, and the pivots of a long sort, from the
+    // clock and an address; with fixed ones a script does the same on
+    // every run.
+    const fixed = [_][]const u8{ "-Dluai_makeseed(L)=1", "-Dl_randomizePivot()=0u" };
+    if (is_wasm) {
+        const flags = fixed ++ [_][]const u8{
+            "-Dfree=lua_c_free",
+            "-Drealloc=lua_c_realloc",
+            "-mllvm",
+            "-wasm-enable-sjlj",
+            "-mexception-handling",
+            "-fvisibility=hidden",
+            // Lua casts the address of its main thread, a multiple of four
+            // here, to a union that is aligned to eight, but reads nothing
+            // through it that is.
+            "-fno-sanitize=alignment",
+        };
+        lua.addIncludePath(libc);
+        lua.addCSourceFiles(.{ .root = source, .files = &lua_sources, .flags = &flags });
+        lua.addCSourceFiles(.{ .root = libc, .files = &.{"libc.c"}, .flags = &flags });
+    } else {
+        lua.addCSourceFiles(.{ .root = source, .files = &lua_sources, .flags = &fixed });
+    }
+    module.linkLibrary(b.addLibrary(.{ .name = "lua", .linkage = .static, .root_module = lua }));
+}
+
+/// Lua's core with its `base` and `table` libraries.
+const lua_sources = [_][]const u8{
+    "lapi.c",    "lcode.c",    "lctype.c",  "ldebug.c", "ldo.c",
+    "ldump.c",   "lfunc.c",    "lgc.c",     "llex.c",   "lmem.c",
+    "lobject.c", "lopcodes.c", "lparser.c", "lstate.c", "lstring.c",
+    "ltable.c",  "ltm.c",      "lundump.c", "lvm.c",    "lzio.c",
+    "lauxlib.c", "lbaselib.c", "ltablib.c",
+};
 
 fn addSearchBuildOptions(
     b: *std.Build,
@@ -239,10 +291,13 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     addSearchBuildOptions(b, mm0_lib, search_timers, providers);
+    linkLua(b, mm0_lib, providers);
 
     const wasm_target = b.resolveTargetQuery(.{
         .cpu_arch = .wasm32,
         .os_tag = .freestanding,
+        // Lua raises its errors as wasm exceptions.
+        .cpu_features_add = std.Target.wasm.featureSet(&.{ .exception_handling, .bulk_memory }),
     });
     const lsp_wasm_module = b.dependency("lsp_kit", .{
         .target = wasm_target,
@@ -254,6 +309,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     addSearchBuildOptions(b, mm0_wasm_lib, false, providers);
+    linkLua(b, mm0_wasm_lib, providers);
 
     const verifier_module = b.createModule(.{
         .root_source_file = b.path("src/bin/verifier/main.zig"),
@@ -470,6 +526,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("tests/web_demo_fixtures.zig"),
     }));
     addSearchBuildOptions(b, root_test_module, search_timers, providers);
+    linkLua(b, root_test_module, providers);
     root_test_module.addOptions("test_options", test_options);
 
     const root_tests = b.addTest(.{

@@ -236,6 +236,9 @@ pub const DiagnosticDetail = union(enum) {
         /// line does not fix; null when it fixes none of it, and for a call
         /// that justifies its line.
         goal: ?[]const u8,
+        /// The tactic's own words for it, or for what is wrong with the
+        /// tactic (`error.TacticBroken`).
+        reason: ?[]const u8 = null,
         /// The limit the search reached (`SearchEnd.Stop`), if any.
         stop: ?[]const u8,
         /// No limit hid a proof, so larger ones would not help.
@@ -698,6 +701,8 @@ pub const DiagnosticError = error{
     TacticArguments,
     TacticParameter,
     TacticFailed,
+    TacticBroken,
+    TacticNesting,
     CitesUnfinishedLine,
     SortMismatch,
     TermMismatch,
@@ -1676,6 +1681,8 @@ fn compilerErrorSummary(err: DiagnosticError) []const u8 {
         error.TacticArguments => t("err_TacticArguments"),
         error.TacticParameter => t("err_TacticParameter"),
         error.TacticFailed => t("err_TacticFailed"),
+        error.TacticBroken => t("err_TacticBroken"),
+        error.TacticNesting => t("err_TacticNesting"),
         error.CitesUnfinishedLine => t("kind_cites_unfinished_line"),
         error.ProofHeapLarge => t("kind_proof_heap_large"),
     };
@@ -2042,6 +2049,10 @@ fn writeDetailContextLines(
         },
         .tactic_failure => |info| {
             if (info.goal) |goal| try writeContextLine(writer, line_separator, "detail_goal", .{goal});
+            if (info.reason) |reason| {
+                try writer.writeAll(line_separator);
+                try writer.writeAll(reason);
+            }
             if (info.stop) |stop| {
                 try writeContextLine(writer, line_separator, "detail_tactic_stop", .{stop});
             } else if (info.exhaustive) {

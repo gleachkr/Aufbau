@@ -515,6 +515,7 @@ pub const DiagnosticSink = struct {
             } },
             .tactic_failure => |info| .{ .tactic_failure = .{
                 .goal = self.stableString(info.goal),
+                .reason = self.stableString(info.reason),
                 .stop = self.stableString(info.stop),
                 .exhaustive = info.exhaustive,
             } },

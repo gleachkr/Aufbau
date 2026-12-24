@@ -1391,6 +1391,22 @@ only the named ones (default: all; an empty list: none): a provider left
 out is not compiled, its markers are unknown tactics, its annotations are
 unknown annotations, and its tests do not run.
 
+A third provider, `tactics/lua.zig`, runs tactics written in Lua. Which
+tactics it has depends on the scripts it is made with
+(`lua.provider(&scripts)`), so it is not among those every registry starts
+from (`tactics.all`). No host loads scripts yet. A script builds terms and
+returns a proof made of rule applications; the provider hands it to the
+framework as any tactic does, so it knows no logic and trusts no script.
+`tactics/lua/host.zig` is one run of Lua: every call gets a new state, in
+which the scripts, compiled once, run again before the tactic does, so that
+a call depends on nothing but its site. It counts instructions and bytes,
+ends the run at a limit, and keeps from scripts what would differ between
+two runs (addresses, the clock, the order of tables keyed by tables). Lua
+itself is a dependency in `build.zig.zon`, built as a static library
+(`linkLua` in `build.zig`), which only code that calls it takes anything
+from. In wasm it gets the few C functions it needs from
+`tactics/lua/libc/`, and raises errors as wasm exceptions.
+
 `src/frontend/tactic.zig` exposes the search facade. Within `tactic/`,
 `root.zig` assembles the public API and `source.zig` is the
 source-offset adapter used by editor requests. `fixture.zig` builds the
@@ -1407,7 +1423,11 @@ theorem, and the checker's application code knows nothing of tactics. The
 walk's checked lines and labels are forks too (`CheckedLines`,
 `LabelIndexMap`): they borrow the proof's and hold only what is added, so a
 call costs the same at the end of a long proof as at its start. A tactic's
-only proof is not checked before the line is (`land.zig` `first`).
+only proof is not checked before the line is (`land.zig` `first`), so what
+is wrong with it is reported as if it had been written there. The lines a
+proof puts in front get labels no source can have (`l1_1!3`), since a line
+may hold several calls and a call's proof further ones; those nest up to a
+fixed depth, which stops a tactic that calls itself for ever.
 
 There are distinct engines with different contracts:
 

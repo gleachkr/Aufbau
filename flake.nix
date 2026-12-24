@@ -19,7 +19,7 @@
           pname = "mm0-zig";
           inherit version;
           src = self;
-          hash = "sha256-RR2ptAUeAdv1DpSy0vyhDLptSu+6cXm+KUHX5du6ZcY=";
+          hash = "sha256-dfdcOGpSrXdzWYyZfnh4yhZtK2IcqW40wXaLhEkOpJE=";
         };
         package = pkgs.stdenvNoCC.mkDerivation {
           pname = "mm0-zig";

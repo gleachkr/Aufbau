@@ -737,6 +737,8 @@ pub const SearchEnd = struct {
         memory,
         /// Forward saturation's bounds, before a fixpoint.
         forward,
+        /// The work a script may do (`work:`).
+        work,
         /// `conversion?`'s iteration cap (`iters:`).
         iters,
         /// `conversion?`'s node cap (`nodes:`).

@@ -1,0 +1,93 @@
+-- Binary numerals, equality and induction, for the tactics of `nat.lua`.
+delimiter $ ( [ $ $ ) ] $;
+provable sort wff;
+--| @vars z w
+--| @hole _
+sort nat;
+term im (a b: wff): wff; infixr im: $->$ prec 25;
+term iff (a b: wff): wff; infixl iff: $<->$ prec 20;
+term all {x: nat} (p: wff x): wff; prefix all: $A.$ prec 41;
+term ex {x: nat} (p: wff x): wff; prefix ex: $E.$ prec 41;
+term eq (a b: nat): wff; infixl eq: $=$ prec 50;
+term zero: nat; prefix zero: $0$ prec max;
+term suc (a: nat): nat;
+term add (a b: nat): nat; infixl add: $+$ prec 64;
+term mul (a b: nat): nat; infixl mul: $*$ prec 65;
+term b0 (a: nat): nat;
+term b1 (a: nat): nat;
+term sb {x: nat} (t: nat x) (p: wff x): wff;
+term sbn {x: nat} (t: nat x) (a: nat x): nat;
+
+axiom ax_mp (a b: wff): $ a -> b $ > $ a $ > $ b $;
+axiom suc_im (a b: nat): $ a = b -> suc a = suc b $;
+axiom gen {x: nat} (p: wff x): $ p $ > $ A. x p $;
+
+--| @relation wff iff iff_refl iff_trans iff_sym iff_mp
+axiom iff_refl (a: wff): $ a <-> a $;
+axiom iff_trans (a b c: wff): $ a <-> b $ > $ b <-> c $ > $ a <-> c $;
+axiom iff_sym (a b: wff): $ a <-> b $ > $ b <-> a $;
+axiom iff_mp (a b: wff): $ a <-> b $ > $ a $ > $ b $;
+--| @relation nat eq eq_refl eq_trans eq_sym _
+axiom eq_refl (a: nat): $ a = a $;
+axiom eq_trans (a b c: nat): $ a = b $ > $ b = c $ > $ a = c $;
+axiom eq_sym (a b: nat): $ a = b $ > $ b = a $;
+--| @congr
+axiom im_congr (a b c d: wff): $ a <-> b $ > $ c <-> d $ > $ (a -> c) <-> (b -> d) $;
+--| @congr
+axiom all_congr {x: nat} (p q: wff x): $ p <-> q $ > $ A. x p <-> A. x q $;
+--| @congr
+axiom ex_congr {x: nat} (p q: wff x): $ p <-> q $ > $ E. x p <-> E. x q $;
+--| @congr
+axiom eq_congr (a b c d: nat): $ a = b $ > $ c = d $ > $ (a = c) <-> (b = d) $;
+--| @congr
+axiom suc_congr (a b: nat): $ a = b $ > $ suc a = suc b $;
+--| @congr
+axiom add_congr (a b c d: nat): $ a = b $ > $ c = d $ > $ a + c = b + d $;
+--| @congr
+axiom mul_congr (a b c d: nat): $ a = b $ > $ c = d $ > $ a * c = b * d $;
+
+--| @rewrite
+axiom sb_eq {x: nat} (t: nat x) (a b: nat x): $ sb x t (a = b) <-> sbn x t a = sbn x t b $;
+--| @rewrite
+axiom sbn_var {x: nat} (t: nat x): $ sbn x t x = t $;
+--| @rewrite
+axiom sbn_const {x: nat} (t: nat x) (a: nat): $ sbn x t a = a $;
+--| @rewrite
+axiom sbn_add {x: nat} (t: nat x) (a b: nat x): $ sbn x t (a + b) = sbn x t a + sbn x t b $;
+--| @rewrite
+axiom sbn_suc {x: nat} (t: nat x) (a: nat x): $ sbn x t (suc a) = suc (sbn x t a) $;
+axiom add0 (a: nat): $ a + 0 = a $;
+axiom addS (a b: nat): $ a + suc b = suc (a + b) $;
+axiom ind (t: nat) {x: nat} (p: wff x):
+  $ sb x 0 p $ > $ p -> sb x (suc x) p $ > $ sb x t p $;
+
+axiom add_z (a: nat): $ 0 + a = a $;
+axiom add_00 (a b c: nat): $ a + b = c $ > $ b0 a + b0 b = b0 c $;
+axiom add_01 (a b c: nat): $ a + b = c $ > $ b0 a + b1 b = b1 c $;
+axiom add_10 (a b c: nat): $ a + b = c $ > $ b1 a + b0 b = b1 c $;
+axiom add_11 (a b c: nat): $ suc (a + b) = c $ > $ b1 a + b1 b = b0 c $;
+axiom adc_z (a c: nat): $ suc a = c $ > $ suc (0 + a) = c $;
+axiom adc_0 (a c: nat): $ suc a = c $ > $ suc (a + 0) = c $;
+axiom adc_00 (a b c: nat): $ a + b = c $ > $ suc (b0 a + b0 b) = b1 c $;
+axiom adc_01 (a b c: nat): $ suc (a + b) = c $ > $ suc (b0 a + b1 b) = b0 c $;
+axiom adc_10 (a b c: nat): $ suc (a + b) = c $ > $ suc (b1 a + b0 b) = b0 c $;
+axiom adc_11 (a b c: nat): $ suc (a + b) = c $ > $ suc (b1 a + b1 b) = b1 c $;
+axiom suc_z: $ suc 0 = b1 0 $;
+axiom suc_0 (a: nat): $ suc (b0 a) = b1 a $;
+axiom suc_1 (a c: nat): $ suc a = c $ > $ suc (b1 a) = b0 c $;
+axiom mul_z (b: nat): $ 0 * b = 0 $;
+axiom mul_0 (a b c: nat): $ a * b = c $ > $ b0 a * b = b0 c $;
+axiom mul_1 (a b c d: nat): $ a * b = c $ > $ b0 c + b = d $ > $ b1 a * b = d $;
+
+def dbl (a: nat): nat = $ a + a $;
+def even (a: nat) {.x: nat}: wff = $ E. x (dbl x = a) $;
+
+theorem add_13_11: $ b1 (b0 (b1 (b1 0))) + b1 (b1 (b0 (b1 0))) = b0 (b0 (b0 (b1 (b1 0)))) $;
+theorem mul_13_11: $ b1 (b0 (b1 (b1 0))) * b1 (b1 (b0 (b1 0))) = b1 (b1 (b1 (b1 (b0 (b0 (b0 (b1 0))))))) $;
+theorem rw1 (a b c: nat): $ a = b $ > $ c + a = a $ > $ c + b = b $;
+theorem rw2 (a b: nat) {x: nat}: $ a = b $ > $ A. x (x + a = suc a) $ > $ A. x (x + b = suc a) $;
+theorem dbl_congr (a b: nat): $ a = b $ > $ dbl a = dbl b $;
+theorem even_congr (a b: nat): $ a = b $ > $ even a <-> even b $;
+theorem mul_156_225: $ b0 (b0 (b1 (b1 (b1 (b0 (b0 (b1 0))))))) * b1 (b0 (b0 (b0 (b0 (b1 (b1 (b1 0))))))) =
+  b0 (b0 (b1 (b1 (b1 (b0 (b0 (b0 (b1 (b0 (b0 (b1 (b0 (b0 (b0 (b1 0))))))))))))))) $;
+theorem zero_add (a: nat): $ 0 + a = a $;

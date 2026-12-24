@@ -42,6 +42,8 @@ pub const Compiler = struct {
     /// Search work ceiling for every inference solver this compiler
     /// constructs (`CompilerContext.work_budget`); null on the compile path.
     work_budget: ?ExprModule.WorkBudget = null,
+    /// The tactics and directives of the run (`CompilerContext.tactics`).
+    tactics: ?*const Context.TacticRegistry = null,
     /// What an editor host adds to an analysis (`EditorHooks`).
     editor: EditorHooks = .{},
 
@@ -260,6 +262,7 @@ pub const Compiler = struct {
             &self.diagnostics,
         );
         result.allow_search_placeholders = self.allow_search_placeholders;
+        result.tactics = self.tactics;
         result.hole_inference_sink = self.hole_inference_sink;
         result.statement_sink = self.statement_sink;
         result.unknown_value_sink = self.unknown_value_sink;
