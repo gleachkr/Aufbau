@@ -118,11 +118,29 @@ fn analyzeUri(
             path,
             pending,
         ),
-        .other => {
-            try self.clearDiagnostics(arena, uri, doc.version);
-            return .checked;
-        },
+        .script => try analyzeScript(self, arena, uri, path),
+        .other => try self.clearDiagnostics(arena, uri, doc.version),
     }
+    return .checked;
+}
+
+/// The diagnostics of a script no open theory uses. When one does, its
+/// analysis reports on the script, with those it is loaded after.
+fn analyzeScript(
+    self: *Handler,
+    arena: std.mem.Allocator,
+    uri: []const u8,
+    path: []const u8,
+) !void {
+    if (self.isDependency(uri)) return;
+    const mm0_path = try mm0.Imports.scriptTheoryKey(arena, path) orelse return;
+    const roots = try UnitRoots.of(arena, try pathToUri(arena, mm0_path)) orelse return;
+    const state = self.unitFor(roots) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        // It is beside no theory.
+        else => return self.clearDiagnostics(arena, uri, self.docs.get(uri).?.version),
+    };
+    try publish.publishScriptDiagnostics(self, arena, uri, &state.unit);
 }
 
 /// Re-analyse every open root whose last analysis read `uri` (as an
@@ -272,6 +290,7 @@ fn analyzeMm0Document(
     defer unit.release(&self.texts);
 
     var compiler = mm0.Compiler.init(arena, unit.mm0.joined.text);
+    compiler.tactics = unit.tactics;
     compiler.analyzeMm0() catch |err| {
         if (hasDiagnostics(&compiler)) {
             try self.publishUnitDiagnostics(
@@ -376,6 +395,7 @@ fn analyzeProofDocument(
         unit.proof.?.joined.text,
     );
     compiler.allow_search_placeholders = true;
+    compiler.tactics = unit.tactics;
     var holes = HoleInferenceSink{
         .allocator = self.allocator,
     };
@@ -598,7 +618,7 @@ fn searchStatusDiagnostics(
     // not know.
     const notices = try Search.placeholderNotices(
         arena,
-        null,
+        state.unit.tactics,
         proof_side.joined.text,
         self.check_memo.knownBodies(),
     );

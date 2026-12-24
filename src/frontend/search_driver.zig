@@ -142,6 +142,8 @@ pub const Options = struct {
     /// Parameters for every marker of a tactic that does not set them
     /// itself.
     params: []const Search.ParamDefault = &.{},
+    /// The theory's tactics; null stands for those compiled in.
+    tactics: ?*const Search.tactic.Registry = null,
 };
 
 pub const Result = struct {
@@ -202,7 +204,7 @@ pub fn run(
         // One walk serves every block: the theory a block is checked in
         // does not depend on any proof, so the text it walks is the one
         // the run was given.
-        try Analyze.visitBlocks(keep, mm0_src, proof_src, blocks, null, null, .{
+        try Analyze.visitBlocks(keep, mm0_src, proof_src, blocks, null, options.tactics, .{
             .ctx = &state,
             .visitFn = RunState.visit,
         });

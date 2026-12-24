@@ -16,6 +16,7 @@ const Files = @import("./files.zig").Files;
 const Imports = mm0.Imports;
 const LspIndex = mm0.Frontend.LspIndex;
 const Search = mm0.CompilerSupport.Search;
+const Tactics = mm0.CompilerSupport.Tactics;
 const pathToUri = uris.pathToUri;
 const DiagnosticContext = protocol.DiagnosticContext;
 
@@ -129,8 +130,8 @@ pub const UnitSide = struct {
     }
 };
 
-/// An import/include that could not be followed: a diagnostic on the file
-/// holding the statement.
+/// An import or include that could not be followed, or a script that does
+/// not load: a diagnostic on the file at fault.
 pub const UnitFailure = struct {
     file: UnitFile,
     span: Search.Span,
@@ -148,6 +149,8 @@ pub const Unit = struct {
     mm0: UnitSide,
     proof: ?UnitSide,
     failures: []const UnitFailure,
+    /// The tactics of the theory, its scripts' among them.
+    tactics: *const Search.tactic.Registry,
     /// Every file the join looked up, found or not. While each is as it was
     /// then, the same join gives the same unit.
     lookups: []const UnitLookup,
@@ -372,7 +375,22 @@ pub fn join(
     for (unit.failures) |info| {
         try recordJoinFailure(arena, &loader, &failures, info);
     }
+    const scripts = try arena.alloc(Imports.Script, unit.scripts.len);
+    for (unit.scripts, scripts) |file, *script| script.* = .{
+        .label = std.fs.path.basenamePosix(file.key),
+        .text = file.text,
+    };
+    const tactics = try Tactics.ofTheory(arena, scripts);
+    if (tactics.problem) |problem| {
+        const span = problem.lineSpan(scripts[problem.script].text);
+        try failures.append(arena, .{
+            .file = loader.found(unit.scripts[problem.script].key).?,
+            .span = .{ .start = span.start, .end = span.end },
+            .message = problem.message,
+        });
+    }
     return .{
+        .tactics = &tactics.registry,
         .mm0 = .{
             .joined = unit.mm0,
             .files = try loader.filesFor(unit.mm0),

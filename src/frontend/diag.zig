@@ -235,14 +235,15 @@ pub const DiagnosticDetail = union(enum) {
         /// The goal of a call in a reference slot, with `_` for what the
         /// line does not fix; null when it fixes none of it, and for a call
         /// that justifies its line.
-        goal: ?[]const u8,
-        /// The tactic's own words for it, or for what is wrong with the
-        /// tactic (`error.TacticBroken`).
+        goal: ?[]const u8 = null,
+        /// The tactic's own words for it, or what is wrong with the script
+        /// (`error.TacticBroken`) or keeps the theory's scripts from having
+        /// one (`error.UnknownTactic`).
         reason: ?[]const u8 = null,
         /// The limit the search reached (`SearchEnd.Stop`), if any.
-        stop: ?[]const u8,
+        stop: ?[]const u8 = null,
         /// No limit hid a proof, so larger ones would not help.
-        exhaustive: bool,
+        exhaustive: bool = false,
     },
     /// What is wrong with a tactic call's parameter, in the active locale.
     tactic_parameter: struct {

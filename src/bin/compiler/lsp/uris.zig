@@ -15,6 +15,8 @@ pub const UnsupportedDocument = error{UnsupportedDocument};
 pub const DocumentKind = enum {
     mm0,
     proof,
+    /// A theory's tactics, `<stem>.lua`.
+    script,
     other,
 };
 
@@ -49,7 +51,7 @@ pub const UnitRoots = struct {
                     .proof_path = path,
                 };
             },
-            .other => return null,
+            .script, .other => return null,
         }
     }
 };
@@ -118,5 +120,6 @@ pub fn siblingPathForMm0(
 pub fn documentKind(path: []const u8) DocumentKind {
     if (std.mem.endsWith(u8, path, ".mm0")) return .mm0;
     if (std.mem.endsWith(u8, path, ".auf")) return .proof;
+    if (std.mem.endsWith(u8, path, ".lua")) return .script;
     return .other;
 }

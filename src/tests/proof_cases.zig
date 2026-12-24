@@ -1105,6 +1105,11 @@ const proof_cases = [_]ProofCase{
     },
     .{ .stem = "pass_sorry_line", .outcome = .sorry },
     .{ .stem = "pass_tactic_call", .outcome = .pass, .calls_tactics = true },
+    // Tactics the theory defines in Lua.
+    .{ .stem = "pass_lua_nat", .outcome = .pass, .calls_tactics = true },
+    .{ .stem = "pass_lua_prop", .outcome = .pass, .calls_tactics = true },
+    .{ .stem = "pass_lua_vcg", .outcome = .pass, .calls_tactics = true },
+    .{ .stem = "fail_lua_script", .outcome = .{ .fail = error.ScriptError }, .calls_tactics = true },
     .{ .stem = "fail_tactic_call_miss", .outcome = .{ .fail = error.TacticFailed }, .calls_tactics = true },
     .{ .stem = "fail_tactic_call_unknown", .outcome = .{ .fail = error.UnknownTactic }, .calls_tactics = true },
     .{ .stem = "fail_tactic_call_arguments", .outcome = .{ .fail = error.TacticArguments }, .calls_tactics = true },
@@ -1319,12 +1324,14 @@ fn verifyWithMm0c(
 fn analyzeError(
     allocator: std.mem.Allocator,
     pair: mm0.Imports.LoadedPair,
+    tactics: *const mm0.CompilerSupport.Search.tactic.Registry,
 ) !?anyerror {
     var compiler = Compiler.initWithProof(
         allocator,
         pair.mm0.text,
         pair.proof.?.text,
     );
+    compiler.tactics = tactics;
     compiler.diagnostics.setMapping(.mm0, pair.mm0_mapping);
     compiler.diagnostics.setMapping(.proof, pair.proof_mapping);
     compiler.analyze() catch |err| {
@@ -1425,7 +1432,7 @@ test "compiler proof cases from files" {
 
     for (proof_cases) |case| {
         if (!matchesTestFilter(case.stem)) continue;
-        if (case.calls_tactics and !(Tactics.has("search") and Tactics.has("conversion"))) continue;
+        if (case.calls_tactics and !(Tactics.has("search") and Tactics.has("conversion") and Tactics.has("lua"))) continue;
         // A case's `.mm0` may import other files (under `lib/`); the join
         // is what the compiler, the verifier, and mm0-c all see.
         var case_arena = std.heap.ArenaAllocator.init(allocator);
@@ -1447,13 +1454,21 @@ test "compiler proof cases from files" {
         };
         const mm0_src = pair.mm0.text;
         const proof_src = pair.proof.?.text;
+        const tactics = try Tactics.ofTheory(case_arena.allocator(), pair.scripts);
+        if (tactics.problem) |problem| {
+            if (case.outcome == .fail and case.outcome.fail == error.ScriptError) continue;
+            std.debug.print("FAIL (script) case={s} {s}\n", .{ case.stem, problem.message });
+            failed_cases[failure_count] = case.stem;
+            failure_count += 1;
+            continue;
+        }
 
         const expected_analyze: ?anyerror = switch (case.outcome) {
             .fail => |expected_err| expected_err,
             else => null,
         };
         if (case.outcome != .known_fail and case.outcome != .unsupported) {
-            const actual = try analyzeError(allocator, pair);
+            const actual = try analyzeError(allocator, pair, &tactics.registry);
             // Unwrapped by hand: `!=` on two `?anyerror` reports equal
             // payloads as different in Debug builds (Zig 0.15.2).
             const agrees = if (actual) |a|
@@ -1472,6 +1487,7 @@ test "compiler proof cases from files" {
         }
 
         var compiler = Compiler.initWithProof(allocator, mm0_src, proof_src);
+        compiler.tactics = &tactics.registry;
         compiler.diagnostics.setMapping(.mm0, pair.mm0_mapping);
         compiler.diagnostics.setMapping(.proof, pair.proof_mapping);
         switch (case.outcome) {

@@ -1,26 +1,20 @@
-//! The Lua provider's tests. Whole tactics are in `tests/lua_tactics/`; the
-//! rest is about one thing a script can do, or do wrong, each.
+//! The Lua provider's tests, each about one thing a script can do, or do
+//! wrong. Whole tactics are in the proof cases `pass_lua_*`.
 
 const std = @import("std");
-const tactic = @import("../../tactic/api.zig");
 const tactics = @import("../../tactics.zig");
-const lua = @import("../lua.zig");
 const Compiler = @import("../../compiler.zig").Compiler;
 const Diag = @import("../../diag.zig");
-const verifyPair = @import("../../../lib.zig").verifyPair;
 
 const Allocator = std.mem.Allocator;
 
 /// The compiler for a theory with the script `script`, which has loaded.
 /// Allocated on `arena`.
 fn compilerFor(arena: Allocator, mm0: []const u8, auf: []const u8, script: []const u8) !Compiler {
-    const scripts = try arena.create(lua.Scripts);
-    scripts.* = (try lua.Scripts.load(arena, &.{.{ .name = "t.lua", .text = script }})).scripts;
-    const registry = try arena.create(tactic.Registry);
-    registry.* = try .initBuiltin(arena);
-    try lua.provider(scripts).register(registry, scripts);
+    const loaded = try tactics.ofTheory(arena, &.{.{ .label = "t.lua", .text = script }});
+    try std.testing.expect(loaded.problem == null);
     var compiler = Compiler.initWithProof(arena, mm0, auf);
-    compiler.tactics = registry;
+    compiler.tactics = &loaded.registry;
     return compiler;
 }
 
@@ -73,29 +67,6 @@ fn expectFailure(body: []const u8, call: []const u8, err: anyerror, reason: []co
 
 fn expectBroken(body: []const u8, reason: []const u8) !void {
     try expectFailure(body, "t!", error.TacticBroken, reason);
-}
-
-test "the tactics of tests/lua_tactics" {
-    try tactics.require("lua");
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    inline for (.{ "nat", "prop" }) |stem| {
-        const mm0 = try read(arena, stem ++ ".mm0");
-        var compiler = try compilerFor(arena, mm0, try read(arena, stem ++ ".auf"), try read(arena, stem ++ ".lua"));
-        const mmb = compiler.compileMmb(arena) catch |err| {
-            const diag = compiler.getDiagnostic().?;
-            std.debug.print("{s}: {?s} {?s}\n", .{ stem, diag.theorem_name, diag.line_label });
-            if (diag.detail == .tactic_failure) std.debug.print("{?s}\n", .{diag.detail.tactic_failure.reason});
-            return err;
-        };
-        try verifyPair(arena, mm0, mmb);
-    }
-}
-
-fn read(arena: Allocator, name: []const u8) ![]const u8 {
-    const path = try std.mem.concat(arena, u8, &.{ "tests/lua_tactics/", name });
-    return try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, arena, .limited(1 << 20));
 }
 
 test "a script reads its goal and what the call cites and binds" {
@@ -249,22 +220,27 @@ test "an argument that cites nothing is reported where it stands" {
 
 test "scripts that do not load" {
     try tactics.require("lua");
-    const Case = struct { files: []const lua.File, why: []const u8 };
+    const Case = struct { files: []const tactics.Script, why: []const u8 };
     for ([_]Case{
-        .{ .files = &.{.{ .name = "a.lua", .text = "\nx = = 1" }}, .why = "a.lua:2: unexpected symbol near '='" },
-        .{ .files = &.{.{ .name = "a.lua", .text = "x.y = 1" }}, .why = "a.lua:1: attempt to index a nil value (global 'x')" },
-        .{ .files = &.{.{ .name = "a.lua", .text = "local t = term.add()" }}, .why = "a.lua:1: the theory can be used only inside a tactic" },
-        .{ .files = &.{.{ .name = "a.lua", .text = "tactic(\"a b\", print)" }}, .why = "a.lua:1: a b cannot name a tactic" },
-        .{ .files = &.{.{ .name = "a.lua", .text = "while true do end" }}, .why = "the script does too much work outside its tactics" },
+        .{ .files = &.{.{ .label = "a.lua", .text = "\nx = = 1" }}, .why = "a.lua:2: unexpected symbol near '='" },
+        .{ .files = &.{.{ .label = "a.lua", .text = "x.y = 1" }}, .why = "a.lua:1: attempt to index a nil value (global 'x')" },
+        .{ .files = &.{.{ .label = "a.lua", .text = "local t = term.add()" }}, .why = "a.lua:1: the theory can be used only inside a tactic" },
+        .{ .files = &.{.{ .label = "a.lua", .text = "tactic(\"a b\", print)" }}, .why = "a.lua:1: a b cannot name a tactic" },
+        .{ .files = &.{.{ .label = "a.lua", .text = "error(\"0:0: x\", 0)" }}, .why = "a.lua: 0:0: x" },
+        .{ .files = &.{.{ .label = "a.lua", .text = "while true do end" }}, .why = "a.lua: it does too much work outside its tactics" },
         .{ .files = &.{
-            .{ .name = "a.lua", .text = "tactic(\"t\", fail)" },
-            .{ .name = "b.lua", .text = "tactic(\"t\", fail)" },
+            .{ .label = "a.lua", .text = "tactic(\"t\", fail)" },
+            .{ .label = "b.lua", .text = "tactic(\"t\", fail)" },
         }, .why = "b.lua:1: the tactic t is defined twice" },
+        .{ .files = &.{
+            .{ .label = "a.lua", .text = "function f() error \"no\" end" },
+            .{ .label = "b.lua", .text = "f()" },
+        }, .why = "a.lua:1: no" },
     }) |case| {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena.deinit();
-        const loaded = try lua.Scripts.load(arena.allocator(), case.files);
-        try std.testing.expectEqualStrings(case.why, loaded.broken);
+        const loaded = try tactics.ofTheory(arena.allocator(), case.files);
+        try std.testing.expectEqualStrings(case.why, loaded.registry.broken_scripts.?);
     }
 }
 
@@ -272,10 +248,26 @@ test "a later file uses what an earlier one defines" {
     try tactics.require("lua");
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const loaded = try lua.Scripts.load(arena.allocator(), &.{
-        .{ .name = "a.lua", .text = "function helper() end" },
-        .{ .name = "b.lua", .text = "helper() tactic(\"u\", fail) tactic(\"v\", fail)" },
+    const loaded = try tactics.ofTheory(arena.allocator(), &.{
+        .{ .label = "a.lua", .text = "function helper() end" },
+        .{ .label = "b.lua", .text = "helper() tactic(\"u\", fail) tactic(\"v\", fail)" },
     });
-    try std.testing.expectEqual(2, loaded.scripts.tactics.len);
-    try std.testing.expectEqualStrings("v?", loaded.scripts.tactics[1]);
+    try std.testing.expect(loaded.registry.find("u?") != null);
+    try std.testing.expect(loaded.registry.find("v?") != null);
+}
+
+test "a script's tactic cannot have the name of a built-in one" {
+    try tactics.require("lua");
+    try tactics.require("search");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const loaded = try tactics.ofTheory(arena.allocator(), &.{.{
+        .label = "a.lua",
+        .text = "\n  tactic(\"auto\", fail) ",
+    }});
+    const problem = loaded.problem.?;
+    try std.testing.expectEqualStrings("there is already a tactic auto", problem.message);
+    const span = problem.lineSpan("\n  tactic(\"auto\", fail) ");
+    try std.testing.expectEqual(3, span.start);
+    try std.testing.expectEqual(23, span.end);
 }

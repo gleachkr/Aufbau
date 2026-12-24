@@ -7,6 +7,7 @@ const Context = @import("../compiler/context.zig");
 const DiagnosticSink = @import("../compiler/diagnostic_sink.zig").DiagnosticSink;
 const KnownBodies = @import("../proof_script.zig").KnownBodies;
 const ProofBlock = @import("../proof_script.zig").ProofBlock;
+const Registry = @import("../tactic/api.zig").Registry;
 const Span = @import("../proof_script.zig").Span;
 const markdown = @import("markdown.zig");
 const HoverResult = @import("types.zig").HoverResult;
@@ -33,7 +34,8 @@ pub const Writes = struct {
 /// The holes of `block`, a block of `proof_src`, as an analysis finds them,
 /// with what `writes` asks for written out. Only its own proof is checked:
 /// no check depends on another proof. The walk to it passes over the
-/// bodies `known_bodies` knows.
+/// bodies `known_bodies` knows. `tactics` are the theory's, null for those
+/// compiled in.
 pub fn ofBlock(
     allocator: std.mem.Allocator,
     mm0_src: []const u8,
@@ -41,6 +43,7 @@ pub fn ofBlock(
     block: ProofBlock,
     writes: Writes,
     known_bodies: ?KnownBodies,
+    tactics: ?*const Registry,
 ) std.mem.Allocator.Error!HoleInferenceSink {
     var work_arena = ArenaAllocator.init(allocator);
     defer work_arena.deinit();
@@ -52,7 +55,7 @@ pub fn ofBlock(
     };
     errdefer found.deinit();
 
-    const point = Analyze.blockPoint(work, mm0_src, proof_src, block, known_bodies, null) catch |err| switch (err) {
+    const point = Analyze.blockPoint(work, mm0_src, proof_src, block, known_bodies, tactics) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return found,
     };

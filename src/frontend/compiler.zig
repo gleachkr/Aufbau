@@ -162,6 +162,7 @@ pub const Compiler = struct {
         result.diagnostics.setMapping(.proof, self.diagnostics.proof_mapping);
         result.statement_sink = self.statement_sink;
         result.unknown_value_sink = self.unknown_value_sink;
+        result.tactics = self.tactics;
         return result;
     }
 

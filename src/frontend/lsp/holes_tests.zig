@@ -55,6 +55,7 @@ const HoleHovers = struct {
             block,
             .{},
             self.snapshot.knownBodies(),
+            null,
         );
         try std.testing.expectEqualDeep(
             hover,

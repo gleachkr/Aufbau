@@ -36,6 +36,9 @@
 //! later run of its root found is one that root's texts no longer reach,
 //! and the entries of an edit's other roots stay for their next run.
 //!
+//! A proof with a tactic call also depends on the theory's scripts
+//! (`TacticRegistry.scripts`), which its key takes in; no other proof does.
+//!
 //! One thing a check reads outside the hashed prefix is the rule catalog
 //! (`RuleCatalog`), which spans the whole `.mm0` and is consulted for
 //! "rule declared later" diagnostics. What those lookups found is recorded
@@ -178,6 +181,8 @@ pub const CheckMemo = struct {
     latest_runs: std.AutoHashMapUnmanaged(u64, u32) = .empty,
     active: bool = false,
     fingerprint: u64 = 0,
+    /// The hash of the run's scripts, 0 without any.
+    scripts: u64 = 0,
     mm0_cursor: usize = 0,
     proof_cursor: usize = 0,
     hits: usize = 0,
@@ -261,6 +266,7 @@ pub const CheckMemo = struct {
         self.run +%= 1;
         self.active = replayable(ctx);
         self.fingerprint = 0;
+        self.scripts = if (ctx.tactics) |tactics| tactics.scripts else 0;
         self.mm0_cursor = 0;
         self.proof_cursor = 0;
         self.recording = false;
@@ -345,10 +351,21 @@ pub const CheckMemo = struct {
         }
         const block_end = @min(block.span.end, proof.len);
         if (block_end > self.proof_cursor) self.proof_cursor = block_end;
+        const calls = self.scripts != 0 and mayCallTactic(proof[header_end..block_end]);
         return .{
-            .fingerprint = self.fingerprint,
+            .fingerprint = if (calls) self.fingerprint ^ self.scripts else self.fingerprint,
             .body = block.body(proof).hash,
         };
+    }
+
+    /// Whether a proof's text may have a tactic call: an identifier with a
+    /// `!`, though it can be math too.
+    fn mayCallTactic(text: []const u8) bool {
+        var from: usize = 1;
+        while (std.mem.indexOfScalarPos(u8, text, from, '!')) |at| : (from = at + 1) {
+            if (std.ascii.isAlphanumeric(text[at - 1]) or text[at - 1] == '_') return true;
+        }
+        return false;
     }
 
     fn headerHash(header: []const u8) u64 {

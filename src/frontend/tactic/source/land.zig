@@ -355,6 +355,10 @@ fn checksAsLine(site: *Site, line: ProofScript.ProofLine) !bool {
     const admits = compiler.allow_search_placeholders;
     compiler.allow_search_placeholders = false;
     defer compiler.allow_search_placeholders = admits;
+    // Its calls run: they are the tactic's own.
+    const runs = compiler.run_tactics;
+    compiler.run_tactics = true;
+    defer compiler.run_tactics = runs;
     const next = site.walk.step(line) catch |err| switch (err) {
         error.OutOfMemory => return err,
         else => {

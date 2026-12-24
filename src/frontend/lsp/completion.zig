@@ -305,6 +305,7 @@ fn proofCompletionsAt(
             offset,
             replacement,
             tacticMarkAt(text, replacement),
+            options.tactics,
             .{
                 .write = app.refs_span == null and
                     app.binding_list_span == null,
@@ -327,6 +328,7 @@ fn proofCompletionsAt(
             app.line_start,
             replacement,
             tacticMarkAt(text, replacement),
+            options.tactics,
         ),
         .rule_position => |block_index| try appendProofRuleCompletions(
             self,
@@ -336,6 +338,7 @@ fn proofCompletionsAt(
             offset,
             replacement,
             tacticMarkAt(text, replacement),
+            options.tactics,
             .{
                 .write = !argumentsFollow(text, replacement.end),
                 .snippet = options.snippet_support,
@@ -608,7 +611,7 @@ const tactic_sort_texts = blk: {
     break :blk texts;
 };
 
-/// The tactics (`tactic/api.zig`). They are legal wherever a
+/// The tactics (`tactic/api.zig`), a theory's own among them. They are legal wherever a
 /// rule name is, so they ride along with the rule completions instead of
 /// forming a context of their own, and they lead the list: a few fixed
 /// entries a reader can learn, ahead of the theory's rules. A line's own
@@ -618,11 +621,13 @@ fn appendSearchTacticCompletions(
     list: *std.ArrayListUnmanaged(CompletionItem),
     allocator: std.mem.Allocator,
     replacement: SourceRange,
+    tactics: ?*const tactic_mod.Registry,
     in_slot: bool,
     mark: ?u8,
 ) !void {
-    var registry = try tactic_mod.Registry.initBuiltin(allocator);
-    defer registry.deinit();
+    var builtin: ?tactic_mod.Registry = if (tactics == null) try .initBuiltin(allocator) else null;
+    defer if (builtin) |*registry| registry.deinit();
+    const registry = tactics orelse &builtin.?;
     for (registry.tactics.items, 0..) |tactic, idx| {
         if (tactic.slot_only and !in_slot) continue;
         try appendTacticCompletion(list, allocator, replacement, .{
@@ -741,10 +746,11 @@ fn appendProofRuleCompletions(
     use_start: usize,
     replacement: SourceRange,
     mark: ?u8,
+    tactics: ?*const tactic_mod.Registry,
     slots: PremiseSlots,
     in_slot: bool,
 ) !void {
-    try appendSearchTacticCompletions(list, allocator, replacement, in_slot, mark);
+    try appendSearchTacticCompletions(list, allocator, replacement, tactics, in_slot, mark);
     if (mark != null) return;
     try appendTacticCompletion(list, allocator, replacement, sorry_completion);
     var seen = std.StringHashMapUnmanaged(void){};
@@ -796,11 +802,12 @@ fn appendProofReferenceCompletions(
     line_start: usize,
     replacement: SourceRange,
     mark: ?u8,
+    tactics: ?*const tactic_mod.Registry,
 ) !void {
     // A reference slot also accepts a placeholder — `mp [auto?, #1]` fills just
     // the first premise — so the tactics belong here too, with those that fill
     // only a slot.
-    try appendSearchTacticCompletions(list, allocator, replacement, true, mark);
+    try appendSearchTacticCompletions(list, allocator, replacement, tactics, true, mark);
     if (mark != null) return;
     const block = self.proof_blocks[block_index];
     if (block.hyp_count_known) {

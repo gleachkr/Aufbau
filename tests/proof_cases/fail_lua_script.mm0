@@ -1,0 +1,4 @@
+provable sort wff;
+term top: wff;
+axiom top_i: $ top $;
+theorem t: $ top $;

@@ -1,0 +1,11 @@
+overwrite_vcg
+-------------
+l1: $ ⦃ ⊤ ⦄ (⟨ x ≔ a ⟩ ⨟ ⟨ x ≔ b ⟩) ⟦ x = b ⟧ $ by vcg!
+
+swap_vcg
+--------
+l1: $ ⦃ (x = a) ∧ (y = b) ⦄ (⟨ t ≔ x ⟩ ⨟ ⟨ x ≔ y ⟩ ⨟ ⟨ y ≔ t ⟩) ⟦ (x = b) ∧ (y = a) ⟧ $ by vcg!
+
+countdown_vcg
+-------------
+l1: $ ⦃ ⊤ ⦄ while (¬ (x = 0)) (⟨ x ≔ pred x ⟩) ⟦ x = 0 ⟧ $ by vcg! (inv := $ ⊤ $)

@@ -26,6 +26,7 @@ const Analyze = @import("./compiler/pipeline/analyze.zig");
 const DiagnosticSink = @import("./compiler/diagnostic_sink.zig").DiagnosticSink;
 
 const CompilerContext = Context.CompilerContext;
+const TacticRegistry = Context.TacticRegistry;
 const InlineConclusionSink = Context.InlineConclusionSink;
 const Span = ProofScript.Span;
 const Ref = ProofScript.Ref;
@@ -50,7 +51,8 @@ pub const UnpackSuggestion = struct {
 /// Compute the unpack rewrite for the proof line at `offset`, or null when
 /// there is nothing to unpack there or the rewrite cannot be validated.
 /// `block` is the block touching `offset` (`ProofScript.blockTouching`);
-/// without a target in it, nothing is analyzed. The returned strings are
+/// without a target in it, nothing is analyzed. `tactics` are the theory's,
+/// null for those compiled in. The returned strings are
 /// owned by `allocator`.
 pub fn unpackAtSourceOffset(
     allocator: std.mem.Allocator,
@@ -59,6 +61,7 @@ pub fn unpackAtSourceOffset(
     block: ProofBlock,
     offset: usize,
     known_bodies: ?ProofScript.KnownBodies,
+    tactics: ?*const TacticRegistry,
 ) std.mem.Allocator.Error!?UnpackSuggestion {
     const line = findTarget(block, offset) orelse return null;
 
@@ -66,7 +69,7 @@ pub fn unpackAtSourceOffset(
     defer work_arena.deinit();
     const work = work_arena.allocator();
 
-    const point = (try blockPoint(work, mm0_src, proof_src, block, known_bodies)) orelse return null;
+    const point = (try blockPoint(work, mm0_src, proof_src, block, known_bodies, tactics)) orelse return null;
 
     // Gate 1 + conclusion capture: the proof as written must check, with
     // the sink recording every inline application's elaborated conclusion.
@@ -167,8 +170,9 @@ fn blockPoint(
     proof_src: []const u8,
     block: ProofBlock,
     known_bodies: ?ProofScript.KnownBodies,
+    tactics: ?*const TacticRegistry,
 ) std.mem.Allocator.Error!?Analyze.BlockPoint {
-    return Analyze.blockPoint(allocator, mm0_src, proof_src, block, known_bodies, null) catch |err| switch (err) {
+    return Analyze.blockPoint(allocator, mm0_src, proof_src, block, known_bodies, tactics) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return null,
     };

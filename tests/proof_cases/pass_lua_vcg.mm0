@@ -1,0 +1,11 @@
+-- The programs of `hoare.mm0`, for the tactic of `pass_lua_vcg.lua`.
+import "hoare.mm0";
+
+theorem overwrite_vcg {x: obj} (a b: obj):
+  $ ⦃ ⊤ ⦄ (⟨ x ≔ a ⟩ ⨟ ⟨ x ≔ b ⟩) ⟦ x = b ⟧ $;
+theorem swap_vcg {x y t: obj} (a b: obj):
+  $ ⦃ (x = a) ∧ (y = b) ⦄
+    (⟨ t ≔ x ⟩ ⨟ ⟨ x ≔ y ⟩ ⨟ ⟨ y ≔ t ⟩)
+    ⟦ (x = b) ∧ (y = a) ⟧ $;
+theorem countdown_vcg {x: obj}:
+  $ ⦃ ⊤ ⦄ while (¬ (x = 0)) (⟨ x ≔ pred x ⟩) ⟦ x = 0 ⟧ $;

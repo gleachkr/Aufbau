@@ -55,8 +55,22 @@ live statement index.
 
 Theories and proofs may `import "other.mm0";` / `include "other.auf";`. The
 named file is fetched relative to the page (inline sources) or to the source's
-own URL (`src` sources), and a fetched `.mm0` brings its `.auf` sibling along
-when the server has one.
+own URL (`src` sources), and a fetched `.mm0` brings its `.auf` and `.lua`
+siblings along when the server has them.
+
+A theory's own tactics, written in Lua, are named by a `tactics` attribute or
+given inline:
+
+```html
+<aufbau-theory id="example" src="/example.mm0" tactics="/example.lua">
+</aufbau-theory>
+```
+
+```html
+<script type="text/lua">
+  tactic("easy", function(goal) return rule.top_i() end)
+</script>
+```
 
 This package requires a browser DOM. It does not run under plain Node.
 

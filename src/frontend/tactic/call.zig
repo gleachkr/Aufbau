@@ -88,8 +88,14 @@ fn asMarkers(
         const name = application.rule_name;
         const marker = try std.mem.concat(allocator, u8, &.{ name[0 .. name.len - 1], "?" });
         const registry = walk.theory.provider_states.registry;
-        var tactic = (registry.find(marker) orelse
-            return fail(walk, line, application, error.UnknownTactic, .none, application.rule_span)).*;
+        var tactic = (registry.find(marker) orelse return fail(
+            walk,
+            line,
+            application,
+            error.UnknownTactic,
+            if (registry.broken_scripts) |reason| .{ .tactic_failure = .{ .reason = reason } } else .none,
+            application.rule_span,
+        )).*;
         if (tactic.takes_arguments) {
             for (application.refs) |ref| try checkCitation(walk, line, application, ref);
         } else if (application.refs_span orelse blk: {

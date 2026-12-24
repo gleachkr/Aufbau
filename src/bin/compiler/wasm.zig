@@ -92,7 +92,16 @@ pub export fn compile_files(json_ptr: u32, json_len: u32) u32 {
         writeLoadFailure(arena, failure, err) catch clearState();
         return 0;
     };
+    const tactics = mm0.CompilerSupport.Tactics.ofTheory(arena, pair.scripts) catch |err| {
+        writeRequestFailure(err) catch clearState();
+        return 0;
+    };
+    if (tactics.problem) |problem| {
+        writeScriptFailure(pair.scripts[problem.script], problem) catch clearState();
+        return 0;
+    }
     return compileUnit(.{
+        .tactics = &tactics.registry,
         .mm0 = pair.mm0.text,
         .proof = if (pair.proof) |proof| proof.text else "",
         .mm0_mapping = pair.mm0_mapping,
@@ -108,6 +117,7 @@ const Unit = struct {
     proof: []const u8,
     mm0_mapping: ?mm0.Imports.Mapping = null,
     proof_mapping: ?mm0.Imports.Mapping = null,
+    tactics: ?*const mm0.CompilerSupport.Search.tactic.Registry = null,
     /// Whether a success reports `mm0` (`joinedMm0`): the theory the MMB
     /// was built from, which a verifier checks it against. A caller of
     /// `compile_sources` passed that text in.
@@ -117,6 +127,7 @@ const Unit = struct {
         var result = mm0.Compiler.initWithProof(allocator, self.mm0, self.proof);
         result.diagnostics.setMapping(.mm0, self.mm0_mapping);
         result.diagnostics.setMapping(.proof, self.proof_mapping);
+        result.tactics = self.tactics;
         return result;
     }
 };
@@ -298,6 +309,28 @@ fn writeLoadFailure(
             },
         };
     }
+    try writeSyntheticFailure(synthetic, err);
+}
+
+/// A script of the theory that does not load: one error diagnostic on its
+/// line. The span is the whole line's.
+fn writeScriptFailure(
+    script: mm0.Imports.Script,
+    problem: mm0.CompilerSupport.Tactics.Problem,
+) !void {
+    const span = problem.lineSpan(script.text);
+    try writeSyntheticFailure(.{
+        .message = problem.message,
+        .source = .script,
+        .err = error.ScriptError,
+        .file = script.label,
+        .span = .{ .start = span.start, .end = span.end },
+    }, error.ScriptError);
+}
+
+/// A compile that ended before the compiler ran, for the reason `synthetic`
+/// gives, if any.
+fn writeSyntheticFailure(synthetic: ?SyntheticDiagnostic, err: anyerror) !void {
     const diagnostics: []const SyntheticDiagnostic = if (synthetic) |*diag|
         diag[0..1]
     else
@@ -355,7 +388,7 @@ fn writePlaceholderDiagnostics(
     defer arena_state.deinit();
     const notices = mm0.CompilerSupport.Search.placeholderNotices(
         arena_state.allocator(),
-        null,
+        if (compiler) |actual| actual.tactics else null,
         proof_src,
         null,
     ) catch return;
@@ -380,7 +413,7 @@ fn writePlaceholderDiagnostics(
 const SyntheticDiagnostic = struct {
     message: []const u8,
     severity: mm0.CompilerDiagnosticSeverity = .@"error",
-    source: enum { mm0, proof },
+    source: enum { mm0, proof, script },
     err: anyerror,
     /// The file the span lies in, when known (a join), else null.
     file: ?[]const u8 = null,
@@ -423,6 +456,7 @@ fn placed(
     const source: mm0.CompilerDiagnosticSource = switch (diag.source) {
         .mm0 => .mm0,
         .proof => .proof,
+        .script => return diag,
     };
     const hit = actual.diagnostics.locateInFile(
         source,

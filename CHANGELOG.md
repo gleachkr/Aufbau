@@ -13,6 +13,17 @@ This file records notable user-facing changes to Aufbau. The project follows
   A call that finds none is an error that gives its goal and how the search
   ended, also as data (`tactic_failure`).
 
+- Tactics written by a theory, in Lua (experimental: the functions a script
+  can use may change). A file `x.lua` beside `x.mm0` defines them, with
+  `tactic("rw", function(goal, ...) .. end)`, and `x.auf` and every file that
+  imports `x.mm0` can use them, as `rw! [fact, l1]` in a proof or as `rw?` in
+  the editor. A tactic returns a proof made of rule applications, which is
+  checked like any other, so a script need not be trusted. `abc`, the
+  language server and the browser packages all load scripts; in the editor
+  component a theory names its own with `tactics="x.lua"`. What a call may do
+  is limited (`work:`, in millions of Lua instructions), so a script that
+  never ends does not stop the editor.
+
 ### Changed
 
 - Compiling a large development takes much less time and memory. The Lean0
@@ -29,8 +40,8 @@ This file records notable user-facing changes to Aufbau. The project follows
   goes through that one, and the index writes each name, and each list of
   names, once.
 - The npm packages' wasm files are about a fifth of their size or less: they no
-  longer carry debug information. `compiler.wasm` goes from 16.5 to 3.5 MB,
-  `lsp.wasm` from 20.2 to 4.4 MB and `verifier.wasm` from 1.3 to 0.1 MB.
+  longer carry debug information. `compiler.wasm` goes from 16.5 to 3.8 MB,
+  `lsp.wasm` from 20.2 to 4.7 MB and `verifier.wasm` from 1.3 to 0.1 MB.
   Stack traces still name functions.
 
 ### Fixed

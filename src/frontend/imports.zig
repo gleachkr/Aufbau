@@ -21,6 +21,10 @@
 //! defs, notation) at that position. Includes are not deduplicated: an item
 //! is anchored where its `include` sits, so including a file twice is
 //! including its items twice. Cycles are still an error.
+//!
+//! The tactics a theory writes for itself are in `<stem>.lua` beside its
+//! `<stem>.mm0`. Those files are found with a unit (`loadUnit`), not joined:
+//! each is a program of its own (`tactics.zig`).
 const std = @import("std");
 const ArenaAllocator = @import("./arena_allocator.zig").ArenaAllocator;
 const builtin = @import("builtin");
@@ -1014,6 +1018,14 @@ pub const LoadedPair = struct {
     /// given explicitly).
     proof: ?Joined,
     proof_mapping: ?Mapping,
+    /// The scripts of the joined theories, in their order.
+    scripts: []const Script,
+};
+
+/// A script file, with the name it goes by in diagnostics.
+pub const Script = struct {
+    label: []const u8,
+    text: []const u8,
 };
 
 pub const LoadPairError = JoinError || error{ReadFailed};
@@ -1171,6 +1183,8 @@ pub const Unit = struct {
     mm0: Joined,
     /// Null when no file of the join has a proof file.
     proof: ?Joined,
+    /// The `<stem>.lua` siblings of the joined `.mm0` files, in their order.
+    scripts: []const File,
     /// The joins that failed under `.degrade`, at most one per side.
     failures: []const JoinFailure,
 };
@@ -1178,7 +1192,8 @@ pub const Unit = struct {
 /// The one way every host loads a unit: join `root` with its imports,
 /// pair every joined `.mm0` with its `<stem>.auf` sibling in the same
 /// order (the root with `proof` instead), and join those proof files with
-/// their includes. `resolver` finds imports, includes and siblings alike:
+/// their includes; the `<stem>.lua` siblings are found the same way.
+/// `resolver` finds imports, includes and siblings alike:
 /// a sibling it reports as `error.FileNotFound` does not exist, and any
 /// other error fails the load as a read of the sibling.
 pub fn loadUnit(
@@ -1199,10 +1214,16 @@ pub fn loadUnit(
         &failures,
         failure,
     );
+    var scripts = std.ArrayListUnmanaged(File).empty;
+    for (mm0.files) |file| {
+        const script = try sibling(allocator, resolver, file.key, ".lua", failure);
+        try scripts.append(allocator, script orelse continue);
+    }
     if (proof == .none) {
         return .{
             .mm0 = mm0,
             .proof = null,
+            .scripts = scripts.items,
             .failures = try failures.toOwnedSlice(allocator),
         };
     }
@@ -1214,7 +1235,7 @@ pub fn loadUnit(
             try roots.append(allocator, proof.file);
             continue;
         }
-        const paired = try pairedProof(allocator, resolver, file.key, failure);
+        const paired = try sibling(allocator, resolver, file.key, ".auf", failure);
         try roots.append(allocator, paired orelse continue);
     }
     const proof_joined: ?Joined = if (roots.items.len == 0) null else try joinSide(
@@ -1229,6 +1250,7 @@ pub fn loadUnit(
     return .{
         .mm0 = mm0,
         .proof = proof_joined,
+        .scripts = scripts.items,
         .failures = try failures.toOwnedSlice(allocator),
     };
 }
@@ -1263,15 +1285,16 @@ fn joinSide(
     };
 }
 
-/// The proof file paired with the joined `.mm0` at `mm0_key`, or null when
-/// it has none.
-fn pairedProof(
+/// The file beside the joined `.mm0` at `mm0_key` with `extension` in its
+/// place, or null when there is none.
+fn sibling(
     allocator: std.mem.Allocator,
     resolver: Resolver,
     mm0_key: []const u8,
+    extension: []const u8,
     failure: *?LoadFailure,
 ) LoadPairError!?File {
-    const path = try proofSiblingKey(allocator, mm0_key) orelse return null;
+    const path = try swapExtension(allocator, mm0_key, ".mm0", extension) orelse return null;
     // A spec naming the sibling from its own directory.
     const spec = std.fs.path.basenamePosix(path);
     const resolved = resolver.resolve(allocator, mm0_key, spec) catch |err| {
@@ -1295,7 +1318,13 @@ fn labelPair(
     mm0_ctx: *anyopaque,
     proof_ctx: *anyopaque,
 ) std.mem.Allocator.Error!LoadedPair {
+    const scripts = try allocator.alloc(Script, unit.scripts.len);
+    for (unit.scripts, scripts) |file, *script| script.* = .{
+        .label = labelFn(mm0_ctx, file.key),
+        .text = file.text,
+    };
     return .{
+        .scripts = scripts,
         .mm0 = unit.mm0,
         .mm0_mapping = try Mapping.fromJoined(allocator, unit.mm0, labelFn, mm0_ctx),
         .proof = unit.proof,
@@ -1313,6 +1342,15 @@ pub fn proofSiblingKey(
     mm0_key: []const u8,
 ) std.mem.Allocator.Error!?[]const u8 {
     return swapExtension(allocator, mm0_key, ".mm0", ".auf");
+}
+
+/// The theory file a script is for: `<stem>.mm0` for `<stem>.lua`. Null for
+/// a key without the `.lua` extension.
+pub fn scriptTheoryKey(
+    allocator: std.mem.Allocator,
+    script_key: []const u8,
+) std.mem.Allocator.Error!?[]const u8 {
+    return swapExtension(allocator, script_key, ".lua", ".mm0");
 }
 
 /// The theory file a proof file pairs with: `<stem>.mm0` for `<stem>.auf`.
@@ -1483,10 +1521,14 @@ test "loadUnit pairs only .mm0 files and degrades a failed join" {
     const files = [_]File{
         .{ .key = "/d/lib.mm1", .text = "sort s;\n" },
         .{ .key = "/d/lib.auf", .text = "lib_thm\n" },
-        .{ .key = "/d/main.mm0", .text = "import \"lib.mm1\";\nterm t: s;\n" },
+        .{ .key = "/d/main.mm0", .text = "import \"lib.mm1\";\nimport \"base.mm0\";\nterm t: s;\n" },
         .{ .key = "/d/main.auf", .text = "main\n" },
         .{ .key = "/d/broken.mm0", .text = "import \"gone.mm0\";\nsort s;\n" },
         .{ .key = "/d/broken.auf", .text = "include \"gone.auf\";\nmain\n" },
+        .{ .key = "/d/base.mm0", .text = "sort r;\n" },
+        .{ .key = "/d/main.lua", .text = "-- main\n" },
+        .{ .key = "/d/base.lua", .text = "-- base\n" },
+        .{ .key = "/d/lib.lua", .text = "-- lib\n" },
     };
     var table = TableResolver{ .files = &files };
     var failure: ?LoadFailure = null;
@@ -1501,8 +1543,11 @@ test "loadUnit pairs only .mm0 files and degrades a failed join" {
         .fail,
         &failure,
     );
-    try std.testing.expectEqual(@as(usize, 2), unit.mm0.files.len);
+    try std.testing.expectEqual(@as(usize, 3), unit.mm0.files.len);
     try std.testing.expectEqualStrings("main\n", unit.proof.?.text);
+    try std.testing.expectEqual(@as(usize, 2), unit.scripts.len);
+    try std.testing.expectEqualStrings("/d/base.lua", unit.scripts[0].key);
+    try std.testing.expectEqualStrings("-- main\n", unit.scripts[1].text);
 
     // Theory only.
     const theory = try loadUnit(

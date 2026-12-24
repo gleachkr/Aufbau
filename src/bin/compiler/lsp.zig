@@ -473,7 +473,7 @@ pub const Handler = struct {
                         try self.clearDiagnostics(arena, mm0_uri, null);
                     }
                 } else |_| {},
-                .other => {},
+                .script, .other => {},
             }
         } else |_| {}
 
@@ -546,7 +546,7 @@ pub const Handler = struct {
             arena,
             nav.document,
             offset,
-            .{ .snippet_support = self.snippet_support },
+            .{ .snippet_support = self.snippet_support, .tactics = nav.unit.tactics },
         );
         if (nav.document == .proof and
             try nav.snapshot.isProofRuleCompletionAt(offset))
@@ -645,6 +645,7 @@ pub const Handler = struct {
             block,
             offset,
             nav.snapshot.knownBodies(),
+            nav.unit.tactics,
         ) orelse return null;
 
         return try self.replacementCodeAction(
@@ -848,6 +849,7 @@ pub const Handler = struct {
                 .work_allocator = self.allocator,
                 .block = block,
                 .known_bodies = nav.snapshot.knownBodies(),
+                .tactics = nav.unit.tactics,
             },
         ) catch |err| switch (err) {
             error.OutOfMemory => return err,
@@ -1210,6 +1212,7 @@ pub const Handler = struct {
             block,
             writes,
             nav.snapshot.knownBodies(),
+            nav.unit.tactics,
         );
         return found;
     }

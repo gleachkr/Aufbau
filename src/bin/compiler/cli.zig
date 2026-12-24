@@ -367,11 +367,14 @@ fn runCompile(
         return CliError.Reported;
     };
 
+    const tactics = try loadTactics(arena.allocator(), pair.scripts);
+
     var compiler = mm0.Compiler.initWithProof(
         allocator,
         pair.mm0.text,
         pair.proof.?.text,
     );
+    compiler.tactics = tactics;
     compiler.debug = cmd.debug;
     compiler.diagnostics.warnings_as_errors = cmd.warnings_as_errors;
     compiler.diagnostics.setMapping(.mm0, pair.mm0_mapping);
@@ -414,6 +417,21 @@ fn runCompile(
     for (compiler.warningDiagnostics()) |diag| {
         if (diag.err == error.SorryLine) return CliError.Sorry;
     }
+}
+
+/// The tactics of the theory with `scripts`. Scripts that do not load fail
+/// the command, whether or not a proof calls one of their tactics.
+fn loadTactics(
+    arena: std.mem.Allocator,
+    scripts: []const mm0.Imports.Script,
+) !*const mm0.CompilerSupport.Search.tactic.Registry {
+    const tactics = try mm0.CompilerSupport.Tactics.ofTheory(arena, scripts);
+    const problem = tactics.problem orelse return &tactics.registry;
+    std.debug.print("abc: {s}\n", .{problem.message});
+    std.debug.print("  --> {s}", .{scripts[problem.script].label});
+    if (problem.line) |line| std.debug.print(":{d}", .{line});
+    std.debug.print("\n", .{});
+    return CliError.Reported;
 }
 
 /// A compile stops at its first failure; the analysis behind it reports
@@ -465,6 +483,7 @@ fn runSearch(
     };
     const proof = pair.proof.?;
     const proof_mapping = pair.proof_mapping.?;
+    const tactics = try loadTactics(arena.allocator(), pair.scripts);
 
     // Errors elsewhere in the unit fail the run, but the markers are still
     // searched: the analysis around each one admits what it cannot check.
@@ -474,6 +493,7 @@ fn runSearch(
         proof.text,
     );
     compiler.allow_search_placeholders = true;
+    compiler.tactics = tactics;
     compiler.diagnostics.setMapping(.mm0, pair.mm0_mapping);
     compiler.diagnostics.setMapping(.proof, proof_mapping);
     compiler.analyze() catch |err| {
@@ -488,7 +508,7 @@ fn runSearch(
         allocator,
         pair.mm0.text,
         proof.text,
-        .{ .only = cmd.only, .retries = cmd.retries, .params = params },
+        .{ .only = cmd.only, .retries = cmd.retries, .params = params, .tactics = tactics },
     );
     defer result.deinit();
     if (cmd.only) |only| if (result.markers.len == 0) {

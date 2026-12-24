@@ -119,6 +119,23 @@ assert.deepEqual(
   chained.statements.map((s) => s.name).slice(-2),
   ["helper", "main"],
 );
+// A tactic of the theory's own, from the script beside it.
+const script = { path: "/doc/prelude.lua", text: 'tactic("easy", function() return rule.top_i() end)\n' };
+files[4].text = "main\n----\nl1: $ top $ by easy!\n";
+const scripted = compiler.compileFiles({ files: [...files, script], root: "/doc/c2.mm0" });
+assert.equal(scripted.ok, true, JSON.stringify(scripted.meta));
+script.text = 'tactic("easy", function()\n  error("no luck")\nend)\n';
+const unlucky = compiler.compileFiles({ files: [...files, script], root: "/doc/c2.mm0" });
+assert.equal(unlucky.diagnostics[0].detail.reason, "/doc/prelude.lua:2: no luck");
+script.text = "\n  x = = 1\n";
+const unreadable = compiler.compileFiles({ files: [...files, script], root: "/doc/c2.mm0" });
+assert.equal(unreadable.ok, false);
+assert.equal(unreadable.diagnostics[0].source, "script");
+assert.equal(unreadable.diagnostics[0].file, "/doc/prelude.lua");
+assert.equal(
+  script.text.slice(unreadable.diagnostics[0].spanStart, unreadable.diagnostics[0].spanEnd),
+  "x = = 1",
+);
 files[4].text = "main\n----\nl1: $ top $ by nothing []\n";
 const broken = compiler.compileFiles({ files, root: "/doc/c2.mm0" });
 assert.equal(broken.ok, false);
@@ -190,11 +207,16 @@ lsp.setFiles([
     text: "provable sort wff;\nterm top: wff;\naxiom top_i: $ top $;\n",
     version: 1,
   },
+  {
+    path: "/held/lib.lua",
+    text: 'tactic("easy", function() return rule.top_i() end)\n',
+    version: 1,
+  },
 ]);
 const heldOutput = [];
 for (const [uri, text] of [
   ["file:///held/main.mm0", 'import "lib.mm0";\ntheorem main: $ top $;\n'],
-  ["file:///held/main.auf", "main\n----\nl1: $ top $ by top_i []\n"],
+  ["file:///held/main.auf", "main\n----\nl1: $ top $ by easy!\n"],
 ]) {
   heldOutput.push(...lsp.process({
     jsonrpc: "2.0",

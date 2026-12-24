@@ -1,4 +1,4 @@
--- Binary numerals, equality and induction, for the tactics of `nat.lua`.
+-- Binary numerals, equality and induction, for the tactics of `pass_lua_nat.lua`.
 delimiter $ ( [ $ $ ) ] $;
 provable sort wff;
 --| @vars z w

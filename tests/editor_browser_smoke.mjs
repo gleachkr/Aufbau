@@ -145,13 +145,16 @@ function smokePageSource() {
         import "lib/smoke-base.mm0";
         axiom top_i: $ top $;
       </script>
+      <script type="text/lua">
+        tactic("easy", function(goal) return rule.top_i() end)
+      </script>
     </aufbau-theory>
 
     <aufbau-proof id="first" theory="smoke-theory" debounce="0" lsp="off">
       <script type="text/auf">
         lemma smoke: $ top $
         ----
-        l1: $ top $ by top_i []
+        l1: $ top $ by easy!
       </script>
     </aufbau-proof>
 

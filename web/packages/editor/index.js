@@ -544,6 +544,7 @@ class AufbauTheory extends HTMLElement {
     if (this.id) theoryRegistry.set(this.id, this);
     this.style.display = "none";
     this._text = readSource(this, { inlineType: "text/mm0", srcAttr: "src" });
+    this._tactics = readSource(this, { inlineType: "text/lua", srcAttr: "tactics" });
   }
   disconnectedCallback() {
     if (this.id && theoryRegistry.get(this.id) === this) {
@@ -552,6 +553,11 @@ class AufbauTheory extends HTMLElement {
   }
   text() {
     return this._text ?? Promise.resolve(null);
+  }
+  // The theory's own tactics, a Lua script (the `x.lua` beside an `x.mm0`),
+  // or null.
+  tactics() {
+    return this._tactics ?? Promise.resolve(null);
   }
   // Where the theory came from — what its own `import`s resolve against.
   sourceUrl() {
@@ -595,6 +601,7 @@ class AufbauDocument {
     this._theoryRef = representative.getAttribute("theory");
     this._theorySrc = representative.getAttribute("theory-src");
     this._theoryText = null;
+    this._tactics = null;
     this._timer = null;
     this._statements = null; // latest statement snapshot (name-hover lookups)
     this._lastDocState = null; // latest check result (replayed to late indexes)
@@ -604,6 +611,7 @@ class AufbauDocument {
     // resolve within it on both sides.
     this._dir = `/aufbau-editor/doc${documentSeq++}`;
     this._preludePath = `${this._dir}/prelude.mm0`;
+    this._tacticsPath = `${this._dir}/prelude.lua`;
     this._cellSeq = 0;
     this._libraries = new LibraryStore((path) => this.ownsPath(path));
     this._lsp = null;
@@ -650,7 +658,7 @@ class AufbauDocument {
   // Is `path` one of the files this document assembles itself (the prelude
   // or a cell's pair), as opposed to a library the host must fetch?
   ownsPath(path) {
-    if (path === this._preludePath) return true;
+    if (path === this._preludePath || path === this._tacticsPath) return true;
     for (const cell of this.cells) {
       if (path === `${cell._docPath}.mm0` || path === `${cell._docPath}.auf`) {
         return true;
@@ -675,6 +683,12 @@ class AufbauDocument {
       }
     }
     return this._theoryText;
+  }
+
+  // Read the theory's script, for `assemble` to put beside the prelude.
+  async ensureTactics() {
+    const el = this._theoryRef ? theoryRegistry.get(this._theoryRef) : null;
+    this._tactics = (await el?.tactics()) ?? null;
   }
 
   // What the prelude's own `import`s resolve against: the theory file's
@@ -712,6 +726,7 @@ class AufbauDocument {
   // assembled table can satisfy the compiler's imports and includes.
   async ensureLibraries(cells, theory) {
     const jobs = [
+      this.ensureTactics(),
       this._libraries.ensure(
         this._preludePath,
         theory ?? "",
@@ -752,6 +767,9 @@ class AufbauDocument {
       ...this._libraries.files(),
       { path: this._preludePath, text: theory ?? "" },
     ];
+    if (this._tactics != null) {
+      files.push({ path: this._tacticsPath, text: this._tactics });
+    }
     const owners = new Map();
     let previous = this._preludePath;
     let root = this._preludePath;
@@ -804,6 +822,13 @@ class AufbauDocument {
 
     const meta = result.meta ?? {};
     const diagnostics = meta.diagnostics ?? [];
+    // No cell shows a script, so its errors say which line they are on.
+    for (const d of diagnostics) {
+      if (d.source !== "script" || d.spanStart == null) continue;
+      const text = table.files.find((f) => f.path === d.file)?.text ?? "";
+      const line = text.slice(0, byteToCharIndex(text, d.spanStart)).split("\n").length;
+      d.message = `line ${line}: ${d.message}`;
+    }
     if (!meta.ok && diagnostics.length === 0) {
       // Nothing to pin on a cell (a malformed request, say): say so plainly
       // rather than leaving every cell "pending".
@@ -938,8 +963,8 @@ class AufbauDocument {
 
 // Libraries a document's sources name with `import`/`include`: fetched once
 // per virtual path, along with whatever they name in turn, and a fetched
-// `.mm0`'s `<stem>.auf` sibling (the pairing the compiler applies to files
-// on disk). A file that cannot be fetched is left to the compiler to report
+// `.mm0`'s `<stem>.auf` and `<stem>.lua` siblings (the pairing the compiler
+// applies to files on disk). A file that cannot be fetched is left to the compiler to report
 // on the statement that names it. `isOwn(path)` marks paths the document
 // supplies itself, which are never fetched.
 class LibraryStore {
@@ -986,12 +1011,15 @@ class LibraryStore {
         return;
       }
       this._files.set(path, { path, text });
+      if (path.endsWith(".lua")) return;
       const syntax = path.endsWith(".auf") ? "auf" : "mm0";
       const jobs = [this.ensure(path, text, syntax, url)];
       if (syntax === "mm0") {
-        jobs.push(
-          this._load(path.replace(/\.mm0$/, ".auf"), url.replace(/\.mm0(?=[?#]|$)/, ".auf")),
-        );
+        for (const ext of [".auf", ".lua"]) {
+          jobs.push(
+            this._load(path.replace(/\.mm0$/, ext), url.replace(/\.mm0(?=[?#]|$)/, ext)),
+          );
+        }
       }
       await Promise.all(jobs);
     })().finally(() => this._pending.delete(path));
@@ -1005,6 +1033,7 @@ function uriForPath(path) {
 }
 
 function languageIdFor(path) {
+  if (path.endsWith(".lua")) return "lua";
   return path.endsWith(".auf") ? "aufbau" : "mm0";
 }
 
@@ -1715,7 +1744,9 @@ class AufbauProof extends HTMLElement {
     const errors = entry.proof.filter((p) => p.diag.severity === "error");
     const bannerDiag =
       entry.banner.find((d) => d.severity === "error") ??
-      theoryDiags.find((d) => d.source === "mm0" && d.severity === "error");
+      theoryDiags.find(
+        (d) => (d.source === "mm0" || d.source === "script") && d.severity === "error",
+      );
     this.setBanner(bannerDiag);
 
     if (errors.length || bannerDiag) {
@@ -1724,6 +1755,8 @@ class AufbauProof extends HTMLElement {
         "err",
         bannerDiag && bannerDiag.source === "mm0" && !entry.banner.length
           ? `theory error: ${bannerDiag.message}`
+          : bannerDiag?.source === "script"
+          ? `tactics error: ${bannerDiag.message}`
           : `${n || "compile"} error${n === 1 ? "" : "s"}`,
       );
     } else if (ok && entry.proof.some((p) => p.diag.error === "SorryLine")) {

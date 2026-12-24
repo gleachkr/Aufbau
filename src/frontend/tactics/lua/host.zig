@@ -34,8 +34,8 @@ const MathReader = @import("../../math_reader.zig").MathReader;
 
 /// A script file, compiled.
 pub const Chunk = struct {
-    /// Lua shows the name of a chunk that starts with `@` as a file's.
-    name: [:0]const u8,
+    /// The file's name, for messages.
+    label: []const u8,
     code: []const u8,
 };
 
@@ -65,6 +65,11 @@ pub const Host = struct {
     /// Lua's own limit first, whose error names its line.
     memory_left: usize = 128 * 1024 * 1024,
 
+    /// While the scripts are loaded: the tactics there are without them.
+    taken: ?*const tactic.Registry = null,
+
+    /// The chunk that runs, or ran last, outside a tactic.
+    running: usize = 0,
     /// The tactics the scripts defined, by name.
     defined: std.ArrayListUnmanaged([]const u8) = .empty,
     /// What `call` proved the goal with, and the lines in front of it.
@@ -90,9 +95,17 @@ pub const Host = struct {
         miss,
         /// `fail`, with its message.
         failed: []const u8,
-        /// The script has an error: Lua's message.
-        broken: []const u8,
+        /// The script has an error.
+        broken: Place,
         stopped: enum { work, memory },
+    };
+
+    /// Lua's message and where in the scripts it is from: both null, or
+    /// neither.
+    pub const Place = struct {
+        chunk: ?usize = null,
+        line: ?usize = null,
+        message: []const u8,
     };
 
     /// Compile `chunks`, whose code is their source, and run them for the
@@ -100,9 +113,15 @@ pub const Host = struct {
     pub fn load(self: *Host, chunks: []Chunk) !End {
         try self.open();
         const l = self.lua;
-        for (chunks) |*chunk| {
-            if (c.luaL_loadbufferx(l, chunk.code.ptr, chunk.code.len, chunk.name.ptr, "t") != c.ok) {
-                return .{ .broken = try self.work.dupe(u8, c.string(l, -1) orelse "") };
+        for (chunks, 0..) |*chunk, index| {
+            self.running = index;
+            // Lua starts a message with the name of the chunk and the line.
+            // The name is the chunk's index, which `placed` reads back; a
+            // file's name Lua might shorten.
+            var name: [24]u8 = undefined;
+            const shown = std.fmt.bufPrintSentinel(&name, "={d}", .{index}, 0) catch unreachable;
+            if (c.luaL_loadbufferx(l, chunk.code.ptr, chunk.code.len, shown.ptr, "t") != c.ok) {
+                return .{ .broken = try self.placed(c.string(l, -1).?, chunks.len) };
             }
             var code: Dump = .{ .allocator = self.work };
             if (c.lua_dump(l, Dump.write, &code, 0) != 0) return error.OutOfMemory;
@@ -137,7 +156,19 @@ pub const Host = struct {
         if (status == c.error_memory) return .{ .stopped = .memory };
         const why = c.string(l, -1) orelse
             try std.fmt.allocPrint(self.work, "an error that is a {s}, not a message", .{c.typeName(l, -1)});
-        return .{ .broken = try self.work.dupe(u8, why) };
+        return .{ .broken = try self.placed(why, chunks.len) };
+    }
+
+    /// `text`, Lua's message, with the place it starts with, if any, taken
+    /// apart: `1:12: ..` is of line 12 of the second chunk.
+    fn placed(self: *Host, text: []const u8, chunks: usize) !Place {
+        const message = try self.work.dupe(u8, text);
+        var parts = std.mem.splitScalar(u8, message, ':');
+        const chunk = std.fmt.parseInt(usize, parts.first(), 10) catch return .{ .message = message };
+        const line = std.fmt.parseInt(usize, parts.next() orelse "", 10) catch return .{ .message = message };
+        // A script can raise any text.
+        if (chunk >= chunks or line == 0) return .{ .message = message };
+        return .{ .chunk = chunk, .line = line, .message = std.mem.trimStart(u8, parts.rest(), " ") };
     }
 
     /// The theory a tactic runs in.
@@ -308,10 +339,10 @@ const Program = struct {
         const l = self.lua;
         const program: *const Program = @ptrCast(@alignCast(c.lua_touserdata(l, 1).?));
         try setUp(self);
-        for (program.chunks) |chunk| {
-            // The mode is given, though the code is abc's own: Lua reads
-            // compiled code without checking it.
-            if (c.luaL_loadbufferx(l, chunk.code.ptr, chunk.code.len, chunk.name.ptr, "b") != c.ok) {
+        for (program.chunks, 0..) |chunk, index| {
+            self.running = index;
+            // Compiled code has its chunk's name in it.
+            if (c.luaL_loadbufferx(l, chunk.code.ptr, chunk.code.len, "", "b") != c.ok) {
                 return c.lua_error(l);
             }
             c.lua_callk(l, 0, 0, 0, null);
@@ -855,6 +886,10 @@ fn define(self: *Host) !c_int {
     }
     for (self.defined.items) |other| {
         if (std.mem.eql(u8, name, other)) return self.wrong("the tactic {s} is defined twice", .{name});
+    }
+    if (self.taken) |registry| {
+        const marker = try std.mem.concat(self.work, u8, &.{ name, "?" });
+        if (registry.find(marker) != null) return self.wrong("there is already a tactic {s}", .{name});
     }
     try self.defined.append(self.work, name);
     _ = c.lua_getfield(l, c.registry, tactics_key);

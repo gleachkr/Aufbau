@@ -505,7 +505,8 @@ files are joined in the same post-order as the theory, so the lockstep
 above is unchanged. A proof file may `include "other.auf";` (line-level,
 same module, no deduplication): the included text replaces the statement,
 so its proof-local items are anchored by position like any other item.
-Both joins share the source map. The MMB stays flat. `abc join` writes
+Both joins share the source map. A theory's `<name>.lua` is found the same
+way, but not joined. The MMB stays flat. `abc join` writes
 the joined `.mm0` so mm0-c remains the oracle for multi-file inputs.
 
 The language server builds the same joins as *units*
@@ -1391,10 +1392,13 @@ only the named ones (default: all; an empty list: none): a provider left
 out is not compiled, its markers are unknown tactics, its annotations are
 unknown annotations, and its tests do not run.
 
-A third provider, `tactics/lua.zig`, runs tactics written in Lua. Which
-tactics it has depends on the scripts it is made with
-(`lua.provider(&scripts)`), so it is not among those every registry starts
-from (`tactics.all`). No host loads scripts yet. A script builds terms and
+A third provider, `tactics/lua.zig`, runs tactics a theory defines in Lua,
+in `<name>.lua` beside its `<name>.mm0`. `imports.loadUnit` finds the scripts
+of all joined theories, and `tactics.ofTheory` makes the registry a host
+hands to the compiler, the searches and the completions: the built-in
+tactics and the scripts'. Scripts that do not load give no tactics; the
+command line and the browser compiler stop there, and the language server
+reports the error in the script and goes on. A script builds terms and
 returns a proof made of rule applications; the provider hands it to the
 framework as any tactic does, so it knows no logic and trusts no script.
 `tactics/lua/host.zig` is one run of Lua: every call gets a new state, in
@@ -1561,7 +1565,9 @@ up to where their joined texts differ in something a check can see: roots
 that import the same files in another order share only those before the
 first difference. The memo keeps what each root's latest run used, so its
 size follows the open roots, not a cap, and it needs no invalidation,
-being keyed by content. A replayed block must give every collector what a
+being keyed by content; the key of a proof with tactic calls takes in the
+theory's scripts, so an edit of one checks those proofs again and no others.
+A replayed block must give every collector what a
 check would have: the memo's `collectors` table classes each sink of the
 compiler context, at compile time, as recorded with the block or as one
 whose presence makes the run check afresh.

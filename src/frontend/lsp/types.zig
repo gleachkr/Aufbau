@@ -1,4 +1,5 @@
 const KnownBodies = @import("../proof_script.zig").KnownBodies;
+const Registry = @import("../tactic/api.zig").Registry;
 
 pub const DocumentId = enum {
     mm0,
@@ -55,6 +56,8 @@ pub const HoverResult = struct {
 
 pub const CompletionOptions = struct {
     snippet_support: bool = false,
+    /// The theory's tactics; null stands for those compiled in.
+    tactics: ?*const Registry = null,
 };
 
 pub const CompletionKind = enum {

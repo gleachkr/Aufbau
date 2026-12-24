@@ -706,6 +706,7 @@ test "a proof checked alone has the holes an analysis finds in it" {
                 block,
                 .{ .lines = true },
                 snapshot.knownBodies(),
+                null,
             );
             try std.testing.expectEqualDeep(items[0..item_count], alone.items.items);
             try std.testing.expectEqualDeep(assertions[0..fill_count], alone.assertions.items);

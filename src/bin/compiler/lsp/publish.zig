@@ -20,6 +20,7 @@ const LocatedDiagnostic = protocol.LocatedDiagnostic;
 const LSP_SERVER_NAME = protocol.SERVER_NAME;
 const Search = mm0.CompilerSupport.Search;
 const Unit = unit_mod.Unit;
+const UnitFailure = unit_mod.UnitFailure;
 const UnitRoots = uri_names.UnitRoots;
 const UnitSide = unit_mod.UnitSide;
 const UnitState = unit_state.UnitState;
@@ -89,6 +90,8 @@ pub fn ownsDiagnostics(
     const path = uriToPath(arena, uri) catch return true;
     return switch (documentKind(path)) {
         .mm0, .other => true,
+        // The analysis of the theory it is for reports on it.
+        .script => false,
         .proof => blk: {
             const mm0_path = siblingPathForProof(arena, path) catch
                 break :blk true;
@@ -130,21 +133,11 @@ pub fn publishUnitDiagnostics(
         proof_omitted,
         mm0_omitted,
     ));
-    for (unit.failures) |failure| {
-        try all.append(arena, .{
-            .uri = failure.file.uri,
-            .version = failure.file.version,
-            .diagnostic = .{
-                .range = try converter.range(failure.file.text, .{
-                    .start = failure.span.start,
-                    .end = failure.span.end,
-                }),
-                .severity = .Error,
-                .source = LSP_SERVER_NAME,
-                .message = .{ .string = failure.message },
-            },
-        });
-    }
+    for (unit.failures) |failure| try all.append(arena, .{
+        .uri = failure.file.uri,
+        .version = failure.file.version,
+        .diagnostic = try failureDiagnostic(&converter, failure),
+    });
     try all.appendSlice(arena, extra_located);
 
     var published = std.ArrayListUnmanaged([]const u8).empty;
@@ -201,6 +194,38 @@ pub fn publishUnitDiagnostics(
         try unit.deps(arena),
         published.items,
     );
+}
+
+fn failureDiagnostic(converter: *protocol.RangeConverter, failure: UnitFailure) !types.Diagnostic {
+    return .{
+        .range = try converter.range(failure.file.text, .{
+            .start = failure.span.start,
+            .end = failure.span.end,
+        }),
+        .severity = .Error,
+        .source = LSP_SERVER_NAME,
+        .message = .{ .string = failure.message },
+    };
+}
+
+/// Publish what is wrong with the script `uri` of `unit`, and nothing else
+/// of the unit.
+pub fn publishScriptDiagnostics(
+    self: *Handler,
+    arena: std.mem.Allocator,
+    uri: []const u8,
+    unit: *const Unit,
+) !void {
+    var converter = protocol.RangeConverter{
+        .arena = arena,
+        .encoding = self.offset_encoding,
+    };
+    var diagnostics = std.ArrayListUnmanaged(types.Diagnostic).empty;
+    for (unit.failures) |failure| {
+        if (!std.mem.eql(u8, failure.file.uri, uri)) continue;
+        try diagnostics.append(arena, try failureDiagnostic(&converter, failure));
+    }
+    try publishDiagnostics(self, arena, uri, self.docs.get(uri).?.version, diagnostics.items);
 }
 
 /// Record the files the analysis of `root_uri` is about to check, so

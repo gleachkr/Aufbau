@@ -1,0 +1,4 @@
+-- The theory has a script that does not load, though no proof needs it.
+t
+---
+l1: $ top $ by top_i

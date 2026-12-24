@@ -286,6 +286,12 @@ pub const Registry = struct {
     tactics: std.ArrayListUnmanaged(Tactic) = .empty,
     directives: std.ArrayListUnmanaged(Directive) = .empty,
     states: std.ArrayListUnmanaged(*const StateSpec) = .empty,
+    /// What a tactic finds depends on this besides its site: a hash of the
+    /// theory's scripts, 0 without any. For whoever keeps what calls found.
+    scripts: u64 = 0,
+    /// Why the theory's scripts gave no tactics, when they are broken: what
+    /// is said of a tactic that is missing.
+    broken_scripts: ?[]const u8 = null,
 
     pub fn init(
         allocator: std.mem.Allocator,

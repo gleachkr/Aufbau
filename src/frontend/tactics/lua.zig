@@ -18,14 +18,9 @@ const std = @import("std");
 const tactic = @import("../tactic/api.zig");
 const host_mod = @import("./lua/host.zig");
 const Host = host_mod.Host;
+const Script = @import("../tactics.zig").Script;
+const Problem = @import("../tactics.zig").Problem;
 const tunables = @import("../tactic/tunables.zig");
-
-/// A script file: `nat.lua` beside `nat.mm0`.
-pub const File = struct {
-    /// As Lua's messages show it.
-    name: []const u8,
-    text: []const u8,
-};
 
 /// A theory's scripts, compiled, and the tactics they define.
 pub const Scripts = struct {
@@ -39,21 +34,18 @@ pub const Scripts = struct {
 
     pub const Loaded = union(enum) {
         scripts: Scripts,
-        /// What is wrong, with its file and line: `nat.lua:3: ..`.
-        broken: []const u8,
+        broken: Problem,
     };
 
-    /// Compile `files` and run them once, for the names of their tactics.
-    /// There is no theory yet, so a script that uses it outside a tactic is
-    /// broken. Allocated on `arena`.
-    pub fn load(arena: std.mem.Allocator, files: []const File) !Loaded {
+    /// Compile `files` and run them once, for the names of their tactics,
+    /// none of which `registry` may have already. There is no theory yet,
+    /// so a script that uses it outside a tactic is broken. Allocated on
+    /// `arena`.
+    pub fn load(arena: std.mem.Allocator, files: []const Script, registry: *const tactic.Registry) !Loaded {
         const chunks = try arena.alloc(Chunk, files.len);
-        for (files, chunks) |file, *chunk| chunk.* = .{
-            .name = try std.fmt.allocPrintSentinel(arena, "@{s}", .{file.name}, 0),
-            .code = file.text,
-        };
-        var host: Host = .{ .work = arena };
-        return switch (try host.load(chunks)) {
+        for (files, chunks) |file, *chunk| chunk.* = .{ .label = file.label, .code = file.text };
+        var host: Host = .{ .work = arena, .taken = registry };
+        const message = switch (try host.load(chunks)) {
             .done => {
                 const markers = try arena.alloc([]const u8, host.defined.items.len);
                 for (host.defined.items, markers) |name, *marker| {
@@ -61,13 +53,18 @@ pub const Scripts = struct {
                 }
                 return .{ .scripts = .{ .chunks = chunks, .tactics = markers } };
             },
-            .broken => |why| .{ .broken = why },
-            .stopped => |stop| .{ .broken = switch (stop) {
-                .work => "the script does too much work outside its tactics",
-                .memory => "the script takes too much memory outside its tactics",
+            .broken => |place| return .{ .broken = .{
+                .script = place.chunk orelse host.running,
+                .line = place.line,
+                .message = place.message,
             } },
-            .failed, .miss => .{ .broken = "fail is for tactics" },
+            .stopped => |stop| switch (stop) {
+                .work => "it does too much work outside its tactics",
+                .memory => "it takes too much memory outside its tactics",
+            },
+            .failed, .miss => "fail is for tactics",
         };
+        return .{ .broken = .{ .script = host.running, .line = null, .message = message } };
     }
 };
 
@@ -109,7 +106,14 @@ fn run(ctx: ?*anyopaque, site: *tactic.Site) anyerror!tactic.Outcome {
         },
         .miss => return .{},
         .failed => |why| return .{ .detail = why },
-        .broken => |why| return .{ .broken = why },
+        .broken => |place| return .{ .broken = if (place.chunk) |chunk|
+            try std.fmt.allocPrint(site.work, "{s}:{d}: {s}", .{
+                scripts.chunks[chunk].label,
+                place.line.?,
+                place.message,
+            })
+        else
+            place.message },
         .stopped => |stop| return .{
             .miss = .budget_exhausted,
             .end = .{ .stop = switch (stop) {

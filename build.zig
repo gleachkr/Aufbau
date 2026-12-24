@@ -65,6 +65,14 @@ fn installWebPackageSet(
         );
         step.dependOn(&install_license.step);
     }
+    // The two with Lua in their wasm file.
+    for ([_][]const u8{ "compiler", "lsp" }) |name| {
+        const install_license = b.addInstallFile(
+            b.path("web/packages/shared/LICENSE-lua"),
+            b.fmt("{s}/@aufbau/{s}/LICENSE-lua", .{ install_root, name }),
+        );
+        step.dependOn(&install_license.step);
+    }
 
     const wasm_installs = [_]WebWasmInstall{
         .{
