@@ -255,10 +255,8 @@ pub const Lowerer = struct {
     /// The checker's walk at the marker, where every line is checked as
     /// it is written (see `emitLine`).
     trial: *tactic.Trial,
-    /// The walk as `seedLabels` found it, and the labels of the lines
-    /// put there since (see `release`).
+    /// The walk as `seedLabels` found it (see `release`).
     trial_mark: tactic.Trial.Mark = undefined,
-    admitted: std.ArrayListUnmanaged([]const u8) = .empty,
     block_lines: []const ProofScript.ProofLine = &.{},
     /// The line already written for a request (formula, rule,
     /// references); see `emitLine`.
@@ -295,8 +293,7 @@ pub const Lowerer = struct {
     /// Take this attempt's lines out of the checker's walk again. The
     /// fragment it returned keeps them.
     pub fn release(self: *Lowerer) void {
-        self.trial.rewind(self.trial_mark, self.admitted.items);
-        self.admitted.clearRetainingCapacity();
+        self.trial.rewind(self.trial_mark);
     }
 
     fn ruleName(self: *Lowerer, rule_id: u32) []const u8 {
@@ -915,7 +912,6 @@ pub const Lowerer = struct {
             .by = try self.application(rule, cited),
         };
         if (!try self.trial.admit(new)) return null;
-        try self.admitted.append(self.work, label);
         try self.lines.append(self.work, new);
         try self.drafts.append(self.work, .{
             .rule_id = rule,
@@ -3357,7 +3353,7 @@ pub const Lowerer = struct {
             .assertion = goal,
             .by = try self.application(rule_id, refs),
         });
-        if (admitted) self.trial.rewind(at, &.{scratch});
+        if (admitted) self.trial.rewind(at);
         return admitted;
     }
 

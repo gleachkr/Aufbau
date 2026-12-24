@@ -79,6 +79,7 @@ const work_unit = 1_000_000;
 
 fn register(registry: *tactic.Registry, ctx: ?*anyopaque) tactic.RegisterError!void {
     const scripts: *const Scripts = @ptrCast(@alignCast(ctx.?));
+    try registry.addState(&host_mod.RuleIndexes.state_spec);
     for (scripts.tactics) |marker| try registry.add(.{
         .marker = marker,
         .summary = "a tactic of this theory",

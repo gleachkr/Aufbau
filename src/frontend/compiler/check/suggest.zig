@@ -126,13 +126,21 @@ fn considerSuggestion(
     }
 }
 
-/// The closest name in `map`'s keys to `name`, or null when nothing is
-/// close enough. `map` is any string-keyed map — the rule table or a
-/// block's label index.
-pub fn closestKeyName(map: anytype, name: []const u8) ?[]const u8 {
+/// The closest label to `name`, or null when none is close enough.
+pub fn closestLabel(labels: *const LabelIndexMap, name: []const u8) ?[]const u8 {
     var best: ?[]const u8 = null;
     var best_dist: usize = std.math.maxInt(usize);
-    var it = map.iterator();
+    for (0..labels.count()) |place| {
+        considerSuggestion(name, labels.at(place).label, &best, &best_dist);
+    }
+    return best;
+}
+
+/// The closest rule name to `name`, or null when none is close enough.
+fn closestRule(env: *const GlobalEnv, name: []const u8) ?[]const u8 {
+    var best: ?[]const u8 = null;
+    var best_dist: usize = std.math.maxInt(usize);
+    var it = env.rule_names.iterator();
     while (it.next()) |entry| {
         considerSuggestion(name, entry.key_ptr.*, &best, &best_dist);
     }
@@ -201,10 +209,7 @@ pub fn lookupRuleApplicationId(
         CompilerDiag.addNote(&diag, .name_is_term_not_rule, .proof, null);
     } else if (labels.contains(application.rule_name)) {
         CompilerDiag.addNote(&diag, .name_is_label_not_rule, .proof, null);
-    } else if (closestKeyName(
-        &env.rule_names,
-        application.rule_name,
-    )) |suggestion| {
+    } else if (closestRule(env, application.rule_name)) |suggestion| {
         diag.detail = .{ .name_suggestion = .{ .suggestion = suggestion } };
     }
     self.setProof(diag);

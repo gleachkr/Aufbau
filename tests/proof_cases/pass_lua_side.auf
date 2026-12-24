@@ -1,0 +1,11 @@
+side_rules
+----------
+l1: $ isset b ⊢ isset (⟨ a ; ω ⟩ ∪ b) $ by side!
+
+side_lines
+----------
+l1: $ ∅ ⊢ isset a $ by el_set [#h]
+l2: $ isset b ⊢ isset ⟨ a ; b ⟩ $ by side!
+l3: $ isset b , c ∈ ω ⊢ c ∈ ω $ by ax
+l4: $ isset b , c ∈ ω ⊢ isset c $ by el_set [l3]
+l5: $ isset b , c ∈ ω ⊢ isset ⟨ ⟨ a ; b ⟩ ; ⟨ a ; b ⟩ ∪ c ⟩ $ by pair_set [side!, side!]

@@ -197,6 +197,8 @@ fn prove(
     var own = try Check.LineWalk.init(&compiler, work, theory, walk.assertion, walk.block, &theorem);
     own.checked = try walk.checked.fork(work, walk.checked.len());
     own.labels.base = &walk.labels;
+    own.fact_indexes.base = &walk.fact_indexes;
+    own.fact_indexes.first = walk.factCount();
     own.last = walk.last;
     // Read only: a tactic's lines have no holes.
     own.unknowns = walk.unknowns;

@@ -1109,6 +1109,7 @@ const proof_cases = [_]ProofCase{
     .{ .stem = "pass_lua_nat", .outcome = .pass, .calls_tactics = true },
     .{ .stem = "pass_lua_prop", .outcome = .pass, .calls_tactics = true },
     .{ .stem = "pass_lua_vcg", .outcome = .pass, .calls_tactics = true },
+    .{ .stem = "pass_lua_side", .outcome = .pass, .calls_tactics = true },
     .{ .stem = "fail_lua_script", .outcome = .{ .fail = error.ScriptError }, .calls_tactics = true },
     .{ .stem = "fail_tactic_call_miss", .outcome = .{ .fail = error.TacticFailed }, .calls_tactics = true },
     .{ .stem = "fail_tactic_call_unknown", .outcome = .{ .fail = error.UnknownTactic }, .calls_tactics = true },

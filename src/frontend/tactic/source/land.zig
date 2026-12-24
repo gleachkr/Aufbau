@@ -127,8 +127,8 @@ pub fn first(site: *Site, outcome: tactic.Outcome) !?Proof {
 
     for (outcome.fragments) |fragment| {
         const mark = site.walk.mark();
+        defer site.walk.rewind(mark);
         var stood: std.ArrayListUnmanaged(ProofScript.ProofLine) = .empty;
-        defer forget(site, mark, stood.items);
         if (!try stand(site, fragment.lines, &stood)) continue;
         if (!try landing.forFragment(fragment).validatesRef(site.work, fragment.by)) continue;
         if (fitting) |*fit| if (!try fit.admits(fragment.by, fragment.whole_line)) continue;
@@ -138,7 +138,8 @@ pub fn first(site: *Site, outcome: tactic.Outcome) !?Proof {
 }
 
 /// Check `lines`, a fragment's, as the next lines of the proof, and add
-/// each that checks to `stood`. They stand in the walk until `forget`.
+/// each that checks to `stood`. They stand in the walk until it is
+/// rewound.
 /// False at the first that fails.
 fn stand(
     site: *Site,
@@ -172,11 +173,6 @@ fn written(site: *Site, lines: []const tactic.NewLine) !?[]const ProofScript.Pro
     return out;
 }
 
-fn forget(site: *Site, mark: Check.LineWalk.Mark, stood: []const ProofScript.ProofLine) void {
-    for (stood) |line| _ = site.walk.labels.remove(line.label);
-    site.walk.rewind(mark, &.{});
-}
-
 /// `new`, stated as `assertion`, as a line of the proof. It has no place
 /// in the source.
 fn lineOf(new: tactic.NewLine, assertion: []const u8) ProofScript.ProofLine {
@@ -198,8 +194,8 @@ fn offer(site: *Site, landing: SuggestionSite, fragment: tactic.Fragment) !?Sour
     // The new lines stand, as lines of the proof, only while `by` is
     // checked against them.
     const mark = site.walk.mark();
+    defer site.walk.rewind(mark);
     var stood: std.ArrayListUnmanaged(ProofScript.ProofLine) = .empty;
-    defer forget(site, mark, stood.items);
     if (!try stand(site, fragment.lines, &stood)) return null;
     const indent = site.proof_src[site.line.span.start..site.line.label_span.start];
     for (stood.items) |line| {
@@ -284,9 +280,9 @@ pub const Trial = struct {
         return try checksAsLine(site, lineOf(new, assertion));
     }
 
-    /// Forget the lines admitted since `at`, whose labels are `labels`.
-    pub fn rewind(self: *Trial, at: Mark, labels: []const []const u8) void {
-        self.site.walk.rewind(at, labels);
+    /// Forget the lines admitted since `at`.
+    pub fn rewind(self: *Trial, at: Mark) void {
+        self.site.walk.rewind(at);
     }
 };
 

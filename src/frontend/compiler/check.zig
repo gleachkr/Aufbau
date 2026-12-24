@@ -27,6 +27,7 @@ const CheckedIr = @import("../checked_ir.zig");
 const CheckedLine = CheckedIr.CheckedLine;
 const CheckedLines = CheckedIr.CheckedLines;
 const Inference = @import("./inference.zig");
+const Indexes = @import("../tactic/indexes.zig").Indexes;
 const Matching = @import("./check/matching.zig");
 const DiagNotes = @import("./check/diag_notes.zig");
 const TheoryState = @import("./theory_state.zig").TheoryState;
@@ -110,6 +111,9 @@ pub const LineWalk = struct {
     theorem_vars: NameExprMap,
     labels: LabelIndexMap,
     checked: CheckedLines = .empty,
+    /// What tactics keep of the proof's facts between their calls, by the
+    /// place of the fact (`fact`).
+    fact_indexes: Indexes,
     rule_unify_cache: Inference.RuleUnifyCache,
     diag_scratch: CompilerDiag.Scratch,
     /// Analysis only: lines with no statement to admit. A placeholder line
@@ -177,6 +181,7 @@ pub const LineWalk = struct {
             .theorem = theorem,
             .theorem_vars = try buildTheoremVarMap(allocator, assertion),
             .labels = LabelIndexMap.init(allocator),
+            .fact_indexes = .{ .allocator = allocator },
             .rule_unify_cache = Inference.RuleUnifyCache.init(allocator),
             .diag_scratch = CompilerDiag.Scratch.init(allocator),
         };
@@ -192,25 +197,53 @@ pub const LineWalk = struct {
         self.unknowns.deinit(self.allocator);
         self.diag_scratch.deinit();
         self.rule_unify_cache.deinit();
+        self.fact_indexes.deinit();
         self.labels.deinit();
         self.theorem_vars.deinit();
         self.* = undefined;
     }
 
     /// Where the walk stands (`rewind`).
-    pub const Mark = struct { checked: usize, last: ?LastLine };
+    pub const Mark = struct { checked: usize, labels: usize, last: ?LastLine };
 
     pub fn mark(self: *const LineWalk) Mark {
-        return .{ .checked = self.checked.len(), .last = self.last };
+        return .{ .checked = self.checked.len(), .labels = self.labels.count(), .last = self.last };
     }
 
-    /// Forget the lines stepped since `at`, whose labels are `labels`: for
-    /// lines checked on trial, which are not the proof's.
-    pub fn rewind(self: *LineWalk, at: Mark, labels: []const []const u8) void {
-        for (labels) |label| _ = self.labels.remove(label);
+    /// Forget the lines stepped since `at`: for lines checked on trial,
+    /// which are not the proof's.
+    pub fn rewind(self: *LineWalk, at: Mark) void {
+        self.forgetLabels(at.labels);
         CheckedIr.deinitLines(self.allocator, self.checked.since(at.checked));
         self.checked.shrink(at.checked);
         self.last = at.last;
+    }
+
+    /// Let no line cite those from the `count`th on.
+    fn forgetLabels(self: *LineWalk, count: usize) void {
+        self.labels.shrink(count);
+        self.fact_indexes.shrink(self.factCount());
+    }
+
+    /// What a line can cite now: the hypotheses, then the lines before it.
+    pub fn factCount(self: *const LineWalk) usize {
+        return self.theorem.theorem_hyps.items.len + self.labels.count();
+    }
+
+    pub const Fact = struct { statement: ExprId, ref: ProofScript.Ref };
+
+    pub fn fact(self: *const LineWalk, place: usize) Fact {
+        const none: Span = .{ .start = 0, .end = 0 };
+        const hyps = self.theorem.theorem_hyps.items;
+        if (place < hyps.len) return .{
+            .statement = hyps[place],
+            .ref = .{ .hyp = .{ .index = place + 1, .span = none } },
+        };
+        const line = self.labels.at(place - hyps.len);
+        return .{
+            .statement = self.checked.at(line.line).expr,
+            .ref = .{ .line = .{ .label = line.label, .span = none } },
+        };
     }
 
     /// Check `line`. With `CompilerContext.keep_checking`, a line that fails
@@ -730,15 +763,14 @@ pub const LineWalk = struct {
         self.compiler.found_depth += 1;
         defer self.compiler.found_depth -= 1;
         const start = self.mark();
-        const labels = try self.allocator.alloc([]const u8, found.lines.len);
-        defer self.allocator.free(labels);
-        for (found.lines, labels) |new, *label| label.* = new.label;
-        errdefer self.rewind(start, labels);
+        errdefer self.rewind(start);
         for (found.lines) |new| _ = try self.checkLine(new);
         var proved = line;
         proved.application = found.application;
         const next = try self.checkLine(proved);
-        for (labels) |label| _ = self.labels.remove(label);
+        const admitted = self.labels.get(line.label);
+        self.forgetLabels(start.labels);
+        if (admitted) |idx| try self.labels.put(line.label, idx);
         return next;
     }
 

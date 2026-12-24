@@ -77,7 +77,7 @@ const validateOptionalBindingsForProbe = @import("./bindings.zig").validateOptio
 const inferCandidateBindings = @import("./bindings.zig").inferCandidateBindings;
 const elaborateCandidateLine = @import("./bindings.zig").elaborateCandidateLine;
 const validateAttemptCheckedIrRange = @import("./checked_range.zig").validateAttemptCheckedIrRange;
-const closestKeyName = @import("./suggest.zig").closestKeyName;
+const closestLabel = @import("./suggest.zig").closestLabel;
 const labelAppearsInBlock = @import("./suggest.zig").labelAppearsInBlock;
 const lookupRuleApplicationId = @import("./suggest.zig").lookupRuleApplicationId;
 const inferExpectedRefsForInlineApplications = @import("./inline_hints.zig").inferExpectedRefsForInlineApplications;
@@ -2547,10 +2547,7 @@ pub noinline fn reportUnknownLabel(
             .proof,
             null,
         );
-    } else if (closestKeyName(
-        context.labels,
-        label.label,
-    )) |suggestion| {
+    } else if (closestLabel(context.labels, label.label)) |suggestion| {
         label_diag.detail = .{ .name_suggestion = .{
             .suggestion = suggestion,
         } };

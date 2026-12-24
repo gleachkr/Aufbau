@@ -61,19 +61,22 @@ const findRuleArgIndex = Idents.findRuleArgIndex;
 
 pub const NameExprMap = std.StringHashMap(*const Expr);
 
-/// The checked line each label names. A fork (`base`) sees the labels of the
-/// map it was cut from, which must not change meanwhile, and holds only
-/// those added to it.
+/// The checked line each label names, in the order the labels were put. A
+/// fork (`base`) sees the labels of the map it was cut from, which must not
+/// change meanwhile, and holds only those added to it.
 pub const LabelIndexMap = struct {
     base: ?*const LabelIndexMap = null,
-    own: std.StringHashMap(usize),
+    allocator: std.mem.Allocator,
+    own: std.StringArrayHashMapUnmanaged(usize) = .empty,
+
+    pub const Entry = struct { label: []const u8, line: usize };
 
     pub fn init(allocator: std.mem.Allocator) LabelIndexMap {
-        return .{ .own = .init(allocator) };
+        return .{ .allocator = allocator };
     }
 
     pub fn deinit(self: *LabelIndexMap) void {
-        self.own.deinit();
+        self.own.deinit(self.allocator);
         self.* = undefined;
     }
 
@@ -87,29 +90,25 @@ pub const LabelIndexMap = struct {
     }
 
     pub fn put(self: *LabelIndexMap, label: []const u8, idx: usize) !void {
-        try self.own.put(label, idx);
+        try self.own.put(self.allocator, label, idx);
     }
 
-    /// Forget `label`, which is not one of the base's.
-    pub fn remove(self: *LabelIndexMap, label: []const u8) bool {
-        return self.own.remove(label);
+    pub fn count(self: *const LabelIndexMap) usize {
+        return self.own.count() + if (self.base) |base| base.count() else 0;
     }
 
-    pub fn iterator(self: *const LabelIndexMap) Iterator {
-        return .{ .base = self.base, .own = self.own.iterator() };
+    /// The `place`th label.
+    pub fn at(self: *const LabelIndexMap, place: usize) Entry {
+        const first = if (self.base) |base| base.count() else 0;
+        if (place < first) return self.base.?.at(place);
+        return .{ .label = self.own.keys()[place - first], .line = self.own.values()[place - first] };
     }
 
-    pub const Iterator = struct {
-        base: ?*const LabelIndexMap,
-        own: std.StringHashMap(usize).Iterator,
-
-        pub fn next(self: *Iterator) ?std.StringHashMap(usize).Entry {
-            while (true) {
-                if (self.own.next()) |entry| return entry;
-                self.* = (self.base orelse return null).iterator();
-            }
-        }
-    };
+    /// Forget the labels from the `len`th on, none of which is the base's.
+    pub fn shrink(self: *LabelIndexMap, len: usize) void {
+        const first = if (self.base) |base| base.count() else 0;
+        self.own.shrinkRetainingCapacity(len - first);
+    }
 };
 
 pub const UnresolvedHypothesis = struct {

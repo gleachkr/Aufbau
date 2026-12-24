@@ -1405,7 +1405,14 @@ framework as any tactic does, so it knows no logic and trusts no script.
 which the scripts, compiled once, run again before the tactic does, so that
 a call depends on nothing but its site. It counts instructions and bytes,
 ends the run at a limit, and keeps from scripts what would differ between
-two runs (addresses, the clock, the order of tables keyed by tables). Lua
+two runs (addresses, the clock, the order of tables keyed by tables). What
+is to last longer than a call goes in an index (`rule_index`, `fact_index`
+in a script; `tactic/indexes.zig`), which holds only the key a script gives
+each rule or fact. An index of rules is a provider state of the theory; one
+of facts belongs to the line walk, forks with it and is cut back when the
+walk rewinds. The function that gives the keys sees one rule or fact, can
+make no terms, and has a work limit of its own, so an entry does not depend
+on the call that makes it. Lua
 itself is a dependency in `build.zig.zon`, built as a static library
 (`linkLua` in `build.zig`), which only code that calls it takes anything
 from. In wasm it gets the few C functions it needs from

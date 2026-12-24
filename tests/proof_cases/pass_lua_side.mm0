@@ -1,0 +1,49 @@
+-- Side conditions by a tactic, `pass_lua_side.lua`: that a set is a set,
+-- from the hypotheses of the context, the lines before and the rules. It
+-- finds both by indexes, which abc keeps from call to call.
+delimiter $ ( ) { } $;
+provable sort wff;
+sort set;
+sort ctx;
+
+term emp: ctx; notation emp: ctx = ($∅$:max);
+term hyp: wff > ctx; coercion hyp: wff > ctx;
+--| @acui ctx_assoc ctx_comm emp ctx_idem
+term join: ctx > ctx > ctx; infixl join: $,$ prec 5;
+term nd: ctx > wff > wff; infixl nd: $⊢$ prec 0;
+term isset: set > wff; prefix isset: $isset$ prec 30;
+term el: set > set > wff; infixl el: $∈$ prec 35;
+term pair: set > set > set; notation pair (a b: set): set = ($⟨$:max) a ($;$:0) b ($⟩$:0);
+term union: set > set > set; infixl union: $∪$ prec 50;
+term omega: set; notation omega: set = ($ω$:max);
+
+term ctx_eq: ctx > ctx > wff; infixl ctx_eq: $≡$ prec 1;
+term bi: wff > wff > wff; infixl bi: $↔$ prec 1;
+--| @relation ctx ctx_eq ctx_refl ctx_trans ctx_sym _
+axiom ctx_refl (g: ctx): $ g ≡ g $;
+axiom ctx_trans (g h i: ctx): $ g ≡ h $ > $ h ≡ i $ > $ g ≡ i $;
+axiom ctx_sym (g h: ctx): $ g ≡ h $ > $ h ≡ g $;
+axiom ctx_assoc (g h i: ctx): $ (g , h) , i ≡ g , (h , i) $;
+axiom ctx_comm (g h: ctx): $ g , h ≡ h , g $;
+axiom ctx_idem (g: ctx): $ g , g ≡ g $;
+axiom ctx_unit (g: ctx): $ ∅ , g ≡ g $;
+--| @relation wff bi bi_refl bi_trans bi_sym bi_mp
+axiom bi_refl (p: wff): $ p ↔ p $;
+axiom bi_trans (p q r: wff): $ p ↔ q $ > $ q ↔ r $ > $ p ↔ r $;
+axiom bi_sym (p q: wff): $ p ↔ q $ > $ q ↔ p $;
+axiom bi_mp (p q: wff): $ p ↔ q $ > $ p $ > $ q $;
+--| @congr
+axiom join_congr (g h i j: ctx): $ g ≡ h $ > $ i ≡ j $ > $ g , i ≡ h , j $;
+--| @congr
+axiom nd_congr (g h: ctx) (p q: wff): $ g ≡ h $ > $ p ↔ q $ > $ (g ⊢ p) ↔ (h ⊢ q) $;
+
+axiom ax (g: ctx) (p: wff): $ g , p ⊢ p $;
+axiom weaken (g h: ctx) (p: wff): $ g ⊢ p $ > $ g , h ⊢ p $;
+axiom omega_set (g: ctx): $ g ⊢ isset ω $;
+axiom pair_set (g: ctx) (a b: set): $ g ⊢ isset a $ > $ g ⊢ isset b $ > $ g ⊢ isset ⟨ a ; b ⟩ $;
+axiom union_set (g: ctx) (a b: set): $ g ⊢ isset a $ > $ g ⊢ isset b $ > $ g ⊢ isset (a ∪ b) $;
+axiom el_set (g: ctx) (a b: set): $ g ⊢ a ∈ b $ > $ g ⊢ isset a $;
+
+theorem side_rules (a b: set) (h: $ ∅ ⊢ isset a $): $ isset b ⊢ isset (⟨ a ; ω ⟩ ∪ b) $;
+theorem side_lines (a b c: set) (h: $ ∅ ⊢ a ∈ c $):
+  $ isset b , c ∈ ω ⊢ isset ⟨ ⟨ a ; b ⟩ ; ⟨ a ; b ⟩ ∪ c ⟩ $;

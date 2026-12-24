@@ -60,13 +60,13 @@ pub fn buildReferencePool(
 
     var line_refs = std.ArrayListUnmanaged(RefPoolEntry).empty;
     defer line_refs.deinit(allocator);
-    var labels = context.labels.iterator();
-    while (labels.next()) |entry| {
-        const line_idx = entry.value_ptr.*;
+    for (0..context.labels.count()) |place| {
+        const entry = context.labels.at(place);
+        const line_idx = entry.line;
         if (line_idx >= context.checked.len()) continue;
         try line_refs.append(allocator, .{
             .ref = .{ .line = .{
-                .label = entry.key_ptr.*,
+                .label = entry.label,
                 .span = .{ .start = 0, .end = 0 },
             } },
             .order = line_idx,

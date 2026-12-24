@@ -59,6 +59,7 @@ pub extern fn lua_concat(*State, c_int) void;
 
 pub extern fn lua_type(*State, c_int) Type;
 pub extern fn lua_typename(*State, Type) [*:0]const u8;
+pub extern fn lua_toboolean(*State, c_int) c_int;
 pub extern fn lua_isinteger(*State, c_int) c_int;
 pub extern fn lua_tointegerx(*State, c_int, ?*c_int) i64;
 pub extern fn lua_tolstring(*State, c_int, *usize) ?[*]const u8;

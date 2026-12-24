@@ -124,6 +124,102 @@ test "a script calls other tactics with parameters" {
     try expectProof("return rule.an_i { call.auto { depth = 3 }, call.exact {} }", "t!");
 }
 
+/// The proof of the last line of `run`'s theorem, or of `body`'s, by the
+/// tactics of `script`.
+fn expectScript(script: []const u8, body: []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const auf = try std.mem.concat(arena.allocator(), u8, &.{ "t\n---\n", body });
+    var compiler = try compilerFor(arena.allocator(), mm0_src, auf, script);
+    _ = compiler.compileMmb(arena.allocator()) catch |err| {
+        const diag = compiler.getDiagnostic() orelse return err;
+        std.debug.print("{s}\n", .{@errorName(diag.err)});
+        if (diag.detail == .tactic_failure) std.debug.print("{?s}\n", .{diag.detail.tactic_failure.reason});
+        return err;
+    };
+}
+
+test "indexes find the facts and the rules with a key, the latest first" {
+    try tactics.require("lua");
+    try expectScript(
+        \\local by_term = fact_index(function(s) return s end)
+        \\local by_head = fact_index(function(s) return s.head or false end)
+        \\local rules = rule_index(function(name, concl, ...)
+        \\  assert(concl.kind ~= "var" and tostring(concl) ~= "")
+        \\  if select("#", ...) == 2 then return concl.head or 2 end
+        \\end)
+        \\local function count(find, key)
+        \\  local n = 0
+        \\  for _ in find(key) do n = n + 1 end
+        \\  return n
+        \\end
+        \\tactic("t", function(goal)
+        \\  assert(count(rules, "im") == 0)
+        \\  assert(rules("an")() == "an_i" and count(rules, "an") == 1 and rules(2)() == "mp")
+        \\  for s, p in by_term(goal) do
+        \\    assert(s == goal)
+        \\    if count(by_head, "an") > 0 then return rule.an_l { rule.an_i { p, p } } end
+        \\  end
+        \\  local a, b = goal[1], goal[2]
+        \\  return rule.an_i { by_term(a)() and call.t {}, call.t {} }
+        \\end)
+        \\tactic("last", function(goal)
+        \\  local seen = {}
+        \\  for s, p in by_head("an") do seen[#seen + 1] = s end
+        \\  assert(#seen == 2 and seen[1] == goal and seen[2] == goal[1])
+        \\  assert(count(by_head, "im") == 1)
+        \\  local s, p = by_head("an")()
+        \\  return rule.an_l { rule.an_i { p, p } }
+        \\end)
+    ,
+        \\l1: $ a /\ a $ by an_i [#h, #h]
+        \\l2: $ (a /\ a) /\ a $ by an_i [l1, #h]
+        \\l3: $ (a /\ a) /\ a $ by last!
+        \\l4: $ (a /\ a) /\ a $ by t!
+        \\
+    );
+}
+
+test "an index has the lines a tactic states while its calls run, and no longer" {
+    try tactics.require("lua");
+    try expectScript(
+        \\local facts = fact_index(function(s) return s end)
+        \\tactic("fact", function(goal)
+        \\  local s, p = facts(goal)()
+        \\  if s then return rule.an_l { rule.an_i { p, p } } end
+        \\end)
+        \\tactic("t", function(goal)
+        \\  assert(facts(goal[1])() == nil)
+        \\  have(goal[1], rule.an_i { cited[1], cited[1] })
+        \\  return rule.an_i { call.fact {}, cited[1] }
+        \\end)
+    ,
+        \\l1: $ (a /\ a) /\ a $ by t! [#h]
+        \\l2: $ (a /\ a) /\ a $ by t! [#h]
+        \\
+    );
+}
+
+test "what an index refuses" {
+    try tactics.require("lua");
+    const cases = [_][2][]const u8{
+        .{ "local x = fact_index(function(s) return s.hed end)", "t.lua:1: a term has no field hed" },
+        .{ "local x = fact_index(function(s) return {} end)", "t.lua:2: a table is no key of an index" },
+        .{ "local x = fact_index(function(s) return term.an(s, s) end)", "t.lua:1: the function of an index can only read what it is given" },
+        .{ "local x = fact_index(function(s) while true do end end)", "t.lua:1: the function of an index does too much work" },
+        .{ "local x = rule_index(function(n, s) return s end)", "t.lua:2: the key of a rule is a string or an integer, not a term" },
+    };
+    for (cases) |case| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const script = try std.fmt.allocPrint(arena.allocator(), "{s}\ntactic(\"t\", function() x = x(1) end)", .{case[0]});
+        var compiler = try compilerFor(arena.allocator(), mm0_src, "t\n---\nl1: $ (a /\\ a) /\\ a $ by t!\n", script);
+        try std.testing.expectError(error.TacticBroken, compiler.compileMmb(arena.allocator()));
+        try std.testing.expectEqualStrings(case[1], compiler.getDiagnostic().?.detail.tactic_failure.reason.?);
+    }
+    try expectBroken("return fact_index(function() end)", "t.lua:2: an index is made outside the tactics");
+}
+
 test "the reason a tactic gives for a miss is reported" {
     try tactics.require("lua");
     try expectFailure("fail(\"no \" .. tostring(goal))", "t!", error.TacticFailed, "no a /\\ a /\\ a");

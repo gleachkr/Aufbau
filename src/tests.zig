@@ -24,6 +24,7 @@ comptime {
     _ = @import("./frontend/tactic/tests/root.zig");
     _ = @import("./frontend/tactic/clipper.zig");
     _ = @import("./frontend/tactic/api.zig");
+    _ = @import("./frontend/tactic/indexes.zig");
     _ = @import("./frontend/tactic/shape.zig");
     _ = @import("./frontend/tactic/ref_index.zig");
     _ = @import("./frontend/lsp/index.zig");
