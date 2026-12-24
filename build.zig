@@ -84,14 +84,23 @@ fn installWebPackageSet(
         },
     };
 
+    const strip_wasm = b.addExecutable(.{
+        .name = "strip_wasm",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/bin/strip_wasm.zig"),
+            .target = b.graph.host,
+        }),
+    });
     for (wasm_installs) |wasm| {
-        const install_wasm = b.addInstallArtifact(wasm.artifact, .{
-            .dest_dir = .{ .override = .prefix },
-            .dest_sub_path = b.fmt(
+        const strip = b.addRunArtifact(strip_wasm);
+        strip.addFileArg(wasm.artifact.getEmittedBin());
+        const install_wasm = b.addInstallFile(
+            strip.addOutputFileArg(wasm.file_name),
+            b.fmt(
                 "{s}/@aufbau/{s}/{s}",
                 .{ install_root, wasm.package_name, wasm.file_name },
             ),
-        });
+        );
         step.dependOn(&install_wasm.step);
 
         // The wasm-hosting glue (instantiation, input/result buffers) is one

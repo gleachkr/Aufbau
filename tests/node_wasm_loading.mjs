@@ -80,6 +80,14 @@ const fixtureRoot = process.argv[2];
 const mm0Text = await readFile(join(fixtureRoot, "pass_label.mm0"), "utf8");
 const proofText = await readFile(join(fixtureRoot, "pass_label.auf"), "utf8");
 
+// A package ships its function names, for stack traces, and no debug info.
+for (const name of ["compiler", "lsp", "verifier"]) {
+  const file = join("node_modules/@aufbau", name, name + ".wasm");
+  const module = await WebAssembly.compile(await readFile(file));
+  assert.equal(WebAssembly.Module.customSections(module, "name").length, 1, name);
+  assert.equal(WebAssembly.Module.customSections(module, ".debug_info").length, 0, name);
+}
+
 const compiler = await loadCompiler();
 const compiled = compiler.compile(mm0Text, proofText);
 assert.equal(compiled.ok, true, JSON.stringify(compiled.meta));

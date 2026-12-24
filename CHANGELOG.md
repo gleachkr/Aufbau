@@ -20,6 +20,10 @@ This file records notable user-facing changes to Aufbau. The project follows
   each use of a statement refers to its first proof even where a later proof
   goes through that one, and the index writes each name, and each list of
   names, once.
+- The npm packages' wasm files are about a fifth of their size or less: they no
+  longer carry debug information. `compiler.wasm` goes from 16.5 to 3.5 MB,
+  `lsp.wasm` from 20.2 to 4.4 MB and `verifier.wasm` from 1.3 to 0.1 MB.
+  Stack traces still name functions.
 
 ### Fixed
 

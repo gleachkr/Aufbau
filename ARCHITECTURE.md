@@ -40,6 +40,8 @@ installed by the web build steps.
 - `src/bin/verifier/wasm.zig` → web verifier wasm
 - `src/bin/compiler/wasm.zig` → web compiler wasm
 - `src/bin/compiler/lsp_wasm.zig` → web language-server wasm
+- `src/bin/strip_wasm.zig` → build tool that takes the debug info out of the
+  three web modules
 
 `web-packages` installs the compiler, verifier, LSP, and editor packages under
 `zig-out/npm/@aufbau/`. `web-demo` installs the WASM packages alongside demo
