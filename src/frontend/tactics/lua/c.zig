@@ -9,7 +9,7 @@ pub const State = opaque {};
 pub const Function = *const fn (*State) callconv(.c) c_int;
 pub const Hook = *const fn (*State, *anyopaque) callconv(.c) void;
 /// Allocates (`from` null), moves or frees (`len` 0) a block. On an
-/// allocation `old_len` is no length.
+/// allocation `old_len` is no length but the `Type` of what is made, or 0.
 pub const Alloc = *const fn (
     ctx: ?*anyopaque,
     from: ?*anyopaque,
@@ -64,6 +64,7 @@ pub extern fn lua_isinteger(*State, c_int) c_int;
 pub extern fn lua_tointegerx(*State, c_int, ?*c_int) i64;
 pub extern fn lua_tolstring(*State, c_int, *usize) ?[*]const u8;
 pub extern fn lua_touserdata(*State, c_int) ?*anyopaque;
+pub extern fn lua_tocfunction(*State, c_int) ?Function;
 pub extern fn lua_rawlen(*State, c_int) u64;
 
 pub extern fn lua_pushnil(*State) void;

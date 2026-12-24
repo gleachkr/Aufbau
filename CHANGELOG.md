@@ -51,6 +51,14 @@ This file records notable user-facing changes to Aufbau. The project follows
   plain as `a = a + a + a + a + (a + a) * 1`. It proved the equation but
   could not write out a step `p + p = p` that left other members of the sum
   over, and then searched on in vain.
+- The language server shows a library file's errors when the file is opened
+  while a file that imports it is open. They were cleared at once, until the
+  first edit.
+- The language server notices a `.mm0`, `.auf` or `.lua` file that changes on
+  disk while no editor has it open, in editors that report such changes. Only
+  the next edit of a proof showed it before.
+- In the editor component, the cells of an `<aufbau-theory>` that has left
+  the page still resolve the imports of its theory.
 
 ## [0.0.22] - 2026-12-22
 

@@ -7,6 +7,7 @@ pub const ReclaimingAllocator = @import("./frontend/reclaiming_allocator.zig").R
 pub const StatementSink =
     @import("./frontend/statement_sink.zig").StatementSink;
 pub const UnknownValueSink = @import("./frontend/compiler.zig").UnknownValueSink;
+pub const FoundCalls = @import("./frontend/compiler.zig").FoundCalls;
 pub const CheckMemo = @import("./frontend/compiler/check_memo.zig").CheckMemo;
 pub const AnalysisInterrupt =
     @import("./frontend/compiler/context.zig").AnalysisInterrupt;

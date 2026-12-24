@@ -198,6 +198,8 @@ pub const Handler = struct {
     /// Whether the client shows progress the server starts
     /// (`window.workDoneProgress`).
     progress_support: bool,
+    /// Whether the client can report files that change on disk.
+    watch_support: bool,
     /// The last progress token this server made.
     last_progress_token: i32,
     /// How long a check runs before its progress shows.
@@ -206,6 +208,7 @@ pub const Handler = struct {
     // When and how a document is checked (`lsp/analysis.zig`).
     pub const analyzeDependentsSoon = analysis.analyzeDependentsSoon;
     pub const analyzeSoon = analysis.analyzeSoon;
+    pub const analyzeReadersSoon = analysis.analyzeReadersSoon;
     pub const hasPendingAnalysis = analysis.hasPendingAnalysis;
     pub const analyzePending = analysis.analyzePending;
     pub const dropPending = analysis.dropPending;
@@ -242,6 +245,7 @@ pub const Handler = struct {
             .show_document_support = false,
             .last_request_id = 0,
             .progress_support = false,
+            .watch_support = false,
             .last_progress_token = 0,
             .progress_delay_ns = std.time.ns_per_s,
         };
@@ -297,6 +301,7 @@ pub const Handler = struct {
         self.snippet_support = client.snippets(request.capabilities);
         self.show_document_support = client.showDocument(request.capabilities);
         self.progress_support = client.workDoneProgress(request.capabilities);
+        self.watch_support = client.watchesFiles(request.capabilities);
 
         const supports_hierarchical_document_symbols =
             client.hierarchicalDocumentSymbols(request.capabilities);
@@ -369,10 +374,42 @@ pub const Handler = struct {
     }
 
     pub fn initialized(
-        _: *Handler,
-        _: std.mem.Allocator,
+        self: *Handler,
+        arena: std.mem.Allocator,
         _: types.InitializedParams,
-    ) void {}
+    ) !void {
+        if (!self.watch_support) return;
+        // A theory's files, and its script above all, are often open in no
+        // editor this server serves.
+        const options = try std.json.parseFromSliceLeaky(
+            std.json.Value,
+            arena,
+            "{\"watchers\": [{\"globPattern\": \"**/*.{mm0,auf,lua}\"}]}",
+            .{},
+        );
+        self.last_request_id += 1;
+        try self.transport.writeRequest(
+            self.io,
+            arena,
+            .{ .number = self.last_request_id },
+            "client/registerCapability",
+            types.RegistrationParams,
+            .{ .registrations = &.{.{
+                .id = "aufbau-files",
+                .method = "workspace/didChangeWatchedFiles",
+                .registerOptions = options,
+            }} },
+            .{ .emit_null_optional_fields = false },
+        );
+    }
+
+    pub fn @"workspace/didChangeWatchedFiles"(
+        self: *Handler,
+        arena: std.mem.Allocator,
+        params: types.DidChangeWatchedFilesParams,
+    ) !void {
+        for (params.changes) |change| try self.analyzeReadersSoon(arena, change.uri);
+    }
 
     pub fn shutdown(
         _: *Handler,

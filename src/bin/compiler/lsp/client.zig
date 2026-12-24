@@ -22,6 +22,13 @@ pub fn showDocument(capabilities: types.ClientCapabilities) bool {
     return show_document.support;
 }
 
+/// Whether the client can be asked to report files that change on disk.
+pub fn watchesFiles(capabilities: types.ClientCapabilities) bool {
+    const workspace = capabilities.workspace orelse return false;
+    const watched = workspace.didChangeWatchedFiles orelse return false;
+    return watched.dynamicRegistration orelse false;
+}
+
 pub fn prepareRename(capabilities: types.ClientCapabilities) bool {
     const text_document = capabilities.textDocument orelse return false;
     const rename = text_document.rename orelse return false;

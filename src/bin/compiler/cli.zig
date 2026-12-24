@@ -375,6 +375,9 @@ fn runCompile(
         pair.proof.?.text,
     );
     compiler.tactics = tactics;
+    var found_calls = mm0.FoundCalls.init(allocator);
+    defer found_calls.deinit();
+    compiler.found_calls = &found_calls;
     compiler.debug = cmd.debug;
     compiler.diagnostics.warnings_as_errors = cmd.warnings_as_errors;
     compiler.diagnostics.setMapping(.mm0, pair.mm0_mapping);

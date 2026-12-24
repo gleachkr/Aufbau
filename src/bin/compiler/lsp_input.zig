@@ -217,6 +217,7 @@ pub const Input = struct {
             "textDocument/didOpen",
             "textDocument/didChange",
             "textDocument/didClose",
+            "workspace/didChangeWatchedFiles",
             "shutdown",
             "exit",
         };

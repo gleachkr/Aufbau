@@ -140,9 +140,15 @@ pub const LineWalk = struct {
     last: ?LastLine = null,
     /// The last line walked was unfinished.
     ends_unfinished: bool = false,
-    /// How many lines the proofs of tactic calls have had, by which each
-    /// has a label of its own (`tactic/call.zig`).
+    /// How many lines the proofs of the line's tactic calls have had, by
+    /// which each has a label of its own (`tactic/call.zig`).
     found_lines: usize = 0,
+    /// How many tactic calls it has come to (`FoundCalls`).
+    calls: usize = 0,
+    /// The walk a tactic call cut this one from.
+    fork_of: ?*LineWalk = null,
+    /// See `blockLabels`.
+    block_labels: ?std.StringHashMapUnmanaged(void) = null,
     /// How many facts `facts_hash` is of (`failureKey`).
     hashed_facts: usize = 0,
     facts_hash: KeyHasher = .{},
@@ -204,9 +210,20 @@ pub const LineWalk = struct {
         self.diag_scratch.deinit();
         self.rule_unify_cache.deinit();
         self.fact_indexes.deinit();
+        if (self.block_labels) |*labels| labels.deinit(self.allocator);
         self.labels.deinit();
         self.theorem_vars.deinit();
         self.* = undefined;
+    }
+
+    /// The labels of the block's lines, collected once for all its calls.
+    pub fn blockLabels(self: *LineWalk) !std.StringHashMapUnmanaged(void) {
+        if (self.fork_of) |walk| return walk.blockLabels();
+        if (self.block_labels == null) {
+            const fresh = try ProofScript.FreshLabels.init(self.allocator, "", self.block.lines);
+            self.block_labels = fresh.used;
+        }
+        return self.block_labels.?;
     }
 
     /// Where the walk stands (`rewind`).
@@ -258,7 +275,7 @@ pub const LineWalk = struct {
     pub fn step(self: *LineWalk, line: ProofLine) !Next {
         const checked_mark = self.checked.len();
         self.open_goals.clearRetainingCapacity();
-        const next = self.checkLine(line) catch |err| {
+        const next = self.checkLine(line, null) catch |err| {
             if (err == error.OutOfMemory) return err;
             // A step still to be proved (an open goal whose goal is not yet
             // known) stops the line's check without failing it: the line
@@ -536,7 +553,8 @@ pub const LineWalk = struct {
         );
     }
 
-    fn checkLine(self: *LineWalk, line: ProofLine) anyerror!Next {
+    /// `read` is what `line` states, when that has been read before.
+    fn checkLine(self: *LineWalk, line: ProofLine, read: ?Holes.ParsedAssertion) anyerror!Next {
         const compiler = self.compiler;
         const allocator = self.allocator;
         const assertion = self.assertion;
@@ -612,7 +630,7 @@ pub const LineWalk = struct {
             return error.DuplicateLabel;
         }
 
-        const written_assertion = self.unknowns.statements.get(@intFromPtr(line.assertion.text.ptr)) orelse try parseProofLineAssertion(
+        const written_assertion = read orelse self.unknowns.statements.get(@intFromPtr(line.assertion.text.ptr)) orelse try parseProofLineAssertion(
             compiler,
             &self.theory.parser,
             self.theorem,
@@ -683,7 +701,7 @@ pub const LineWalk = struct {
             }
         }
 
-        if (calls_tactic) return try self.checkCalls(line, parsed_assertion);
+        if (calls_tactic) return try self.checkCalls(line, written_assertion, parsed_assertion);
 
         if (ProofScript.isSorryRuleName(line.application.rule_name)) {
             try self.admit(line, try admitSorryLine(
@@ -759,14 +777,19 @@ pub const LineWalk = struct {
         return .next;
     }
 
-    /// Check `line`, which has tactic calls and states `parsed`. In an
-    /// editor, what they came to in an earlier check is used where it can
-    /// be (`kept_calls.zig`).
-    fn checkCalls(self: *LineWalk, line: ProofLine, parsed: Holes.ParsedAssertion) !Next {
+    /// Check `line`, which has tactic calls and states `parsed`, written as
+    /// `written`. In an editor, what they came to in an earlier check is
+    /// used where it can be (`kept_calls.zig`).
+    fn checkCalls(
+        self: *LineWalk,
+        line: ProofLine,
+        written: Holes.ParsedAssertion,
+        parsed: Holes.ParsedAssertion,
+    ) !Next {
         const compiler = self.compiler;
         const theorem = compiler.editor.kept_calls orelse {
             var calls: TacticCall.Calls = .{};
-            return self.checkWithCalls(line, parsed, &calls);
+            return self.checkWithCalls(line, written, parsed, &calls);
         };
         const memo = compiler.editor.memo.?;
         const failure_key = try self.failureKey(line, parsed, memo);
@@ -776,13 +799,13 @@ pub const LineWalk = struct {
         };
         const recorded = memo.recorded();
         var calls: TacticCall.Calls = .{ .use_kept = true };
-        const next = self.checkWithCalls(line, parsed, &calls) catch |first| next: {
+        const next = self.checkWithCalls(line, written, parsed, &calls) catch |first| next: {
             if (first == error.OutOfMemory or compiler.only_kept) return first;
             var err = first;
             if (calls.kept != 0) {
                 compiler.restoreDiagnostic(null);
                 calls = .{};
-                if (self.checkWithCalls(line, parsed, &calls)) |next| break :next next else |again| err = again;
+                if (self.checkWithCalls(line, written, parsed, &calls)) |next| break :next next else |again| err = again;
             }
             // What the check said besides its error is not kept.
             const only_error = memo.recorded() == recorded and self.open_goals.items.len == 0;
@@ -800,15 +823,19 @@ pub const LineWalk = struct {
     fn checkWithCalls(
         self: *LineWalk,
         line: ProofLine,
+        written: Holes.ParsedAssertion,
         parsed: Holes.ParsedAssertion,
         calls: *TacticCall.Calls,
     ) !Next {
+        // The lines found for the line before are forgotten. A walk cut
+        // from another has some of this line's.
+        if (self.compiler.found_depth == 0 and self.fork_of == null) self.found_lines = 0;
         // Its frame is large, and the check of what it found may nest calls.
         const found = try @call(.never_inline, TacticCall.run, .{ self, line, parsed, calls });
         const only_kept = self.compiler.only_kept;
         defer self.compiler.only_kept = only_kept;
         if (calls.kept != 0) self.compiler.only_kept = true;
-        return self.checkFound(line, found);
+        return self.checkFound(line, written, found);
     }
 
     /// The key a failure of `line`'s calls is kept under: all their run can
@@ -851,21 +878,39 @@ pub const LineWalk = struct {
         key.text(line.assertion.text);
         // With its spans, which its error has too.
         key.text(self.compiler.proof_source.?[line.span.start..line.span.end]);
+        try self.hashLaterLabels(&key, line.application);
         return key.final();
     }
 
-    /// Check `line` with the proof its tactic calls found in their place.
-    /// The lines that proof needs stand in front of it, and no other line
-    /// can cite them.
-    fn checkFound(self: *LineWalk, line: ProofLine, found: TacticCall.Found) anyerror!Next {
+    /// The error of a label that is not known yet says whether a later line
+    /// has it.
+    fn hashLaterLabels(self: *LineWalk, key: *KeyHasher, app: ProofScript.RuleApplication) !void {
+        for (app.refs) |ref| switch (ref) {
+            .line => |cited| if (!self.labels.contains(cited.label)) {
+                key.number(@intFromBool((try self.blockLabels()).contains(cited.label)));
+            },
+            .application => |child| try self.hashLaterLabels(key, child),
+            .hyp => {},
+        };
+    }
+
+    /// Check `line`, which states `written`, with the proof its tactic calls
+    /// found in their place. The lines that proof needs stand in front of
+    /// it, and no other line can cite them.
+    fn checkFound(
+        self: *LineWalk,
+        line: ProofLine,
+        written: Holes.ParsedAssertion,
+        found: TacticCall.Found,
+    ) anyerror!Next {
         self.compiler.found_depth += 1;
         defer self.compiler.found_depth -= 1;
         const start = self.mark();
         errdefer self.rewind(start);
-        for (found.lines) |new| _ = try self.checkLine(new);
+        for (found.lines) |new| _ = try self.checkLine(new, null);
         var proved = line;
         proved.application = found.application;
-        const next = try self.checkLine(proved);
+        const next = try self.checkLine(proved, written);
         const admitted = self.labels.get(line.label);
         self.forgetLabels(start.labels);
         if (admitted) |idx| try self.labels.put(line.label, idx);

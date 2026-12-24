@@ -173,10 +173,7 @@ fn plan(
 
     // The open premises, written out when the `?` is a line of its own.
     var open_lines = std.ArrayListUnmanaged(u8).empty;
-    var labels: ProofScript.FreshLabels = .{
-        .base = block_labels.base,
-        .used = try block_labels.used.clone(allocator),
-    };
+    var labels = block_labels;
     var tier: u2 = 0;
     var refs = std.ArrayListUnmanaged(u8).empty;
     // The first `?` the action writes, in `open_lines` on a line, in `refs`

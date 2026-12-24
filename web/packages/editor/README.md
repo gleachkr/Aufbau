@@ -72,6 +72,9 @@ given inline:
 </script>
 ```
 
+A cell that names its theory with `theory-src` has no place for a script: use
+an `<aufbau-theory>` for a theory that has one.
+
 This package requires a browser DOM. It does not run under plain Node.
 
 ## Loading from a CDN

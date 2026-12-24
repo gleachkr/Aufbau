@@ -3,7 +3,9 @@
 //!
 //! In a script a term is a light userdata that holds the term's id, with
 //! one metatable for all of them: comparing two terms, or using one as the
-//! key of a table, costs nothing, and `t.head`, `t[i]`, `#t` read it.
+//! key of a table, costs nothing, and `t.head`, `t[i]`, `#t` read it. The
+//! terms an index's function gets of a rule are marked (`rule_bit`): they
+//! are of a theorem of their own.
 //!
 //! A proof is a table: the premises at 1, 2, .., the variables under their
 //! names, and at 0 what it is, the name of the rule or, for a citation, its
@@ -51,6 +53,15 @@ const call_cost = 50;
 const index_work = 1_000_000;
 /// The stack slots every host function may use without asking.
 const stack_reserve = 20;
+/// Set in the light userdata of a rule's term.
+const rule_bit: usize = 1 << (@bitSizeOf(usize) - 1);
+/// Longer strings Lua makes anew each time, and shorter ones only when it
+/// has not met them since it last collected its garbage.
+const max_short_string = 40;
+/// What Lua puts in front of a string's bytes, and after them.
+const string_overhead = 8 + 2 * @sizeOf(usize) + 1;
+/// The bytes a string may take for the work of an instruction.
+const bytes_per_work = 16;
 
 const Error = error{
     /// The script is at fault: `Host.message` says how.
@@ -91,6 +102,10 @@ pub const Host = struct {
     /// Bytes the run may still hold in Lua. A recursion without end meets
     /// Lua's own limit first, whose error names its line.
     memory_left: usize = 128 * 1024 * 1024,
+    /// Lua was refused memory because no work was left to fill it.
+    starved: bool = false,
+    /// An error ends the run: making its message is no more of its work.
+    raised: bool = false,
 
     /// While the scripts are loaded: the tactics there are without them.
     taken: ?*const tactic.Registry = null,
@@ -122,6 +137,8 @@ pub const Host = struct {
     index_counts: std.EnumArray(Indexed, usize) = .initFill(0),
     /// Set while an index's function runs: what to go back to.
     indexing: ?struct { theorem: *TheoremContext, work_left: u64, names: ?ViewTrace.DiagNames, named: usize } = null,
+    /// The index is one of rules: `site.theorem` is the rule's own.
+    of_rule: bool = false,
     /// The lookups the script goes through.
     lookups: std.ArrayListUnmanaged(Indexes.Members) = .empty,
 
@@ -186,15 +203,17 @@ pub const Host = struct {
         c.lua_pushcclosure(l, wrapped(Program.run), 0);
         c.lua_pushlightuserdata(l, &program);
         const status = c.lua_pcallk(l, 1, 0, 0, 0, null);
-        // An error in an index's function ended the run.
-        if (self.indexing) |outside| self.site.?.theorem = outside.theorem;
         if (status == c.ok) return self.end orelse .done;
         if (self.fault) |err| return err;
         if (self.end) |end| return end;
-        if (status == c.error_memory) return .{ .stopped = .memory };
+        if (status == c.error_memory) return self.outOfMemory();
         const why = c.string(l, -1) orelse
             try std.fmt.allocPrint(self.work, "an error that is a {s}, not a message", .{c.typeName(l, -1)});
         return .{ .broken = try self.placed(why, chunks.len) };
+    }
+
+    fn outOfMemory(self: *const Host) End {
+        return .{ .stopped = if (self.starved) .work else .memory };
     }
 
     /// `text`, Lua's message, with the place it starts with, if any, taken
@@ -217,8 +236,12 @@ pub const Host = struct {
     /// The theory, for what makes terms or depends on the call: an entry of
     /// an index is to be the same whichever call makes it.
     fn callSite(self: *Host) !*tactic.Site {
-        if (self.indexing != null) return self.wrong("the function of an index can only read what it is given", .{});
+        if (self.indexing != null) return self.onlyGiven();
         return try self.theory();
+    }
+
+    fn onlyGiven(self: *Host) anyerror {
+        return self.wrong("the function of an index can only read what it is given", .{});
     }
 
     fn wrong(self: *Host, comptime format: []const u8, args: anytype) anyerror {
@@ -233,10 +256,14 @@ pub const Host = struct {
 
     fn spend(self: *Host, amount: u64) !void {
         if (amount > self.work_left) {
-            if (self.indexing != null) return self.wrong("the function of an index does too much work", .{});
+            if (self.indexing != null) return self.indexOverspent();
             return self.finish(.{ .stopped = .work });
         }
         self.work_left -= amount;
+    }
+
+    fn indexOverspent(self: *Host) anyerror {
+        return self.wrong("the function of an index does too much work", .{});
     }
 
     /// Room for `count` more values than `stack_reserve`.
@@ -291,7 +318,8 @@ pub const Host = struct {
     }
 
     /// Call the function of an index under the `count` arguments on top of
-    /// the stack, which are terms of `theorem`. The key is left on the stack.
+    /// the stack, which are terms of `theorem`, the rule's own if `of_rule`.
+    /// The key is left on the stack.
     fn keyBy(self: *Host, theorem: *TheoremContext, count: usize) !?indexes_mod.Key {
         const site = self.site.?;
         self.indexing = .{
@@ -301,21 +329,29 @@ pub const Host = struct {
             .named = self.named,
         };
         self.work_left = index_work;
-        if (theorem != site.theorem) {
+        if (self.of_rule) {
             site.theorem = theorem;
             self.names = .{ .parser = site.context.parser };
             self.named = 0;
         }
-        c.lua_callk(self.lua, @intCast(count), 1, 0, null);
+        const status = c.lua_pcallk(self.lua, @intCast(count), 1, 0, 0, null);
+        const key: anyerror!?indexes_mod.Key = if (status == c.ok) self.keyAt(-1) else null;
         const outside = self.indexing.?;
         self.indexing = null;
         self.work_left = outside.work_left;
-        if (theorem != outside.theorem) {
+        if (self.of_rule) {
             site.theorem = outside.theorem;
             self.names = outside.names;
             self.named = outside.named;
+            self.of_rule = false;
         }
-        return try self.keyAt(-1);
+        if (status == c.error_memory) {
+            if (self.starved) return self.indexOverspent();
+            return self.finish(self.outOfMemory());
+        }
+        // The error goes on as it was.
+        if (status != c.ok) _ = c.lua_error(self.lua);
+        return key;
     }
 
     fn pushCited(self: *Host, ref: Ref) !void {
@@ -329,7 +365,32 @@ pub const Host = struct {
         if (c.lua_type(self.lua, at) != .light_userdata) {
             return self.wrong("{s} is a {s}, not a term", .{ what, c.typeName(self.lua, at) });
         }
-        return @intCast(@intFromPtr(c.lua_touserdata(self.lua, at).?) - 1);
+        const bits = @intFromPtr(c.lua_touserdata(self.lua, at).?);
+        const id = (bits & ~rule_bit) - 1;
+        const of_rule = bits & rule_bit != 0;
+        if (of_rule and !self.of_rule) {
+            return self.wrong("a term of a rule can be used only by the index's function that is given it", .{});
+        }
+        // What the function kept of another rule may name none of this one's.
+        if (of_rule != self.of_rule or id >= self.site.?.theorem.interner.count()) return self.onlyGiven();
+        return @intCast(id);
+    }
+
+    fn pushTerm(self: *Host, expr: ExprId) void {
+        // A null pointer is no address a pointer type can hold.
+        const bits = @as(usize, expr) + 1;
+        c.lua_pushlightuserdata(self.lua, @ptrFromInt(if (self.of_rule) bits | rule_bit else bits));
+    }
+
+    /// Refuse the key at `at` if its place in a table is chance.
+    fn orderedKey(self: *Host, at: c_int) !void {
+        switch (c.lua_type(self.lua, at)) {
+            .table, .function => return self.wrong(
+                "the pairs of a table with a {s} as a key have no fixed order",
+                .{c.typeName(self.lua, at)},
+            ),
+            else => {},
+        }
     }
 
     fn textAt(self: *Host, at: c_int, what: []const u8) ![]const u8 {
@@ -450,7 +511,7 @@ const Program = struct {
         if (c.lua_rawget(l, -2) != .function) {
             return self.wrong("the script defines {s} only without a theory", .{name});
         }
-        pushTerm(l, goal);
+        self.pushTerm(goal);
         const refs = site.marker.refs;
         try self.reserve(refs.len);
         c.lua_createtable(l, @intCast(refs.len), 0);
@@ -462,7 +523,7 @@ const Program = struct {
         for (refs) |ref| switch (ref) {
             // A proof whose statement is not known before it is checked.
             .application => c.lua_pushboolean(l, 0),
-            .hyp, .line => pushTerm(l, Refs.sourceRefExpr(site.context, site.theorem, ref) catch |err|
+            .hyp, .line => self.pushTerm(Refs.sourceRefExpr(site.context, site.theorem, ref) catch |err|
                 return self.finish(.{ .failed = Diag.errorSummary(err) })),
         };
         c.lua_callk(l, @intCast(1 + refs.len), 1, 0, null);
@@ -496,6 +557,7 @@ fn setUp(self: *Host) !void {
     // Left out of the base library: what reads files and compiles code, what
     // writes to the terminal, what shows the garbage collector at work, and
     // what goes on after an error, a spent limit among them.
+    // `setMetatable` and `charged` see to the rest of what it has.
     inline for (.{ "collectgarbage", "dofile", "load", "loadfile", "pcall", "print", "warn", "xpcall" }) |name| {
         c.lua_pushnil(l);
         c.lua_setglobal(l, name);
@@ -517,6 +579,16 @@ fn setUp(self: *Host) !void {
         c.lua_pushcclosure(l, wrapped(entry[1]), 0);
         c.lua_setglobal(l, entry[0]);
     }
+    _ = c.lua_getglobal(l, "setmetatable");
+    c.lua_pushcclosure(l, wrapped(setMetatable), 1);
+    c.lua_setglobal(l, "setmetatable");
+    _ = c.lua_getglobal(l, "table");
+    inline for (@typeInfo(TableFunction).@"enum".field_names) |name| {
+        _ = c.lua_getfield(l, -1, name);
+        c.lua_pushcclosure(l, wrapped(charged(@field(TableFunction, name))), 1);
+        c.lua_setfield(l, -2, name);
+    }
+    c.pop(l, 1);
     inline for (.{ .{ "call", tacticNamed }, .{ "rule", ruleNamed }, .{ "term", termNamed } }) |entry| {
         c.lua_createtable(l, 0, 0);
         c.lua_createtable(l, 0, 2);
@@ -530,7 +602,7 @@ fn setUp(self: *Host) !void {
     c.lua_setfield(l, c.registry, tactics_key);
 
     // The metatable of every light userdata, that is, of every term.
-    pushTerm(l, 0);
+    c.lua_pushlightuserdata(l, null);
     c.lua_createtable(l, 0, 4);
     inline for (.{ .{ "__index", termIndex }, .{ "__len", termLen }, .{ "__tostring", termText } }) |entry| {
         c.lua_pushcclosure(l, wrapped(entry[1]), 0);
@@ -571,6 +643,7 @@ fn wrapped(comptime f: anytype) c.Function {
 /// have anything left to do.
 fn raise(self: *Host, err: anyerror, level: c_int) c_int {
     const l = self.lua;
+    self.raised = true;
     switch (err) {
         Error.Script => {
             c.luaL_where(l, level);
@@ -596,6 +669,10 @@ fn countWork(l: *State, _: *anyopaque) callconv(.c) void {
 /// Lua's allocator: the run's own, up to the memory limit. At the limit Lua
 /// collects its garbage and asks again, so what counts is what a script
 /// still holds.
+///
+/// A string is charged for by its length, as one instruction can make it.
+/// Nothing else is: the sizes of other things, and whether a short string is
+/// there already, are not the same on every machine, and a limit has to be.
 fn allocate(ctx: ?*anyopaque, from: ?*anyopaque, old_len: usize, len: usize) callconv(.c) ?*anyopaque {
     const self: *Host = @ptrCast(@alignCast(ctx.?));
     const alignment = 16;
@@ -604,7 +681,14 @@ fn allocate(ctx: ?*anyopaque, from: ?*anyopaque, old_len: usize, len: usize) cal
     else
         &.{};
     if (len > old.len and len - old.len > self.memory_left) return null;
+    const written = if (from == null and old_len == @backingInt(c.Type.string)) len - string_overhead else 0;
+    const work = if (written > max_short_string and !self.raised) written / bytes_per_work else 0;
+    if (work > self.work_left) {
+        self.starved = true;
+        return null;
+    }
     const new = self.work.realloc(old, len) catch return null;
+    self.work_left -= work;
     self.memory_left = self.memory_left + old.len - len;
     return if (len == 0) null else new.ptr;
 }
@@ -623,11 +707,6 @@ const Dump = struct {
 
 // ---- terms ----
 
-fn pushTerm(l: *State, expr: ExprId) void {
-    // A null pointer is no address a pointer type can hold.
-    c.lua_pushlightuserdata(l, @ptrFromInt(@as(usize, expr) + 1));
-}
-
 /// `t[i]`, `t.head`, `t.sort`, `t.kind`
 fn termIndex(self: *Host) !c_int {
     const l = self.lua;
@@ -637,7 +716,7 @@ fn termIndex(self: *Host) !c_int {
     if (c.lua_isinteger(l, 2) != 0) {
         const place = std.math.cast(usize, c.lua_tointegerx(l, 2, null)) orelse return 0;
         if (node != .app or place == 0 or place > node.app.args.len) return 0;
-        pushTerm(l, node.app.args[place - 1]);
+        self.pushTerm(node.app.args[place - 1]);
         return 1;
     }
     const Field = enum { head, sort, kind };
@@ -674,36 +753,34 @@ fn termText(self: *Host) !c_int {
 /// `term.add`: the function that builds an `add`, or nil when the theory
 /// has no such term.
 fn termNamed(self: *Host) !c_int {
-    const l = self.lua;
     const name = try self.textAt(2, "the name of a term");
-    if (self.site) |site| {
-        const id = site.context.env.term_names.get(name) orelse return 0;
-        c.lua_pushinteger(l, id);
-        c.lua_pushcclosure(l, wrapped(build), 1);
-    } else c.lua_pushcclosure(l, wrapped(outsideTactic), 0);
-    return keepNamed(l);
+    if (self.in_tactic and !self.site.?.context.env.term_names.contains(name)) return 0;
+    c.lua_pushvalue(self.lua, 2);
+    return keepNamed(self, build);
 }
 
-/// Store the value on top of the stack in the table asked for it, so that
-/// it is made once.
-fn keepNamed(l: *State) c_int {
+/// `apply` as the function for the name on top of the stack, stored in the
+/// table at 1 that was asked for it, so that it is made once.
+///
+/// Outside the tactics every name has one, for a script to keep, and it is
+/// not stored. What the theory has differs from call to call, and the
+/// chunks are to do the same in each (`index_counts`).
+fn keepNamed(self: *Host, comptime apply: anytype) c_int {
+    const l = self.lua;
+    c.lua_pushcclosure(l, wrapped(apply), 1);
+    if (!self.in_tactic) return 1;
     c.lua_pushvalue(l, 2);
     c.lua_pushvalue(l, -2);
     c.lua_rawset(l, 1);
     return 1;
 }
 
-/// While scripts are loaded there is no theory to ask whether it has a
-/// term or a rule, so each name has this function.
-fn outsideTactic(self: *Host) !c_int {
-    _ = try self.theory();
-    unreachable;
-}
-
 fn build(self: *Host) !c_int {
     const l = self.lua;
     const site = try self.callSite();
-    const id: u32 = @intCast(c.lua_tointegerx(l, c.upvalue(1), null));
+    const name = c.string(l, c.upvalue(1)).?;
+    const id = site.context.env.term_names.get(name) orelse
+        return self.wrong("there is no term {s} here", .{name});
     const decl: *const TermDecl = &site.context.env.terms.items[id];
     const count: usize = @intCast(c.lua_gettop(l));
     if (count != decl.args.len) {
@@ -726,7 +803,7 @@ fn build(self: *Host) !c_int {
             .{ place, decl.name, try self.show(arg.*) },
         );
     }
-    pushTerm(l, try site.theorem.interner.internAppOwned(id, args));
+    self.pushTerm(try site.theorem.interner.internAppOwned(id, args));
     return 1;
 }
 
@@ -744,7 +821,7 @@ fn pushParsed(self: *Host, text: []const u8) !void {
         error.OutOfMemory => return err,
         else => return self.wrong("cannot read $ {s} $: {s}", .{ text, Diag.errorSummary(err) }),
     };
-    pushTerm(self.lua, expr);
+    self.pushTerm(expr);
 }
 
 fn parsed(site: *tactic.Site, allocator: std.mem.Allocator, text: []const u8) !ExprId {
@@ -768,7 +845,7 @@ fn given(self: *Host) !c_int {
                 .{ name, Diag.errorSummary(err) },
             ) }),
         };
-        pushTerm(self.lua, expr);
+        self.pushTerm(expr);
         return 1;
     }
     return 0;
@@ -808,29 +885,28 @@ fn unfold(self: *Host) !c_int {
             .{ decl.name, info.sort_name, sort },
         );
     }
-    pushTerm(l, try site.theorem.instantiateTemplate(body, binders));
-    for (variables) |variable| pushTerm(l, variable);
+    self.pushTerm(try site.theorem.instantiateTemplate(body, binders));
+    for (variables) |variable| self.pushTerm(variable);
     return @intCast(1 + hidden);
 }
 
 // ---- proofs ----
 
-fn ruleAt(self: *Host, name: []const u8) !?*const RuleDecl {
+fn ruleAt(self: *Host, name: []const u8) !*const RuleDecl {
     const env = (try self.theory()).context.env;
-    return &env.rules.items[env.getRuleId(name) orelse return null];
+    return &env.rules.items[
+        env.getRuleId(name) orelse
+            return self.wrong("there is no rule {s} here", .{name})
+    ];
 }
 
 /// `rule.mp`: the function that applies the rule, or nil when the theory
 /// has no such rule here.
 fn ruleNamed(self: *Host) !c_int {
-    const l = self.lua;
     const name = try self.textAt(2, "the name of a rule");
-    if (self.site != null) {
-        if (try ruleAt(self, name) == null) return 0;
-        c.lua_pushvalue(l, 2);
-        c.lua_pushcclosure(l, wrapped(applyRule), 1);
-    } else c.lua_pushcclosure(l, wrapped(outsideTactic), 0);
-    return keepNamed(l);
+    if (self.in_tactic and self.site.?.context.env.getRuleId(name) == null) return 0;
+    c.lua_pushvalue(self.lua, 2);
+    return keepNamed(self, applyRule);
 }
 
 /// `call.auto`: the function that proves something with the tactic `auto`,
@@ -839,8 +915,7 @@ fn tacticNamed(self: *Host) !c_int {
     const l = self.lua;
     const name = try self.textAt(2, "the name of a tactic");
     c.pushString(l, try std.mem.concat(self.work, u8, &.{ name, "!" }));
-    c.lua_pushcclosure(l, wrapped(applyTactic), 1);
-    return keepNamed(l);
+    return keepNamed(self, applyTactic);
 }
 
 /// `rule.mp { p, q, a = t }`: `p` and `q` prove the premises, and the
@@ -848,7 +923,7 @@ fn tacticNamed(self: *Host) !c_int {
 fn applyRule(self: *Host) !c_int {
     const l = self.lua;
     const name = c.string(l, c.upvalue(1)).?;
-    const rule = (try ruleAt(self, name)).?;
+    const rule = try ruleAt(self, name);
     const count = try takeProofTable(self, name);
     if (count != rule.hyps.len) {
         return self.wrong("premises of {s}: {d} given, {d} needed", .{ name, count, rule.hyps.len });
@@ -924,7 +999,7 @@ fn have(self: *Host) !c_int {
         "a line cannot state this: it is too long, or has a hole or a variable with no name: {s}",
         .{try self.show(assertion)},
     );
-    if (self.labels == null) self.labels = try .init(self.work, site.line.label, site.block.lines);
+    if (self.labels == null) self.labels = .{ .base = site.line.label, .used = try site.walk.blockLabels() };
     const label = try self.labels.?.next(self.work);
     try self.lines.append(self.work, .{ .label = label, .assertion = assertion, .by = by });
     try self.pushCited(.{ .line = .{ .label = label, .span = no_span } });
@@ -940,7 +1015,7 @@ fn match(self: *Host) !c_int {
     const l = self.lua;
     const site = try self.callSite();
     const name = try self.textAt(1, "the name of a rule");
-    const rule = try ruleAt(self, name) orelse return self.wrong("there is no rule {s} here", .{name});
+    const rule = try ruleAt(self, name);
     const values = try self.work.alloc(?ExprId, rule.args.len);
     @memset(values, null);
     const top = c.lua_gettop(l);
@@ -959,13 +1034,13 @@ fn match(self: *Host) !c_int {
     c.lua_createtable(l, @intCast(rule.hyps.len), @intCast(values.len));
     for (rule.hyps, 1..) |hyp, place| {
         if (try OpenTerms.instantiateTemplateConcrete(site.theorem, hyp, values)) |premise| {
-            pushTerm(l, premise);
+            self.pushTerm(premise);
         } else c.lua_pushboolean(l, 0);
         c.lua_rawseti(l, -2, @intCast(place));
     }
     for (values, rule.arg_names) |value, variable| {
         c.pushString(l, variable orelse continue);
-        pushTerm(l, value orelse {
+        self.pushTerm(value orelse {
             c.pop(l, 1);
             continue;
         });
@@ -1003,11 +1078,8 @@ fn makeIndex(comptime of: Indexed) fn (*Host) anyerror!c_int {
             const l = self.lua;
             const site = try self.callSite();
             c.lua_settop(l, 1);
-            const key = switch (try self.keyAt(1) orelse
-                return self.wrong("an index is asked for {s}", .{c.typeName(l, 1)})) {
-                .text => |text| indexes_mod.Key{ .text = try self.work.dupe(u8, text) },
-                else => |other| other,
-            };
+            const key = try self.keyAt(1) orelse
+                return self.wrong("an index is asked for {s}", .{c.typeName(l, 1)});
             const which: usize = @intCast(c.lua_tointegerx(l, c.upvalue(1), null));
             const indexes = switch (of) {
                 .rules => RuleIndexes.of(site.context.provider_states),
@@ -1028,7 +1100,9 @@ fn makeIndex(comptime of: Indexed) fn (*Host) anyerror!c_int {
             }
             try self.lookups.append(self.work, indexes.find(which, key));
             c.lua_pushinteger(l, @intCast(self.lookups.items.len - 1));
-            c.lua_pushcclosure(l, wrapped(nextFound), 1);
+            // The text of the key lives as long as the function has it.
+            c.lua_pushvalue(l, 1);
+            c.lua_pushcclosure(l, wrapped(nextFound), 2);
             return 1;
         }
 
@@ -1044,7 +1118,7 @@ fn makeIndex(comptime of: Indexed) fn (*Host) anyerror!c_int {
                 },
                 .facts => {
                     const fact = site.walk.fact(member);
-                    pushTerm(l, fact.statement);
+                    self.pushTerm(fact.statement);
                     try self.pushCited(fact.ref);
                     return 2;
                 },
@@ -1066,9 +1140,10 @@ fn ruleKey(self: *Host, site: *tactic.Site, id: usize) !?indexes_mod.Key {
         binder.* = try theorem.addDepFreePlaceholderResolved(arg.sort_name);
     }
     try self.reserve(rule.hyps.len);
+    self.of_rule = true;
     c.pushString(l, rule.name);
-    pushTerm(l, try theorem.instantiateTemplate(rule.concl, binders));
-    for (rule.hyps) |hyp| pushTerm(l, try theorem.instantiateTemplate(hyp, binders));
+    self.pushTerm(try theorem.instantiateTemplate(rule.concl, binders));
+    for (rule.hyps) |hyp| self.pushTerm(try theorem.instantiateTemplate(hyp, binders));
     const key = try self.keyBy(theorem, 2 + rule.hyps.len) orelse return null;
     if (key == .term) return self.wrong("the key of a rule is a string or an integer, not a term", .{});
     theorem.deinit();
@@ -1077,7 +1152,7 @@ fn ruleKey(self: *Host, site: *tactic.Site, id: usize) !?indexes_mod.Key {
 
 fn factKey(self: *Host, site: *tactic.Site, place: usize) !?indexes_mod.Key {
     const statement = site.walk.fact(place).statement;
-    pushTerm(self.lua, statement);
+    self.pushTerm(statement);
     const key = try self.keyBy(site.theorem, 1) orelse return null;
     // Terms are numbered from their parts up.
     if (key == .term and key.term > statement) {
@@ -1133,22 +1208,86 @@ fn next(self: *Host) !c_int {
         c.lua_pushnil(l);
         return 1;
     }
-    switch (c.lua_type(l, -2)) {
-        .table, .function => return self.wrong(
-            "the pairs of a table with a {s} as a key have no fixed order",
-            .{c.typeName(l, -2)},
-        ),
-        else => return 2,
-    }
+    try self.orderedKey(-2);
+    return 2;
 }
 
+/// Lua's `pairs`. The keys are looked at first (`next`): a loop that ends
+/// early would come to the wrong one in some runs only.
 fn pairs(self: *Host) !c_int {
     const l = self.lua;
     if (c.lua_type(l, 1) != .table) return self.wrong("a {s} has no pairs", .{c.typeName(l, 1)});
+    c.lua_settop(l, 1);
+    c.lua_pushnil(l);
+    var count: usize = 0;
+    while (c.lua_next(l, 1) != 0) : (count += 1) {
+        try self.orderedKey(-2);
+        c.pop(l, 1);
+    }
+    try self.spend(count);
     c.lua_pushcclosure(l, wrapped(next), 0);
     c.lua_pushvalue(l, 1);
     c.lua_pushnil(l);
     return 3;
+}
+
+/// Lua's `setmetatable`, but for what shows when garbage is collected
+/// (`__mode`), what runs then, where no limit holds and errors are lost
+/// (`__gc`), and what runs after an error (`__close`).
+fn setMetatable(self: *Host) !c_int {
+    const l = self.lua;
+    if (c.lua_type(l, 2) == .table) inline for (.{ "__gc", "__mode", "__close" }) |field| {
+        c.pushString(l, field);
+        if (c.lua_rawget(l, 2) != .nil) return self.wrong("a metatable cannot have " ++ field ++ " here", .{});
+        c.pop(l, 1);
+    };
+    return stock(l);
+}
+
+/// Run the function the running one stands in for, its upvalue, in its
+/// place: in its errors too, it is the one the script called.
+fn stock(l: *State) c_int {
+    return c.lua_tocfunction(l, c.upvalue(1)).?(l);
+}
+
+/// The functions of Lua's table library that go through a table without
+/// running a Lua instruction.
+const TableFunction = enum { concat, insert, move, remove, sort, unpack };
+
+/// `of` of Lua's table library, charged for the places it goes through.
+fn charged(comptime of: TableFunction) fn (*Host) anyerror!c_int {
+    return struct {
+        fn run(self: *Host) !c_int {
+            const l = self.lua;
+            if (c.lua_type(l, 1) == .table and c.luaL_getmetafield(l, 1, "__len") != .nil) {
+                return self.wrong("table." ++ @tagName(of) ++ " takes no table with a __len", .{});
+            }
+            const len: i64 = @intCast(c.lua_rawlen(l, 1));
+            const places = switch (of) {
+                .concat => placesIn(integerAt(l, 3) orelse 1, integerAt(l, 4) orelse len),
+                .insert => if (c.lua_gettop(l) == 3) placesIn(integerAt(l, 2) orelse len, len) else 1,
+                .move => placesIn(integerAt(l, 2) orelse 1, integerAt(l, 3) orelse 0),
+                .remove => placesIn(integerAt(l, 2) orelse len, len),
+                .sort => @as(u64, @intCast(len)) * std.math.log2_int_ceil(u64, @intCast(@max(len, 2))),
+                // Lua refuses at once what its stack cannot hold.
+                .unpack => @min(placesIn(integerAt(l, 2) orelse 1, integerAt(l, 3) orelse len), 1_000_000),
+            };
+            try self.spend(places);
+            return stock(l);
+        }
+    }.run;
+}
+
+/// The argument at `at` when it is an integer. What else is wrong with it,
+/// Lua's own function says.
+fn integerAt(l: *State, at: c_int) ?i64 {
+    var is_integer: c_int = 0;
+    const value = c.lua_tointegerx(l, at, &is_integer);
+    return if (is_integer != 0) value else null;
+}
+
+fn placesIn(first: i64, last: i64) u64 {
+    return if (last < first) 0 else @as(u64, @bitCast(last -% first)) +| 1;
 }
 
 /// Lua's `tostring`, but for the address it would show of a table or a

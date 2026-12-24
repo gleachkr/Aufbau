@@ -5,6 +5,7 @@ const std = @import("std");
 const tactics = @import("../../tactics.zig");
 const Compiler = @import("../../compiler.zig").Compiler;
 const Diag = @import("../../diag.zig");
+const kept_calls = @import("../../compiler/kept_calls.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -208,6 +209,8 @@ test "what an index refuses" {
         .{ "local x = fact_index(function(s) return term.an(s, s) end)", "t.lua:1: the function of an index can only read what it is given" },
         .{ "local x = fact_index(function(s) while true do end end)", "t.lua:1: the function of an index does too much work" },
         .{ "local x = rule_index(function(n, s) return s end)", "t.lua:2: the key of a rule is a string or an integer, not a term" },
+        .{ "local x = fact_index(function(s) local t = (\"x\"):rep(9) end)", "t.lua:1: attempt to index a string value (constant 'x')" },
+        .{ "local x = fact_index(function(s) local t = tostring(s) while true do t = t .. t end end)", "t.lua:2: the function of an index does too much work" },
     };
     for (cases) |case| {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -218,6 +221,133 @@ test "what an index refuses" {
         try std.testing.expectEqualStrings(case[1], compiler.getDiagnostic().?.detail.tactic_failure.reason.?);
     }
     try expectBroken("return fact_index(function() end)", "t.lua:2: an index is made outside the tactics");
+}
+
+test "a rule's term is of no use outside its index's function" {
+    try tactics.require("lua");
+    for ([_][2][]const u8{
+        .{ "local head = kept.head", "t.lua:2: a term of a rule can be used only by the index's function that is given it" },
+        .{ "local both = term.an(kept, kept)", "t.lua:2: a term of a rule can be used only by the index's function that is given it" },
+        .{ "local size = #kept", "t.lua:2: a term of a rule can be used only by the index's function that is given it" },
+    }) |case| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const script = try std.fmt.allocPrint(arena.allocator(),
+            \\local x = rule_index(function(n, s) kept = s end) tactic("t", function(goal) x(1)
+            \\{s} end)
+        , .{case[0]});
+        var compiler = try compilerFor(arena.allocator(), mm0_src, "t\n---\nl1: $ (a /\\ a) /\\ a $ by t!\n", script);
+        try std.testing.expectError(error.TacticBroken, compiler.compileMmb(arena.allocator()));
+        try std.testing.expectEqualStrings(case[1], compiler.getDiagnostic().?.detail.tactic_failure.reason.?);
+    }
+}
+
+test "outside the tactics a script does the same in every call" {
+    try tactics.require("lua");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // The index `named` is the second in every call, `late` declared or not.
+    const script =
+        \\local late, none = rule.late, term.none
+        \\if late then rule_index(function() return "all" end) end
+        \\local named = rule_index(function(name) return name end)
+        \\tactic("t", function(goal)
+        \\  assert(named("all")() == nil and named("early")() == "early")
+        \\  return rule.late and late { rule.late { cited[1] } } or rule.early { cited[1] }
+        \\end)
+        \\tactic("u", function() return late {} end)
+        \\tactic("v", function() return none() end)
+    ;
+    const mm0 =
+        \\delimiter $ ( ) $;
+        \\provable sort wff;
+        \\axiom early (a: wff): $ a $ > $ a $;
+        \\theorem x (a: wff): $ a $ > $ a $;
+        \\axiom late (a: wff): $ a $ > $ a $;
+        \\theorem y (a: wff): $ a $ > $ a $;
+    ;
+    var compiler = try compilerFor(arena.allocator(), mm0, "x\n---\nl1: $ a $ by t! [#1]\n\ny\n---\nl1: $ a $ by t! [#1]\n", script);
+    _ = try compiler.compileMmb(arena.allocator());
+    for ([_][2][]const u8{
+        .{ "x\n---\nl1: $ a $ by u!\n\ny\n---\nl1: $ a $ by t! [#1]\n", "t.lua:8: there is no rule late here" },
+        .{ "x\n---\nl1: $ a $ by v!\n\ny\n---\nl1: $ a $ by t! [#1]\n", "t.lua:9: there is no term none here" },
+    }) |case| {
+        var broken = try compilerFor(arena.allocator(), mm0, case[0], script);
+        try std.testing.expectError(error.TacticBroken, broken.compileMmb(arena.allocator()));
+        try std.testing.expectEqualStrings(case[1], broken.getDiagnostic().?.detail.tactic_failure.reason.?);
+    }
+}
+
+test "the analysis of a failed compile takes what the compile's calls came to" {
+    try tactics.require("lua");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const script =
+        \\tactic("t", function(goal)
+        \\  local a = have(goal[1], rule.an_i { cited[1], cited[1] })
+        \\  return rule.an_i { have(goal, rule.an_i { a, cited[1] }), cited[1] }
+        \\end)
+        \\tactic("u", function(goal) return rule.an_i { call.v { cited[1] }, call.v { cited[1] } } end)
+        \\tactic("v", function(goal)
+        \\  if goal.head ~= "an" then return cited[1] end
+        \\  return rule.an_l { have(term.an(goal, goal), rule.an_i { call.u { cited[1] }, call.u { cited[1] } }) }
+        \\end)
+        \\tactic("no", function(goal) fail "never" end)
+    ;
+    // Four calls of the first line and one of the second come to something
+    // before the third fails; the fourth is the analysis's own.
+    const auf =
+        \\t
+        \\---
+        \\l1: $ (a /\ a) /\ a $ by an_i [v! [#h], v! [#h]]
+        \\l2: $ a /\ b $ by no!
+        \\l3: $ b /\ a $ by no!
+        \\
+    ;
+    var found = kept_calls.FoundCalls.init(std.testing.allocator);
+    defer found.deinit();
+    var compile = try compilerFor(arena.allocator(), mm0_src, auf, script);
+    compile.found_calls = &found;
+    try std.testing.expectError(error.TacticFailed, compile.compileMmb(arena.allocator()));
+    const calls = found.calls.items.len;
+    try std.testing.expect(calls > 3);
+    var analysis = compile.failureAnalysis();
+    try std.testing.expect(analysis.analyzeCompileFailure(&compile));
+    try std.testing.expectEqual(calls + 1, found.calls.items.len);
+    const diags = analysis.primaryDiagnostics();
+    try std.testing.expectEqualStrings("l2", diags[0].line_label.?);
+    try std.testing.expectEqualStrings("never", diags[0].detail.tactic_failure.reason.?);
+    try std.testing.expectEqualStrings("l3", diags[1].line_label.?);
+}
+
+test "a call after another on its line sees the proof of the first" {
+    try tactics.require("lua");
+    try tactics.require("search");
+    const script =
+        \\tactic("ln", function(g) return rule.an_l { have(term.an(g, g), rule.an_i { cited[1], cited[1] }) } end)
+        \\tactic("au", function(g) return call.auto {} end)
+        \\tactic("it", function(g) assert(g.head == "an" and g[1].head == "an") return cited[1] end)
+    ;
+    for ([_][]const u8{
+        "an_i [ln! [l1], exact!]",
+        "an_i [au!, exact!]",
+        "an_i [au!, ln! [#h]]",
+        "an_i [exact!, ln! [#h]]",
+        "an_i [ln! [l1], an_l [exact!]]",
+        // Two rules down, all that is known of the goal is `(a /\ _) /\ _`.
+        "an_i [l1, an_l [an_l [it! [l2]]]]",
+    }) |by| {
+        const body = try std.fmt.allocPrint(
+            std.testing.allocator,
+            "l1: $ a /\\ a $ by an_i [#h, #h]\nl2: $ (a /\\ a) /\\ b $ by an_i [l1, mp [#i, #h]]\nl3: $ (a /\\ a) /\\ a $ by {s}\n",
+            .{by},
+        );
+        defer std.testing.allocator.free(body);
+        expectScript(script, body) catch |err| {
+            std.debug.print("{s}\n", .{by});
+            return err;
+        };
+    }
 }
 
 test "the reason a tactic gives for a miss is reported" {
@@ -247,6 +377,13 @@ test "an error in a script is reported with its place" {
     try expectBroken("return match(\"no\", goal)", "t.lua:2: there is no rule no here");
     try expectBroken("return parse \"a ->\"", "t.lua:2: cannot read $ a -> $: expected token in math string");
     try expectBroken("for k in pairs { [{}] = 1 } do end", "t.lua:2: the pairs of a table with a table as a key have no fixed order");
+    try expectBroken("for k in pairs { 1, [{}] = 1 } do break end", "t.lua:2: the pairs of a table with a table as a key have no fixed order");
+    try expectBroken("setmetatable({}, { __gc = fail })", "t.lua:2: a metatable cannot have __gc here");
+    try expectBroken("setmetatable({}, { __mode = \"k\" })", "t.lua:2: a metatable cannot have __mode here");
+    try expectBroken("setmetatable({}, 1)", "t.lua:2: bad argument #2 to 'setmetatable' (nil or table expected, got number)");
+    try expectBroken("table.concat { {} }", "t.lua:2: invalid value (table) at index 1 in table for 'concat'");
+    try expectBroken("table.insert(1, 1)", "t.lua:2: bad argument #1 to 'insert' (table expected, got number)");
+    try expectBroken("table.insert(setmetatable({}, { __len = function() return 1e9 end }), 1, 1)", "t.lua:2: table.insert takes no table with a __len");
     try expectBroken("local f f = function() return 1 + f() end f()", "t.lua:2: stack overflow");
     try expectBroken("local p = call.t {} p[1] = p return p", "the proof nests more than 1024 steps; give some a line of their own with have");
 }
@@ -273,6 +410,10 @@ test "a call ends at its limit of work or of memory" {
         .{ .body = "local p = cited[1] for i = 1, 60 do p = rule.an_i { p, p } end return p", .stop = "work" },
         .{ .body = "local t = {} for i = 1, 1e9 do t[i] = { i } end", .stop = "memory" },
         .{ .body = "local s = \"x\" while true do s = s .. s end", .stop = "memory" },
+        .{ .body = "local s = \"\" while true do s = s .. \"x\" end", .stop = "work" },
+        .{ .body = "local t = {} while true do table.insert(t, 1, 1) end", .stop = "work" },
+        .{ .body = "table.move({}, 1, 1 << 62, 2)", .stop = "work" },
+        .{ .body = "while true do table.unpack({}, 1, 1e5) end", .stop = "work" },
     }) |case| {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena.deinit();
@@ -303,6 +444,16 @@ test "the checker's error for a wrong proof is reported at the call" {
         try std.testing.expectEqualStrings("an_l", diag.rule_name.?);
         try std.testing.expectEqual(error.ExpectedTermApp, diag.err);
     }
+}
+
+test "a wrong proof is reported before what a call after it comes to" {
+    try tactics.require("lua");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const body = "if cited[1] then return rule.an_l { have(goal, rule.an_l { cited[1] }) } end fail \"no\"";
+    const diag = (try run(arena.allocator(), body, "an_i [t! [#h], t!]")).?;
+    try std.testing.expect(diag.err != error.TacticFailed);
+    try std.testing.expectEqualStrings("an_l", diag.rule_name.?);
 }
 
 test "an argument that cites nothing is reported where it stands" {

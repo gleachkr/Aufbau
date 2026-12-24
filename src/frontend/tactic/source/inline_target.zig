@@ -66,12 +66,10 @@ pub fn expectedGoalForInlineTarget(
             theorem_vars,
         ) orelse return null;
         if (prefix_len + 1 == path.len) return expected;
-        const expected_expr = expected.expected orelse {
-            expected.deinit();
-            return null;
-        };
+        // Known in part, it still says something of what is below it.
+        const known = expected.expected orelse expected.query;
         expected.deinit();
-        current_goal = .{ .implicit_whole_conclusion = expected_expr };
+        current_goal = .{ .implicit_whole_conclusion = known };
     }
     return null;
 }

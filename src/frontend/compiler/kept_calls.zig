@@ -170,6 +170,70 @@ pub const KeptCalls = struct {
     }
 };
 
+/// What each tactic call of a compile came to, in the order it came to
+/// them. The analysis that explains a failed compile walks the same text
+/// again, and takes these instead of running the tactics twice.
+pub const FoundCalls = struct {
+    arena: ArenaAllocator,
+    calls: std.ArrayListUnmanaged(Call) = .empty,
+    /// The place of each theorem's first call among `calls`, where the rest
+    /// of its calls follow.
+    theorems: std.StringHashMapUnmanaged(usize) = .empty,
+
+    const Call = struct { theorem: []const u8, span: Span, came_to: Outcome };
+
+    /// A compile has at most one failure, and a diagnostic is large.
+    pub const Outcome = union(enum) {
+        proof: Proof,
+        failure: *const struct { err: anyerror, diagnostic: Diagnostic },
+    };
+
+    pub fn init(allocator: Allocator) FoundCalls {
+        return .{ .arena = .init(allocator) };
+    }
+
+    pub fn deinit(self: *FoundCalls) void {
+        self.arena.deinit();
+        self.* = undefined;
+    }
+
+    /// What the `nth` call of `theorem` came to, which is at `span`; null
+    /// when the compile did not get to it.
+    pub fn get(self: *const FoundCalls, theorem: []const u8, nth: usize, span: Span) ?Outcome {
+        const place = (self.theorems.get(theorem) orelse return null) + nth;
+        if (place >= self.calls.items.len) return null;
+        const call = self.calls.items[place];
+        if (!std.mem.eql(u8, call.theorem, theorem) or !std.meta.eql(call.span, span)) return null;
+        return call.came_to;
+    }
+
+    /// Add a call of `theorem`, the one whose calls were added last or one
+    /// with none yet.
+    pub fn add(self: *FoundCalls, theorem: []const u8, span: Span, came_to: Outcome) !void {
+        const allocator = self.arena.allocator();
+        const slot = try self.theorems.getOrPut(allocator, theorem);
+        if (!slot.found_existing) {
+            slot.key_ptr.* = try allocator.dupe(u8, theorem);
+            slot.value_ptr.* = self.calls.items.len;
+        }
+        try self.calls.append(allocator, .{
+            .theorem = slot.key_ptr.*,
+            .span = span,
+            .came_to = switch (came_to) {
+                .proof => |proof| .{ .proof = try tactic_call.copyProof(allocator, proof) },
+                .failure => |failure| failure: {
+                    const copy = try allocator.create(@TypeOf(failure.*));
+                    copy.* = .{
+                        .err = failure.err,
+                        .diagnostic = try Memo.dupeDiagnostic(allocator, failure.diagnostic),
+                    };
+                    break :failure .{ .failure = copy };
+                },
+            },
+        });
+    }
+};
+
 /// A key made of parts, kept apart by their lengths.
 pub const KeyHasher = struct {
     state: std.hash.Wyhash = .init(0),

@@ -15,6 +15,8 @@ const script_uri = dir ++ "main.lua";
 
 const mm0_text = "provable sort wff;\nterm a: wff;\nterm b: wff;\naxiom pa: $ a $;\naxiom pb: $ b $;\ntheorem t: $ a $;\ntheorem u: $ a $;\n";
 const proof_text = "t\n---\nl1: $ a $ by easy!\n\nu\n---\nl1: $ a $ by pa\n";
+/// Proofs of both theorems of `mm0_text`, for a test that adds a third.
+const proved = "t\n---\nl1: $ a $ by pa\n\nu\n---\nl1: $ a $ by pa\n\n";
 const works = "tactic(\"easy\", function(goal) return rule.pa() end)\n";
 
 fn openAll(session: *Session, script: []const u8) !void {
@@ -211,4 +213,118 @@ test "LSP runs a tactic again when the proof kept for its call no longer checks"
     // The proof that cited `l1` went when one without it held.
     try std.testing.expectEqual(1, try proof.edit(text));
     try std.testing.expect(session.transport.lastPublishedNone(proof_uri));
+}
+
+test "LSP keeps the error of an open script when a file that reads it is closed" {
+    try Tactics.require("lua");
+    const user_mm0 = dir ++ "user.mm0";
+    const user_proof = dir ++ "user.auf";
+    for ([_]bool{ true, false }) |serial| {
+        var session: Session = undefined;
+        if (serial) session.initSerial() else session.init();
+        defer session.deinit();
+        try openAll(&session, "x = = 1\n");
+        try session.handler.putDocument(user_mm0, "import \"main.mm0\";\ntheorem w: $ a $;\n", 1);
+        try session.open(user_proof, "w\n---\nl1: $ a $ by easy!\n");
+
+        // The other proof still shows it.
+        try session.close(user_proof);
+        try std.testing.expect(!session.transport.lastPublishedNone(script_uri));
+        // No proof does: the script reports on itself.
+        try session.close(proof_uri);
+        try std.testing.expect(!session.transport.lastPublishedNone(script_uri));
+        try session.change(script_uri, 2, works);
+        try std.testing.expect(session.transport.lastPublishedNone(script_uri));
+    }
+}
+
+test "LSP shows a library's errors when it is opened beside a file that reads it" {
+    var session: Session = undefined;
+    session.init();
+    defer session.deinit();
+    const user_mm0 = dir ++ "user.mm0";
+    const user_proof = dir ++ "user.auf";
+    try session.handler.putDocument(mm0_uri, mm0_text, 1);
+    try session.handler.putDocument(user_mm0, "import \"main.mm0\";\ntheorem w: $ a $;\n", 1);
+    try session.open(user_proof, "w\n---\nl1: $ a $ by pa\n");
+    try session.open(proof_uri, "t\n---\nl1: $ a $ by pb\n\nu\n---\nl1: $ a $ by pa\n");
+    try session.change(user_proof, 2, "w\n---\nl1: $ a $  by pa\n");
+    try std.testing.expect(!session.transport.lastPublishedNone(proof_uri));
+}
+
+test "LSP asks to be told of files that change on disk, and checks what reads them" {
+    try Tactics.require("lua");
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    try tmp.dir.writeFile(io, .{ .sub_path = "main.mm0", .data = mm0_text });
+    var session: Session = undefined;
+    session.init();
+    defer session.deinit();
+    const arena = session.arena();
+    _ = session.handler.initialize(arena, .{ .capabilities = .{ .workspace = .{
+        .didChangeWatchedFiles = .{ .dynamicRegistration = true },
+    } } });
+    try session.handler.initialized(arena, .{});
+    try std.testing.expect(session.transport.containsMessage("**/*.{mm0,auf,lua}"));
+
+    const root = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    const proof = try std.fmt.allocPrint(arena, "file://{s}/main.auf", .{root});
+    const script = try std.fmt.allocPrint(arena, "file://{s}/main.lua", .{root});
+    try session.open(proof, proof_text);
+    try std.testing.expect(!session.transport.lastPublishedNone(proof));
+    try tmp.dir.writeFile(io, .{ .sub_path = "main.lua", .data = works });
+    try session.handler.@"workspace/didChangeWatchedFiles"(arena, .{
+        .changes = &.{.{ .uri = script, .type = .Created }},
+    });
+    try session.settle();
+    try std.testing.expect(session.transport.lastPublishedNone(proof));
+}
+
+test "LSP says again whether a later line has the label a kept failure is about" {
+    try Tactics.require("lua");
+    var session: Session = undefined;
+    session.init();
+    defer session.deinit();
+    const arena = session.arena();
+    try openAll(&session, works ++ "tactic(\"cites\", function(goal, p) return rule.pa() end)\n");
+    try session.change(mm0_uri, 2, mm0_text ++ "axiom two: $ a $ > $ a $ > $ a $;\ntheorem v: $ a $;\n");
+    var proof: TestTactic = .{ .session = &session };
+    const text = proved ++ "v\n---\nl1: $ a $ by two [easy!, m]\nl2: $ a $ by pa\n";
+    _ = try proof.edit(text);
+    try std.testing.expect(!session.transport.containsMessage("later line"));
+    _ = try proof.edit(try with(arena, text, "l2:", "m:"));
+    try std.testing.expect(session.transport.containsMessage("later line"));
+    _ = try proof.edit(try with(arena, text, "l2: $ a $ by", "l2: $ a $  by"));
+    try std.testing.expect(!session.transport.containsMessage("later line"));
+}
+
+test "LSP writes a found proof with the parameters of the calls in it" {
+    try Tactics.require("lua");
+    try Tactics.require("search");
+    var session: Session = undefined;
+    session.init();
+    defer session.deinit();
+    try session.handler.putDocument(script_uri, "tactic(\"deep\", function(goal) return rule.same { call.auto { depth = 3 } } end)\n", 1);
+    try session.handler.putDocument(mm0_uri, mm0_text ++ "axiom same (p: wff): $ p $ > $ p $;\ntheorem v: $ a $;\n", 1);
+    const text = proved ++ "v\n---\nl1: $ a $ by deep?\n";
+    try session.open(proof_uri, text);
+    const actions = try session.codeActions(proof_uri, text, "deep?");
+    const edit = support.codeActionSingleEdit(actions[0].code_action, proof_uri).?;
+    try std.testing.expectEqualStrings("same [auto! (depth: 3) []]", edit.newText);
+}
+
+test "LSP finds a proof for a marker beside a tactic call" {
+    try Tactics.require("lua");
+    try Tactics.require("search");
+    var session: Session = undefined;
+    session.init();
+    defer session.deinit();
+    try session.handler.putDocument(script_uri, works, 1);
+    try session.handler.putDocument(mm0_uri, mm0_text ++ "axiom two: $ a $ > $ b $ > $ a $;\ntheorem v: $ a $;\n", 1);
+    const text = proved ++ "v\n---\nl1: $ a $ by two [easy!, exact?]\n";
+    try session.open(proof_uri, text);
+    const actions = try session.codeActions(proof_uri, text, "exact?");
+    const edit = support.codeActionSingleEdit(actions[0].code_action, proof_uri).?;
+    try std.testing.expectEqualStrings("pb []", edit.newText);
 }

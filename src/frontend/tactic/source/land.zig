@@ -580,18 +580,20 @@ fn renderApplication(
     app: RuleApplication,
 ) std.mem.Allocator.Error!void {
     try buf.appendSlice(allocator, app.rule_name);
-    if (app.arg_bindings.len != 0) {
-        try buf.appendSlice(allocator, " (");
-        for (app.arg_bindings, 0..) |binding, idx| {
-            if (idx != 0) try buf.appendSlice(allocator, ", ");
-            try buf.print(
-                allocator,
-                "{s} := $ {s} $",
-                .{ binding.name, binding.formula.text },
-            );
-        }
-        try buf.append(allocator, ')');
+    var separator: []const u8 = " (";
+    for (app.arg_bindings) |binding| {
+        try buf.print(
+            allocator,
+            "{s}{s} := $ {s} $",
+            .{ separator, binding.name, binding.formula.text },
+        );
+        separator = ", ";
     }
+    for (app.search_params) |param| {
+        try buf.print(allocator, "{s}{s}: {d}", .{ separator, param.name, param.value });
+        separator = ", ";
+    }
+    if (app.arg_bindings.len + app.search_params.len != 0) try buf.append(allocator, ')');
     if (app.refs.len != 0) {
         try buf.appendSlice(allocator, " [");
         for (app.refs, 0..) |ref, idx| {

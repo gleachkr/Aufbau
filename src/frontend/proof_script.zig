@@ -142,11 +142,11 @@ pub const ProofLine = struct {
 };
 
 /// Labels for the lines an edit adds above line `base`: `<base>_1`,
-/// `<base>_2`, ..., skipping any the block's lines use or that were already
-/// handed out. Allocates from the allocator it is given and frees nothing,
-/// so give it an arena.
+/// `<base>_2`, ..., skipping any the block's lines use. Allocates from the
+/// allocator it is given and frees nothing, so give it an arena.
 pub const FreshLabels = struct {
     base: []const u8,
+    /// The labels of the block's lines. Copies share them.
     used: std.StringHashMapUnmanaged(void) = .empty,
     counter: usize = 0,
 
@@ -164,8 +164,7 @@ pub const FreshLabels = struct {
         while (true) {
             self.counter += 1;
             const label = try std.fmt.allocPrint(allocator, "{s}_{d}", .{ self.base, self.counter });
-            const entry = try self.used.getOrPut(allocator, label);
-            if (!entry.found_existing) return label;
+            if (!self.used.contains(label)) return label;
         }
     }
 };

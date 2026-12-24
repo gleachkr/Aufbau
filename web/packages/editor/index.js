@@ -600,7 +600,7 @@ class AufbauDocument {
     this.indexes = new Set();
     this._theoryRef = representative.getAttribute("theory");
     this._theorySrc = representative.getAttribute("theory-src");
-    this._theoryText = null;
+    this._theory = null;
     this._tactics = null;
     this._timer = null;
     this._statements = null; // latest statement snapshot (name-hover lookups)
@@ -667,38 +667,43 @@ class AufbauDocument {
     return false;
   }
 
-  // The shared base theory (axioms/terms/notation). Cell-contributed mm0
-  // declarations are NOT part of this — each lives in its cell's own file.
-  theoryText() {
-    if (!this._theoryText) {
-      if (this._theoryRef) {
-        const el = theoryRegistry.get(this._theoryRef);
-        this._theoryText = el
-          ? Promise.resolve(el.text())
-          : Promise.reject(new Error(`unknown theory "${this._theoryRef}"`));
-      } else if (this._theorySrc) {
-        this._theoryText = fetchText(this._theorySrc);
+  // The shared base theory: promises of its text and of its script (null
+  // without one), and what its own `import`s resolve against, the theory
+  // file's URL when it was fetched and the page otherwise. Read once: an
+  // <aufbau-theory> may leave the page before its cells do.
+  theory() {
+    if (!this._theory) {
+      const el = this._theoryRef ? theoryRegistry.get(this._theoryRef) : null;
+      if (el) {
+        this._theory = {
+          text: Promise.resolve(el.text()),
+          tactics: Promise.resolve(el.tactics()),
+          baseUrl: el.sourceUrl(),
+        };
       } else {
-        this._theoryText = Promise.resolve("");
+        this._theory = {
+          text: this._theoryRef
+            ? Promise.reject(new Error(`unknown theory "${this._theoryRef}"`))
+            : this._theorySrc
+              ? fetchText(this._theorySrc)
+              : Promise.resolve(""),
+          tactics: Promise.resolve(null),
+          baseUrl: new URL(this._theorySrc ?? "", document.baseURI).href,
+        };
       }
     }
-    return this._theoryText;
+    return this._theory;
+  }
+
+  // The axioms, terms and notation of the theory. Cell-contributed mm0
+  // declarations are NOT part of this — each lives in its cell's own file.
+  theoryText() {
+    return this.theory().text;
   }
 
   // Read the theory's script, for `assemble` to put beside the prelude.
   async ensureTactics() {
-    const el = this._theoryRef ? theoryRegistry.get(this._theoryRef) : null;
-    this._tactics = (await el?.tactics()) ?? null;
-  }
-
-  // What the prelude's own `import`s resolve against: the theory file's
-  // URL when it was fetched, the page otherwise.
-  theoryBaseUrl() {
-    if (this._theoryRef) {
-      return theoryRegistry.get(this._theoryRef)?.sourceUrl() ?? document.baseURI;
-    }
-    if (this._theorySrc) return new URL(this._theorySrc, document.baseURI).href;
-    return document.baseURI;
+    this._tactics = await this.theory().tactics;
   }
 
   // Cells in DOM order.
@@ -731,7 +736,7 @@ class AufbauDocument {
         this._preludePath,
         theory ?? "",
         "mm0",
-        this.theoryBaseUrl(),
+        this.theory().baseUrl,
       ),
     ];
     for (const cell of cells) {

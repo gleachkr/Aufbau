@@ -160,6 +160,18 @@ pub fn analyzeDependentsSoon(
     }
 }
 
+/// Re-analyse what reads the file `uri`, which changed on disk.
+pub fn analyzeReadersSoon(self: *Handler, arena: std.mem.Allocator, uri: []const u8) !void {
+    // The server's own spelling, which the records have.
+    const path = uriToPath(arena, uri) catch return;
+    const file_uri = try pathToUri(arena, path);
+    // The editor's text of an open file stands until the editor changes it.
+    if (self.docs.contains(file_uri)) return;
+    const own = try analysisUri(self, arena, file_uri);
+    if (self.docs.contains(own)) try self.analyzeSoon(arena, own);
+    try self.analyzeDependentsSoon(arena, file_uri);
+}
+
 /// Mark `uri`'s diagnostics out of date. A serial host has them brought
 /// up to date at once; a queued one asks for that when no input is
 /// waiting.

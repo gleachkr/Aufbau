@@ -17,15 +17,22 @@ const RenderError = Error || error{TooLong};
 /// Text produced within a theorem is not bounded by the source: an expression
 /// a chain of lines builds by doubling has linear DAG size and exponential
 /// printed size. A render stops once its output passes `max_len` bytes, so it
-/// costs O(`max_len` + depth) whatever the expression.
+/// costs O(`max_len` + `max_depth`) whatever the expression. It goes down no
+/// further than `max_depth`, as a tactic can build a term deeper than the
+/// stack: in a browser that ends the whole instance.
 pub const Limit = struct {
     max_len: usize = default_max_len,
-    /// What a render past `max_len` returns: null (text that must be whole,
-    /// e.g. to be spliced into the source) or its first `max_len` bytes
-    /// followed by `…` (text that is only read).
-    overflow: enum { fail, truncate },
+    max_depth: usize = default_max_depth,
+    /// What a render past a limit returns: null (text that must be whole,
+    /// e.g. to be spliced into the source) or text that is only read, with
+    /// `…` for what is too deep and at the end of its first `max_len` bytes.
+    overflow: Overflow,
+
+    pub const Overflow = enum { fail, truncate };
 
     pub const default_max_len = 64 * 1024;
+    /// Browsers had room for 4000 levels and not for 8000.
+    pub const default_max_depth = 2048;
 };
 
 /// Output of a render: fails with `TooLong` once past `max_len`.
@@ -33,6 +40,9 @@ const Out = struct {
     list: std.ArrayListUnmanaged(u8) = .empty,
     arena: std.mem.Allocator,
     max_len: usize,
+    /// How much further down it may go.
+    levels: usize,
+    overflow: Limit.Overflow,
     /// The parentheses as written: `(` is followed by a space unless the theory
     /// declares it a left delimiter, and `)` preceded by one unless it is a
     /// right delimiter, so `( p ∧ q )` lexes where `(p ∧ q)` would read `(p`.
@@ -95,6 +105,8 @@ pub fn render(
     var out: Out = .{
         .arena = arena,
         .max_len = limit.max_len,
+        .levels = limit.max_depth,
+        .overflow = limit.overflow,
         .open = if (notation.isLeftDelimiter('(')) "(" else "( ",
         .close = if (notation.isRightDelimiter(')')) ")" else " )",
     };
@@ -133,6 +145,13 @@ fn renderNode(
     min_prec: u16,
 ) RenderError!bool {
     ExprMod.work_ticks_walk +%= 1;
+    if (out.levels == 0) {
+        if (out.overflow == .fail) return error.TooLong;
+        try out.appendSlice("…");
+        return true;
+    }
+    out.levels -= 1;
+    defer out.levels += 1;
     switch (view.nodeInfo(node)) {
         .missing => return false,
         .atom => |name| {
@@ -554,6 +573,28 @@ test "a render stops at its limit on a doubling DAG" {
     try testing.expect(std.unicode.utf8ValidateSlice(cut));
     try testing.expect(cut.len <= 100 + "…".len);
     try testing.expect(std.mem.startsWith(u8, cut, "p ∧ p ∧ (p ∧ p)"));
+}
+
+test "a render stops at its limit on a deep term" {
+    var nodes: [100]MockNode = undefined;
+    var args: [99][1]u32 = undefined;
+    nodes[0] = .{ .atom = "p" };
+    for (0..99) |k| {
+        args[k] = .{@intCast(k)};
+        nodes[k + 1] = .{ .app = .{ .term_id = 0, .args = &args[k] } };
+    }
+    const view = MockView{ .nodes = &nodes, .term_names = &.{"not"} };
+    const notation = MockNotation{ .entries = &.{
+        .{ .prefix = .{ .token = "~", .prec = 30, .lits = &.{.{ .variable = .{ .arg_index = 0, .prec = 30 } }} } },
+    } };
+
+    const whole = (try render(testing.allocator, notation, view, 99, .{ .max_depth = 100, .overflow = .fail })).?;
+    defer testing.allocator.free(whole);
+    try testing.expect(std.mem.endsWith(u8, whole, "~ p"));
+    try testing.expect(try render(testing.allocator, notation, view, 99, .{ .max_depth = 99, .overflow = .fail }) == null);
+    const cut = (try render(testing.allocator, notation, view, 99, .{ .max_depth = 3, .overflow = .truncate })).?;
+    defer testing.allocator.free(cut);
+    try testing.expectEqualStrings("~ ~ ~ …", cut);
 }
 
 test "atom renders without parens at top level" {

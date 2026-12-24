@@ -241,6 +241,25 @@ pub fn recordUnitFiles(
     try storeReport(self, arena, root_uri, try unit.deps(arena), published);
 }
 
+/// Clear what the analysis of `root_uri` published for `uri`, which it no
+/// longer does. Says whether it did: what `uri` shows by now is its own or
+/// another root's when either reports on it.
+fn withdraw(
+    self: *Handler,
+    arena: std.mem.Allocator,
+    root_uri: []const u8,
+    uri: []const u8,
+) !bool {
+    if (self.ownsDiagnostics(arena, uri)) return false;
+    var it = self.reports.iterator();
+    while (it.next()) |entry| {
+        if (std.mem.eql(u8, entry.key_ptr.*, root_uri)) continue;
+        if (uriListContains(entry.value_ptr.published, uri)) return false;
+    }
+    try self.clearDiagnostics(arena, uri, null);
+    return true;
+}
+
 /// Replace the record for `root_uri`, clearing diagnostics on files the
 /// previous analysis published for but this one did not.
 fn storeReport(
@@ -259,7 +278,7 @@ fn storeReport(
     if (gop.found_existing) {
         for (gop.value_ptr.published) |old| {
             if (uriListContains(published, old)) continue;
-            try self.clearDiagnostics(arena, old, null);
+            _ = try withdraw(self, arena, root_uri, old);
         }
         gop.value_ptr.deinit(self.allocator);
     } else {
@@ -269,7 +288,8 @@ fn storeReport(
     gop.value_ptr.* = .{ .deps = owned_deps, .published = owned_published };
 }
 
-/// Drop the record for `root_uri`, clearing what it published.
+/// Drop the record for `root_uri`, clearing what it published. An open
+/// script it was the last to report on now reports on itself.
 pub fn forgetUnit(
     self: *Handler,
     arena: std.mem.Allocator,
@@ -282,7 +302,9 @@ pub fn forgetUnit(
         self.allocator.free(removed.key);
     }
     for (record.published) |uri| {
-        try self.clearDiagnostics(arena, uri, null);
+        if (try withdraw(self, arena, root_uri, uri) and self.docs.contains(uri)) {
+            try self.analyzeSoon(arena, uri);
+        }
     }
 }
 

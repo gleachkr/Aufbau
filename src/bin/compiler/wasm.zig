@@ -142,7 +142,10 @@ fn compileUnit(unit: Unit) u32 {
     // language server; the analysis rerun starts them afresh too.
     var unknowns = mm0.UnknownValueSink.init(allocator);
     defer unknowns.deinit();
+    var found_calls = mm0.FoundCalls.init(allocator);
+    defer found_calls.deinit();
     var compiler = unit.compiler();
+    compiler.found_calls = &found_calls;
     compiler.statement_sink = &statements;
     compiler.unknown_value_sink = &unknowns;
 

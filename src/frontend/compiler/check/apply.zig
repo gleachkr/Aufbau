@@ -2246,7 +2246,7 @@ fn knownRef(
     };
 }
 
-/// Analysis only: a search placeholder nested in an application, admitted
+/// Analysis only: a marker (`isMarker`) nested in an application, admitted
 /// like `sorry!` as the goal `hint` its position expects, so a line holding
 /// a second placeholder still checks with a search result in the first's
 /// place (#409). Null, leaving the placeholder to fail as an unknown rule,
@@ -2259,7 +2259,7 @@ noinline fn admitNestedPlaceholder(
     hint: ?ExprId,
 ) !?usize {
     if (!self.allow_search_placeholders) return null;
-    if (!ProofScript.isSearchPlaceholderRuleName(inline_app.rule_name)) return null;
+    if (!self.isMarker(inline_app.rule_name)) return null;
     const goal = determinedGoal(theorem, hint) orelse return null;
     return try CheckedIr.appendSorryLine(context.checked, context.allocator, goal);
 }

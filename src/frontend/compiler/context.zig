@@ -17,6 +17,7 @@ const RuleApplication = ProofScript.RuleApplication;
 const StatementSink = @import("../statement_sink.zig").StatementSink;
 const CheckMemo = @import("./check_memo.zig").CheckMemo;
 const KeptCalls = @import("./kept_calls.zig").KeptCalls;
+const FoundCalls = @import("./kept_calls.zig").FoundCalls;
 const ExprModule = @import("../expr.zig");
 const TheoremContext = ExprModule.TheoremContext;
 const MM0Parser = @import("../parse_recovery.zig").MM0Parser;
@@ -490,6 +491,9 @@ pub const CompilerContext = struct {
     /// takes those compiled in (`TheoryState.init`).
     tactics: ?*const TacticRegistry = null,
     unknown_value_sink: ?*UnknownValueSink = null,
+    /// What a compile's tactic calls came to, for its failure analysis.
+    /// Null notes nothing.
+    found_calls: ?*FoundCalls = null,
     inference_stats_sink: ?*InferenceStatsSink = null,
     /// Work ceiling installed by a budgeted search for the duration of one
     /// generation call; every inference solver constructed under it polls
@@ -525,6 +529,13 @@ pub const CompilerContext = struct {
             .debug = debug,
             .diagnostics = diagnostics,
         };
+    }
+
+    /// Whether an application of `name` stands for a proof this check does
+    /// not have: a search placeholder, or a tactic call it does not run.
+    pub fn isMarker(self: *const CompilerContext, name: []const u8) bool {
+        return ProofScript.isSearchPlaceholderRuleName(name) or
+            (!self.run_tactics and ProofScript.isTacticCallName(name));
     }
 
     pub fn setDiagnostic(self: *CompilerContext, diag: Diagnostic) void {

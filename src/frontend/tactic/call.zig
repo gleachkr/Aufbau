@@ -2,9 +2,10 @@
 //! check of its line, which goes on with the proof the tactic finds.
 //!
 //! A line's calls are proved left to right, each as a search at the marker
-//! would be with the line's other calls still markers, so `auto!` and
-//! `auto?` find the same proof. What is unknown in one call's goal can thus
-//! come from any premise that is written out, on either side of it.
+//! would be with the calls before it proved and those after it still
+//! markers. What is unknown in one call's goal can thus come from any
+//! premise that is written out, on either side of it, and from the proofs
+//! before it.
 //!
 //! The run works on a walk of its own, over a fork of the line's theorem,
 //! and hands back source (`Found`), which the line's check reads as if it
@@ -79,7 +80,7 @@ pub fn run(
         var marked = line;
         marked.application = application;
         const marker = applicationAtPath(application, path.items).?;
-        const proof = try prove(walk, marked, assertion, path.items, marker, calls);
+        const proof = try prove(walk, marked, assertion, path.items, marker, lines.items, calls) orelse break;
         try lines.appendSlice(allocator, proof.lines);
         application = if (proof.whole_line or path.items.len == 0)
             proof.by.application
@@ -180,17 +181,32 @@ fn markerPath(
     return false;
 }
 
-/// The proof of the marker at `path` in `line`.
+/// The proof of the marker at `path` in `line`, which the lines `before`
+/// come before: what the calls left of it needed. Null when one of those is
+/// wrong, which the check of the line is to report.
 fn prove(
     walk: *Check.LineWalk,
     line: ProofScript.ProofLine,
     assertion: Holes.ParsedAssertion,
     path: []const usize,
     marker: RuleApplication,
+    before: []const ProofScript.ProofLine,
     calls: *Calls,
-) !land.Proof {
+) !?land.Proof {
     const outer = walk.compiler;
     const theory = walk.theory;
+    var place: Placement = .{ .allocator = walk.allocator, .span = marker.span, .walk = walk };
+    const nth = walk.calls;
+    walk.calls += 1;
+    if (outer.found_calls) |found| {
+        if (found.get(walk.assertion.name, nth, marker.span)) |came_to| switch (came_to) {
+            .proof => |proof| return try place.proof(proof),
+            .failure => |failure| {
+                outer.setProof(failure.diagnostic);
+                return failure.err;
+            },
+        };
+    }
     // The run's memory is freed with it, so it is not the theorem's arena
     // that holds it.
     var work_state = ReclaimingAllocator.init(
@@ -217,8 +233,13 @@ fn prove(
     own.last = walk.last;
     // Read only: a tactic's lines have no holes.
     own.unknowns = walk.unknowns;
-    var vars = walk.theorem_vars.iterator();
-    while (vars.next()) |entry| try own.theorem_vars.put(entry.key_ptr.*, entry.value_ptr.*);
+    own.theorem_vars = try walk.theorem_vars.cloneWithAllocator(work);
+    own.fork_of = walk;
+    own.found_lines = walk.found_lines;
+    for (before) |found| _ = own.step(found) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return null,
+    };
 
     var fixture = fixture_mod.fixtureAt(.{ .theory = theory, .assertion = walk.assertion });
     const context = fixture_mod.searchContext(
@@ -243,7 +264,6 @@ fn prove(
         &own.theorem_vars,
     );
     const tactic = theory.provider_states.registry.find(marker.rule_name).?;
-    var place: Placement = .{ .allocator = walk.allocator, .span = marker.span, .walk = walk };
     const key: ?u64 = if (outer.editor.kept_calls) |theorem_calls| key: {
         const goal: ?ExprId = if (expectation) |expected| expected.query else switch (assertion) {
             .concrete => |expr| if (path.len == 0) expr else null,
@@ -302,6 +322,9 @@ fn prove(
             .key = known,
             .proof = try copyProof(walk.allocator, proof),
         });
+        if (outer.found_calls) |found| {
+            try found.add(walk.assertion.name, marker.span, .{ .proof = proof });
+        }
         return try place.proof(proof);
     }
 
@@ -314,12 +337,16 @@ fn prove(
         expected.query,
     ) else null;
     const reason = outcome.broken orelse outcome.detail;
-    return fail(walk, line, marker, if (outcome.broken == null) error.TacticFailed else error.TacticBroken, .{ .tactic_failure = .{
+    const err = fail(walk, line, marker, if (outcome.broken == null) error.TacticFailed else error.TacticBroken, .{ .tactic_failure = .{
         .goal = if (goal) |text| try walk.allocator.dupe(u8, text) else null,
         .reason = if (reason) |text| try walk.allocator.dupe(u8, text) else null,
         .stop = if (outcome.end.stop) |stop| @tagName(stop) else null,
         .exhaustive = outcome.end.exhaustive,
     } }, marker.rule_span);
+    if (outer.found_calls) |found| try found.add(walk.assertion.name, marker.span, .{
+        .failure = &.{ .err = err, .diagnostic = outer.getDiagnostic().? },
+    });
+    return err;
 }
 
 fn fail(

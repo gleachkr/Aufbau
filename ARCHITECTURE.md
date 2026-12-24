@@ -1404,8 +1404,10 @@ framework as any tactic does, so it knows no logic and trusts no script.
 `tactics/lua/host.zig` is one run of Lua: every call gets a new state, in
 which the scripts, compiled once, run again before the tactic does, so that
 a call depends on nothing but its site. It counts instructions and bytes,
+and what one instruction may do at length (long strings, the table library),
 ends the run at a limit, and keeps from scripts what would differ between
-two runs (addresses, the clock, the order of tables keyed by tables). What
+two runs (addresses, the clock, the order of tables keyed by tables, when
+garbage is collected). What
 is to last longer than a call goes in an index (`rule_index`, `fact_index`
 in a script; `tactic/indexes.zig`), which holds only the key a script gives
 each rule or fact. An index of rules is a provider state of the theory; one
@@ -1427,8 +1429,8 @@ and copy returned suggestions into the caller's allocator.
 A tactic call, `auto!`, runs the tactic of the marker `auto?` during a
 compile. When the line walk (`compiler/check.zig`) reaches a line with calls,
 `tactic/call.zig` proves each on a walk of its own over a fork of the theorem
-(`TheoremContext.fork`), with the line's other calls standing as markers, and
-hands back proof source. The line is then checked with that proof in place of
+(`TheoremContext.fork`), left to right, with the proofs of the calls before it
+in place and those after it standing as markers, and hands back proof source. The line is then checked with that proof in place of
 its calls. Terms, variables and diagnostics of the search never reach the
 theorem, and the checker's application code knows nothing of tactics. The
 walk's checked lines and labels are forks too (`CheckedLines`,
@@ -1448,7 +1450,9 @@ the editor can accept a proof the tactic would not find now, and a compile,
 which keeps nothing, may differ there. A line whose calls failed is known by
 all it can see (the theory, the facts before it, its text), and its error is
 reported again without a run. Once a proof holds, what its check did not use
-is dropped.
+is dropped. A compile that fails is walked again by the analysis that
+reports every error; it takes what the compile's calls came to by their place
+(`FoundCalls`) and runs only those the compile did not get to.
 
 There are distinct engines with different contracts:
 

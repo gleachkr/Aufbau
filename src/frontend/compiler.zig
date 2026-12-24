@@ -17,6 +17,7 @@ pub const HoleInference = Context.HoleInference;
 pub const HoleInferenceSink = Context.HoleInferenceSink;
 pub const StatementSink = @import("./statement_sink.zig").StatementSink;
 pub const UnknownValueSink = Context.UnknownValueSink;
+pub const FoundCalls = @import("./compiler/kept_calls.zig").FoundCalls;
 pub const CheckMemo = @import("./compiler/check_memo.zig").CheckMemo;
 pub const AnalysisInterrupt = Context.AnalysisInterrupt;
 pub const EditorHooks = Context.EditorHooks;
@@ -38,6 +39,8 @@ pub const Compiler = struct {
     hole_inference_sink: ?*HoleInferenceSink,
     statement_sink: ?*StatementSink,
     unknown_value_sink: ?*UnknownValueSink,
+    /// See `CompilerContext.found_calls`.
+    found_calls: ?*FoundCalls = null,
     inference_stats_sink: ?*InferenceStatsSink,
     /// Search work ceiling for every inference solver this compiler
     /// constructs (`CompilerContext.work_budget`); null on the compile path.
@@ -155,13 +158,14 @@ pub const Compiler = struct {
     }
 
     /// A compiler for the analysis that explains a failed `compileMmb`:
-    /// the same unit, file mappings and statement sink.
+    /// the same unit, file mappings, statement sink and found calls.
     pub inline fn failureAnalysis(self: *const Compiler) Compiler {
         var result = initInternal(self.allocator, self.source, self.proof_source);
         result.diagnostics.setMapping(.mm0, self.diagnostics.mm0_mapping);
         result.diagnostics.setMapping(.proof, self.diagnostics.proof_mapping);
         result.statement_sink = self.statement_sink;
         result.unknown_value_sink = self.unknown_value_sink;
+        result.found_calls = self.found_calls;
         result.tactics = self.tactics;
         return result;
     }
@@ -267,6 +271,7 @@ pub const Compiler = struct {
         result.hole_inference_sink = self.hole_inference_sink;
         result.statement_sink = self.statement_sink;
         result.unknown_value_sink = self.unknown_value_sink;
+        result.found_calls = self.found_calls;
         result.inference_stats_sink = self.inference_stats_sink;
         result.work_budget = self.work_budget;
         result.editor = self.editor;
