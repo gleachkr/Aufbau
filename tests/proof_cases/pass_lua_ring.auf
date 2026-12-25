@@ -1,0 +1,19 @@
+square
+---
+l: $ (x + y) * (x + y) = x * x + b0 (b1 0) * x * y + y * y $ by ring!
+
+cube
+---
+l: $ (x + y + z) * (x + y + z) * (x + y + z) = (z + y + x) * (y + x + z) * (z + x + y) $ by ring!
+
+atoms
+---
+l: $ (f x + b1 (b1 0)) * (y + f x) = f x * y + b1 (b1 0) * y + f x * f x + (1 + 1 + 1) * f x $ by ring!
+
+unfolds
+---
+l: $ sq (x + y) = sq x + sq y + b0 (b1 0) * (x * y) $ by ring!
+
+fourth
+---
+l: $ (x + y + z + 1) * (x + y + z + 1) * (x + y + z + 1) * (x + y + z + 1) = (1 + z + y + x) * (1 + z + y + x) * (1 + z + y + x) * (1 + z + y + x) $ by ring!

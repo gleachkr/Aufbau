@@ -1,0 +1,69 @@
+-- The simply typed lambda calculus with pairs and recursion, for `typ!` of
+-- `pass_lua_typ.lua`.
+delimiter $ ( . , : ) $;
+provable sort wff;
+sort ctx;
+--| @hole _
+sort ty;
+sort jdg;
+sort tm;
+term o: ty;
+term nat: ty;
+term arr (A B: ty): ty; infixr arr: $⇒$ prec 25;
+term prod (A B: ty): ty; infixr prod: $×$ prec 30;
+term app (f a: tm): tm; infixl app: $·$ prec 50;
+term lam {x: tm} (t: tm x): tm; notation lam {x: tm} (t: tm x): tm = ($λ$:20) x ($.$:0) t;
+term pair (a b: tm): tm;
+term fst (a: tm): tm;
+term snd (a: tm): tm;
+term z: tm;
+term s (a: tm): tm;
+term rec (n a b: tm): tm;
+term iff (a b: wff): wff; infixr iff: $↔$ prec 1;
+term emp: ctx; notation emp: ctx = ($∅$:max);
+term ctx_eq (g h: ctx): wff; infixl ctx_eq: $≡$ prec 2;
+--| @acui ctx_assoc ctx_comm emp ctx_idem
+term join (g h: ctx): ctx; infixl join: $,$ prec 5;
+term ty_ (t: tm) (A: ty): ctx; infixl ty_: $:$ prec 12;
+term is (t: tm) (A: ty): jdg; infixl is: $∈$ prec 15;
+term nd (g: ctx) (J: jdg): wff; infixl nd: $⊢$ prec 3;
+term jeq (J K: jdg): wff;
+--| @relation wff iff iff_refl iff_trans iff_sym iff_mp
+axiom iff_refl (a: wff): $ a ↔ a $;
+axiom iff_trans (a b c: wff): $ a ↔ b $ > $ b ↔ c $ > $ a ↔ c $;
+axiom iff_sym (a b: wff): $ a ↔ b $ > $ b ↔ a $;
+axiom iff_mp (a b: wff): $ a ↔ b $ > $ a $ > $ b $;
+--| @relation ctx ctx_eq ctx_refl ctx_trans ctx_sym _
+axiom ctx_refl (g: ctx): $ g ≡ g $;
+axiom ctx_trans (g h i: ctx): $ g ≡ h $ > $ h ≡ i $ > $ g ≡ i $;
+axiom ctx_sym (g h: ctx): $ g ≡ h $ > $ h ≡ g $;
+axiom ctx_assoc (g h i: ctx): $ (g , h) , i ≡ g , (h , i) $;
+axiom ctx_comm (g h: ctx): $ g , h ≡ h , g $;
+axiom ctx_idem (g: ctx): $ g , g ≡ g $;
+axiom ctx_unit (g: ctx): $ ∅ , g ≡ g $;
+--| @congr
+axiom join_congr (g h i j: ctx): $ g ≡ h $ > $ i ≡ j $ > $ g , i ≡ h , j $;
+--| @relation jdg jeq jeq_refl jeq_trans jeq_sym _
+axiom jeq_refl (J: jdg): $ jeq J J $;
+axiom jeq_trans (J K L: jdg): $ jeq J K $ > $ jeq K L $ > $ jeq J L $;
+axiom jeq_sym (J K: jdg): $ jeq J K $ > $ jeq K J $;
+
+--| @congr
+axiom nd_congr (g h: ctx) (J K: jdg): $ g ≡ h $ > $ jeq J K $ > $ (g ⊢ J) ↔ (h ⊢ K) $;
+axiom t_var (g: ctx) (x: tm) (A: ty): $ g , x : A ⊢ x ∈ A $;
+axiom t_lam {x: tm} (g: ctx) (t: tm x) (A B: ty): $ g , x : A ⊢ t ∈ B $ > $ g ⊢ λ x . t ∈ A ⇒ B $;
+axiom t_app (g: ctx) (f a: tm) (A B: ty): $ g ⊢ f ∈ A ⇒ B $ > $ g ⊢ a ∈ A $ > $ g ⊢ f · a ∈ B $;
+axiom t_pair (g: ctx) (a b: tm) (A B: ty): $ g ⊢ a ∈ A $ > $ g ⊢ b ∈ B $ > $ g ⊢ pair a b ∈ A × B $;
+axiom t_fst (g: ctx) (a: tm) (A B: ty): $ g ⊢ a ∈ A × B $ > $ g ⊢ fst a ∈ A $;
+axiom t_snd (g: ctx) (a: tm) (A B: ty): $ g ⊢ a ∈ A × B $ > $ g ⊢ snd a ∈ B $;
+axiom t_z (g: ctx): $ g ⊢ z ∈ nat $;
+axiom t_s (g: ctx) (a: tm): $ g ⊢ a ∈ nat $ > $ g ⊢ s a ∈ nat $;
+axiom t_rec (g: ctx) (n a b: tm) (A: ty): $ g ⊢ n ∈ nat $ > $ g ⊢ a ∈ A $ > $ g ⊢ b ∈ nat ⇒ A ⇒ A $ > $ g ⊢ rec n a b ∈ A $;
+
+theorem id {x: tm} (A: ty): $ ∅ ⊢ λ x . x ∈ A ⇒ A $;
+theorem S {x y w: tm} (A B C: ty): $ ∅ ⊢ λ x . λ y . λ w . x · w · (y · w) ∈ (A ⇒ B ⇒ C) ⇒ (A ⇒ B) ⇒ A ⇒ C $;
+theorem swap {x: tm} (A B: ty): $ ∅ ⊢ λ x . pair (snd x) (fst x) ∈ A × B ⇒ B × A $;
+theorem plus {x y n r: tm}: $ ∅ ⊢ λ x . λ y . rec x y (λ n . λ r . s r) ∈ nat ⇒ nat ⇒ nat $;
+theorem ctxy (f a: tm) (A B: ty): $ a : A , f : A ⇒ A ⇒ B ⊢ f · a · a ∈ B $;
+theorem holes {x y w: tm} (f: tm) (A: ty): $ f : nat ⇒ A ⊢ λ x . f · (rec x z (λ y . λ w . s w)) ∈ nat ⇒ A $;
+theorem big {x y: tm}: $ ∅ ⊢ (λ x . pair x (x · z)) · (λ y . s y) ∈ (nat ⇒ nat) × nat $;

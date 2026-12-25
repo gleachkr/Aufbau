@@ -1,0 +1,41 @@
+-- Terms with equality, and classical propositional logic by implications from
+-- a context, for `cc!` and `taut!` of `pass_lua_cc.lua`.
+delimiter $ ( $ $ ) $;
+provable sort wff;
+sort tm;
+term im (a b: wff): wff; infixr im: $->$ prec 25;
+term an (a b: wff): wff; infixl an: $/\$ prec 34;
+term or (a b: wff): wff; infixl or: $\/$ prec 30;
+term neg (a: wff): wff; prefix neg: $~$ prec 41;
+term tru: wff;
+term eq (a b: tm): wff; infixl eq: $=$ prec 50;
+term f (a: tm): tm;
+term g (a b: tm): tm;
+axiom ax_mp (a b: wff): $ a -> b $ > $ a $ > $ b $;
+axiom eq_refl (a: tm): $ a = a $;
+axiom eq_trans (a b c: tm): $ a = b $ > $ b = c $ > $ a = c $;
+axiom eq_sym (a b: tm): $ a = b $ > $ b = a $;
+axiom f_congr (a b: tm): $ a = b $ > $ f a = f b $;
+axiom g_congr (a b c d: tm): $ a = b $ > $ c = d $ > $ g a c = g b d $;
+-- A context is a conjunction of atoms and negated atoms, the last on the right.
+axiom done (a: wff): $ tru -> a $ > $ a $;
+axiom here (c l: wff): $ c /\ l -> l $;
+axiom there (c l a: wff): $ c -> a $ > $ c /\ l -> a $;
+axiom split (c l a: wff): $ c /\ l -> a $ > $ c /\ ~ l -> a $ > $ c -> a $;
+axiom neg_t (c a: wff): $ c -> a $ > $ c -> ~ ~ a $;
+axiom im_t (c a b: wff): $ c -> b $ > $ c -> (a -> b) $;
+axiom im_n (c a b: wff): $ c -> ~ a $ > $ c -> (a -> b) $;
+axiom im_f (c a b: wff): $ c -> a $ > $ c -> ~ b $ > $ c -> ~ (a -> b) $;
+axiom an_t (c a b: wff): $ c -> a $ > $ c -> b $ > $ c -> a /\ b $;
+axiom an_l (c a b: wff): $ c -> ~ a $ > $ c -> ~ (a /\ b) $;
+axiom an_r (c a b: wff): $ c -> ~ b $ > $ c -> ~ (a /\ b) $;
+axiom or_l (c a b: wff): $ c -> a $ > $ c -> a \/ b $;
+axiom or_r (c a b: wff): $ c -> b $ > $ c -> a \/ b $;
+axiom or_f (c a b: wff): $ c -> ~ a $ > $ c -> ~ b $ > $ c -> ~ (a \/ b) $;
+
+theorem loop (a: tm): $ f (f (f (f (f a)))) = a $ > $ f (f (f a)) = a $ > $ f a = a $;
+theorem nested (a b c d: tm): $ a = b $ > $ g b c = d $ > $ f d = c $ > $ g a (f (g a c)) = d $;
+theorem chain (x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 x32 x33 x34 x35 x36 x37 x38 x39: tm): $ x1 = x0 $ > $ x1 = x2 $ > $ x3 = x2 $ > $ x3 = x4 $ > $ x5 = x4 $ > $ x5 = x6 $ > $ x7 = x6 $ > $ x7 = x8 $ > $ x9 = x8 $ > $ x9 = x10 $ > $ x11 = x10 $ > $ x11 = x12 $ > $ x13 = x12 $ > $ x13 = x14 $ > $ x15 = x14 $ > $ x15 = x16 $ > $ x17 = x16 $ > $ x17 = x18 $ > $ x19 = x18 $ > $ x19 = x20 $ > $ x21 = x20 $ > $ x21 = x22 $ > $ x23 = x22 $ > $ x23 = x24 $ > $ x25 = x24 $ > $ x25 = x26 $ > $ x27 = x26 $ > $ x27 = x28 $ > $ x29 = x28 $ > $ x29 = x30 $ > $ x31 = x30 $ > $ x31 = x32 $ > $ x33 = x32 $ > $ x33 = x34 $ > $ x35 = x34 $ > $ x35 = x36 $ > $ x37 = x36 $ > $ x37 = x38 $ > $ x39 = x38 $ > $ g x0 (f x39) = g x39 (f x0) $;
+theorem peirce (p q: wff): $ ((p -> q) -> p) -> p $;
+theorem contra (p q: wff): $ (~ q -> ~ p) -> (p -> q) /\ (p \/ ~ p) $;
+theorem pigeons2 (p00 p01 p10 p11 p20 p21: wff): $ (p00 \/ p01) /\ (p10 \/ p11) /\ (p20 \/ p21) -> (p10 /\ p00) \/ (p20 /\ p00) \/ (p20 /\ p10) \/ (p11 /\ p01) \/ (p21 /\ p01) \/ (p21 /\ p11) $;

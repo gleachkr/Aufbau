@@ -32,6 +32,7 @@ const ExprId = expr_mod.ExprId;
 const TheoremContext = expr_mod.TheoremContext;
 const BindingValidation = @import("../../binding_validation.zig");
 const FreshSelect = @import("../../compiler/fresh_select.zig");
+const TemplateExpr = @import("../../rules.zig").TemplateExpr;
 const TermDecl = @import("../../env.zig").TermDecl;
 const RuleDecl = @import("../../env.zig").RuleDecl;
 const SurfaceExpr = @import("../../surface_expr.zig");
@@ -57,6 +58,8 @@ pub const max_memory = 128 * 1024 * 1024;
 const work_interval = 1000;
 /// What a call of a host function costs, in instructions.
 const call_cost = 50;
+/// What `replace` costs for each part of the term, in instructions.
+const replace_cost = 10;
 /// The Lua instructions the function of an index may take for one rule or
 /// fact. They are no call's work: which call they fall to is chance.
 const index_work = 1_000_000;
@@ -761,6 +764,7 @@ fn setUp(self: *Host) !void {
         .{ "pairs", pairs },
         .{ "parse", parse },
         .{ "print", print },
+        .{ "replace", replace },
         .{ "rule_index", makeIndex(.rules) },
         .{ "statement", statementOf },
         .{ "tactic", define },
@@ -1177,7 +1181,34 @@ fn depends(self: *Host) !c_int {
 }
 
 fn depsOf(site: *const tactic.Site, expr: ExprId) !u55 {
+    const theorem = site.theorem;
+    // With the parts known `exprInfo` need not go down into them.
+    const parts = try partsFirst(theorem, expr, &theorem.expr_deps_cache);
+    defer theorem.allocator.free(parts);
+    for (parts) |part| _ = try BindingValidation.exprInfo(site.context.env, theorem, part);
     return (try BindingValidation.exprInfo(site.context.env, site.theorem, expr)).deps;
+}
+
+/// The applications in `expr` that are no keys of `known`, each after its
+/// parts. A script can make terms that are deeper than the stack.
+fn partsFirst(theorem: *const TheoremContext, expr: ExprId, known: anytype) ![]ExprId {
+    var found: std.AutoArrayHashMapUnmanaged(ExprId, void) = .empty;
+    defer found.deinit(theorem.allocator);
+    if (isPart(theorem, expr, known)) try found.put(theorem.allocator, expr, {});
+    var at: usize = 0;
+    while (at < found.count()) : (at += 1) {
+        for (theorem.interner.node(found.keys()[at]).app.args) |arg| {
+            if (isPart(theorem, arg, known)) try found.put(theorem.allocator, arg, {});
+        }
+    }
+    const parts = try theorem.allocator.dupe(ExprId, found.keys());
+    // Terms are numbered from their parts up.
+    std.mem.sortUnstable(ExprId, parts, {}, std.sort.asc(ExprId));
+    return parts;
+}
+
+fn isPart(theorem: *const TheoremContext, expr: ExprId, known: anytype) bool {
+    return theorem.interner.node(expr).* == .app and !known.contains(expr);
 }
 
 /// `fresh("nat", t, ..)`: a variable of the sort's `@vars` that none of the
@@ -1201,6 +1232,45 @@ fn fresh(self: *Host) !c_int {
         else => return err,
     };
     self.pushTerm(chosen.expr_id);
+    return 1;
+}
+
+/// `replace(t, a, b)`: `t` with `b` in place of each `a`. Where `t` binds a
+/// variable that `a` mentions, what looks like `a` is not, and stays. Nil
+/// when it binds one that `b` mentions around an `a`.
+fn replace(self: *Host) !c_int {
+    const site = try self.callSite();
+    const in = try self.termAt(1, "what to replace in");
+    const from = try self.termAt(2, "what to replace");
+    const to = try self.termAt(3, "what to put there");
+    const sort = try self.sortOf(from);
+    if (!std.mem.eql(u8, sort, try self.sortOf(to))) {
+        return self.wrong("a term of sort {s} cannot be replaced with one of sort {s}", .{ sort, try self.sortOf(to) });
+    }
+    const from_deps = try depsOf(site, from);
+    const to_deps = try depsOf(site, to);
+    // Null: it would capture.
+    var done: std.AutoHashMapUnmanaged(ExprId, ?ExprId) = .empty;
+    try done.put(self.work, from, to);
+    const theorem = site.theorem;
+    for (try partsFirst(theorem, in, &done)) |part| {
+        try self.spend(replace_cost);
+        const app = theorem.interner.node(part).app;
+        const decl: *const TermDecl = &site.context.env.terms.items[app.term_id];
+        const args = try theorem.allocator.dupe(ExprId, app.args);
+        const result: ?ExprId = for (args, app.args, decl.args) |*new, old, info| {
+            if (info.bound) continue;
+            var bound: u55 = 0;
+            for (app.args, decl.args) |variable, binder| {
+                if (binder.bound and binder.deps & info.deps != 0) bound |= try depsOf(site, variable);
+            }
+            if (bound & from_deps != 0) continue;
+            new.* = if (done.get(old)) |known| known orelse break null else old;
+            if (new.* != old and bound & to_deps != 0) break null;
+        } else try theorem.interner.internAppOwned(app.term_id, args);
+        try done.put(self.work, part, result);
+    }
+    self.pushTerm(if (done.get(in)) |known| known orelse return 0 else in);
     return 1;
 }
 
@@ -1411,7 +1481,8 @@ fn tryProof(self: *Host) !c_int {
 /// `goal`, if one is given, and `fact` is its first premise: a table of its
 /// premises, false for one that is not determined, with the variables that
 /// are under their names. Nothing when the rule does not fit, its conditions
-/// on variables included. Both are compared as they are written.
+/// on variables included. Both are compared as they are written, but for a
+/// hole in the goal or in a fact, which fits any part of the rule.
 fn match(self: *Host) !c_int {
     const l = self.lua;
     const site = try self.callSite();
@@ -1421,7 +1492,7 @@ fn match(self: *Host) !c_int {
     @memset(values, null);
     const top = c.lua_gettop(l);
     if (top >= 2 and c.lua_type(l, 2) != .nil) {
-        if (!site.theorem.matchTemplate(rule.concl, try self.termAt(2, "the goal"), values)) return 0;
+        if (!fits(site.theorem, rule.concl, try self.termAt(2, "the goal"), values)) return 0;
     }
     var at: c_int = 3;
     while (at <= top) : (at += 2) {
@@ -1430,7 +1501,7 @@ fn match(self: *Host) !c_int {
             return self.wrong("{s} has no such premise: it has {d}", .{ name, rule.hyps.len });
         }
         if (at == top) return self.wrong("premise {d} of {s} is given no fact", .{ place, name });
-        if (!site.theorem.matchTemplate(rule.hyps[place - 1], try self.termAt(at + 1, "a fact"), values)) return 0;
+        if (!fits(site.theorem, rule.hyps[place - 1], try self.termAt(at + 1, "a fact"), values)) return 0;
     }
     if (!try respectsBinding(self, rule, values)) return 0;
     c.lua_createtable(l, @intCast(rule.hyps.len), @intCast(values.len));
@@ -1442,6 +1513,28 @@ fn match(self: *Host) !c_int {
     }
     self.nameVariables(rule, values);
     return 1;
+}
+
+/// `TheoremContext.matchTemplate` with holes: a variable keeps one only
+/// until another place says what it is.
+fn fits(theorem: *const TheoremContext, template: TemplateExpr, expr: ExprId, values: []?ExprId) bool {
+    const node = theorem.interner.node(expr).*;
+    switch (template) {
+        .binder => |place| {
+            if (values[place]) |known| {
+                if (known == expr or node == .placeholder) return true;
+                if (theorem.interner.node(known).* != .placeholder) return false;
+            }
+            values[place] = expr;
+            return true;
+        },
+        .app => |app| {
+            if (node == .placeholder) return true;
+            if (node != .app or node.app.term_id != app.term_id) return false;
+            for (app.args, node.app.args) |part, arg| if (!fits(theorem, part, arg, values)) return false;
+            return true;
+        },
+    }
 }
 
 /// Whether the checker lets the variables of `rule` have `values`, as far

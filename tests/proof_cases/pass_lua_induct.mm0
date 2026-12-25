@@ -1,0 +1,113 @@
+-- Peano arithmetic in natural deduction, for the tactics of
+-- `pass_lua_induct.lua`.
+delimiter $ ( ) , $;
+provable sort wff;
+sort ctx;
+--| @vars k
+sort nat;
+term im (a b: wff): wff; infixr im: $→$ prec 25;
+term an (a b: wff): wff; infixr an: $∧$ prec 30;
+term eq (a b: nat): wff; infixl eq: $=$ prec 40;
+term all {x: nat} (p: wff x): wff; prefix all: $∀$ prec 41;
+term z: nat;
+term s (n: nat): nat;
+term add (a b: nat): nat; infixl add: $+$ prec 50;
+term mul (a b: nat): nat; infixl mul: $*$ prec 60;
+def two: nat = $ s (s z) $;
+def dbl (a: nat): nat = $ a + a $;
+term sb {x: nat} (t: nat x) (p: wff x): wff;
+term sbn {x: nat} (t: nat x) (a: nat x): nat;
+term iff (a b: wff): wff; infixr iff: $↔$ prec 20;
+term eqn (a b: nat): wff;
+term emp: ctx; notation emp: ctx = ($∅$:max);
+term ctx_eq (g h: ctx): wff;
+term hyp (a: wff): ctx; coercion hyp: wff > ctx;
+--| @acui ctx_assoc ctx_comm emp ctx_idem
+term join (g h: ctx): ctx; infixl join: $,$ prec 5;
+--| @auto judgement a
+term nd (g: ctx) (a: wff): wff; infixl nd: $⊢$ prec 3;
+--| @relation wff iff iff_refl iff_trans iff_sym iff_mp
+axiom iff_refl (a: wff): $ a ↔ a $;
+axiom iff_trans (a b c: wff): $ a ↔ b $ > $ b ↔ c $ > $ a ↔ c $;
+axiom iff_sym (a b: wff): $ a ↔ b $ > $ b ↔ a $;
+axiom iff_mp (a b: wff): $ a ↔ b $ > $ a $ > $ b $;
+--| @relation ctx ctx_eq ctx_refl ctx_trans ctx_sym _
+axiom ctx_refl (g: ctx): $ ctx_eq g g $;
+axiom ctx_trans (g h i: ctx): $ ctx_eq g h $ > $ ctx_eq h i $ > $ ctx_eq g i $;
+axiom ctx_sym (g h: ctx): $ ctx_eq g h $ > $ ctx_eq h g $;
+axiom ctx_assoc (g h i: ctx): $ ctx_eq ((g , h) , i) (g , (h , i)) $;
+axiom ctx_comm (g h: ctx): $ ctx_eq (g , h) (h , g) $;
+axiom ctx_idem (g: ctx): $ ctx_eq (g , g) g $;
+axiom ctx_unit (g: ctx): $ ctx_eq (∅ , g) g $;
+--| @congr
+axiom join_congr (g h i j: ctx): $ ctx_eq g h $ > $ ctx_eq i j $ > $ ctx_eq (g , i) (h , j) $;
+--| @congr
+axiom hyp_congr (a b: wff): $ a ↔ b $ > $ ctx_eq (hyp a) (hyp b) $;
+--| @congr
+axiom nd_congr (g h: ctx) (a b: wff): $ ctx_eq g h $ > $ a ↔ b $ > $ (g ⊢ a) ↔ (h ⊢ b) $;
+axiom ax (g: ctx) (a: wff): $ g , a ⊢ a $;
+axiom weak (g h: ctx) (a: wff): $ g ⊢ a $ > $ g , h ⊢ a $;
+axiom im_i (g: ctx) (a b: wff): $ g , a ⊢ b $ > $ g ⊢ a → b $;
+axiom im_e (g: ctx) (a b: wff): $ g ⊢ a → b $ > $ g ⊢ a $ > $ g ⊢ b $;
+axiom an_i (g: ctx) (a b: wff): $ g ⊢ a $ > $ g ⊢ b $ > $ g ⊢ a ∧ b $;
+axiom rfl (g: ctx) (a: nat): $ g ⊢ a = a $;
+axiom symm (g: ctx) (a b: nat): $ g ⊢ a = b $ > $ g ⊢ b = a $;
+axiom trans (g: ctx) (a b c: nat): $ g ⊢ a = b $ > $ g ⊢ b = c $ > $ g ⊢ a = c $;
+axiom s_cong (g: ctx) (a b: nat): $ g ⊢ a = b $ > $ g ⊢ s a = s b $;
+axiom add_cong (g: ctx) (a b c d: nat): $ g ⊢ a = b $ > $ g ⊢ c = d $ > $ g ⊢ a + c = b + d $;
+axiom mul_cong (g: ctx) (a b c d: nat): $ g ⊢ a = b $ > $ g ⊢ c = d $ > $ g ⊢ a * c = b * d $;
+axiom add_z (g: ctx) (a: nat): $ g ⊢ a + z = a $;
+axiom add_s (g: ctx) (a b: nat): $ g ⊢ a + s b = s (a + b) $;
+axiom mul_z (g: ctx) (a: nat): $ g ⊢ a * z = z $;
+axiom mul_s (g: ctx) (a b: nat): $ g ⊢ a * s b = a * b + a $;
+--| @relation nat eqn eqn_refl eqn_trans eqn_sym _
+axiom eqn_refl (a: nat): $ eqn a a $;
+axiom eqn_trans (a b c: nat): $ eqn a b $ > $ eqn b c $ > $ eqn a c $;
+axiom eqn_sym (a b: nat): $ eqn a b $ > $ eqn b a $;
+--| @congr
+axiom eq_congr (a b c d: nat): $ eqn a b $ > $ eqn c d $ > $ (a = c) ↔ (b = d) $;
+--| @congr
+axiom s_congr (a b: nat): $ eqn a b $ > $ eqn (s a) (s b) $;
+--| @congr
+axiom im_congr (a b c d: wff): $ a ↔ b $ > $ c ↔ d $ > $ (a → c) ↔ (b → d) $;
+--| @congr
+axiom an_congr (a b c d: wff): $ a ↔ b $ > $ c ↔ d $ > $ (a ∧ c) ↔ (b ∧ d) $;
+--| @congr
+axiom all_congr {x: nat} (a b: wff x): $ a ↔ b $ > $ ∀ x a ↔ ∀ x b $;
+--| @rewrite
+axiom sb_no {x: nat} (t: nat x) (p: wff): $ sb x t p ↔ p $;
+--| @rewrite
+axiom sb_all {x y: nat} (t: nat x) (p: wff x y): $ sb x t (∀ y p) ↔ ∀ y (sb x t p) $;
+--| @rewrite
+axiom sb_im {x: nat} (t: nat x) (p q: wff x): $ sb x t (p → q) ↔ (sb x t p → sb x t q) $;
+--| @rewrite
+axiom sb_an {x: nat} (t: nat x) (p q: wff x): $ sb x t (p ∧ q) ↔ (sb x t p ∧ sb x t q) $;
+--| @rewrite
+axiom sb_eq {x: nat} (t: nat x) (a b: nat x): $ sb x t (a = b) ↔ (sbn x t a = sbn x t b) $;
+--| @rewrite
+axiom sbn_var {x: nat} (t: nat x): $ eqn (sbn x t x) t $;
+--| @rewrite
+axiom sbn_no {x: nat} (t: nat x) (a: nat): $ eqn (sbn x t a) a $;
+--| @rewrite
+axiom sbn_s {x: nat} (t: nat x) (a: nat x): $ eqn (sbn x t (s a)) (s (sbn x t a)) $;
+--| @congr
+axiom add_congr (a b c d: nat): $ eqn a b $ > $ eqn c d $ > $ eqn (a + c) (b + d) $;
+--| @rewrite
+axiom sbn_add {x: nat} (t: nat x) (a b: nat x): $ eqn (sbn x t (a + b)) (sbn x t a + sbn x t b) $;
+--| @congr
+axiom mul_congr (a b c d: nat): $ eqn a b $ > $ eqn c d $ > $ eqn (a * c) (b * d) $;
+--| @rewrite
+axiom sbn_mul {x: nat} (t: nat x) (a b: nat x): $ eqn (sbn x t (a * b)) (sbn x t a * sbn x t b) $;
+axiom ind (g: ctx) {x: nat} (p: wff x) (t: nat):
+  $ g ⊢ sb x z p $ > $ g , p ⊢ sb x (s x) p $ > $ g ⊢ sb x t p $;
+axiom all_i (g: ctx) {x: nat} (p: wff x): $ g ⊢ p $ > $ g ⊢ ∀ x p $;
+
+theorem z_add (g: ctx) (a: nat): $ g ⊢ z + a = a $;
+theorem s_add (g: ctx) (a b: nat): $ g ⊢ s a + b = s (a + b) $;
+theorem add_comm (g: ctx) (a b: nat): $ g ⊢ a + b = b + a $;
+theorem add_assoc (g: ctx) (a b c: nat): $ g ⊢ (a + b) + c = a + (b + c) $;
+theorem z_mul (g: ctx) (a: nat): $ g ⊢ z * a = z $;
+theorem distr (g: ctx) (a b c: nat): $ g ⊢ a * (b + c) = a * b + a * c $;
+theorem mul_assoc (g: ctx) (a b c: nat): $ g ⊢ (a * b) * c = a * (b * c) $;
+theorem two_dbl (g: ctx) (a: nat): $ g ⊢ a * two = dbl a $;
+theorem under {x: nat} (g: ctx) (a: nat) (h: $ g ⊢ a = z $): $ g ⊢ ∀ x (x + a = x) $;

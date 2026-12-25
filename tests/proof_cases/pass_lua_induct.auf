@@ -1,0 +1,35 @@
+z_add
+-----
+l1: $ g ⊢ z + a = a $ by induct! (at := $ a $)
+
+s_add
+-----
+l1: $ g ⊢ s a + b = s (a + b) $ by induct! (at := $ b $)
+
+add_comm
+--------
+l1: $ g ⊢ a + b = b + a $ by induct! (at := $ b $)
+
+add_assoc
+---------
+l1: $ g ⊢ (a + b) + c = a + (b + c) $ by induct! (at := $ c $)
+
+z_mul
+-----
+l1: $ g ⊢ z * a = z $ by induct! (at := $ a $) [auto!, simp!]
+
+distr
+-----
+l1: $ g ⊢ a * (b + c) = a * b + a * c $ by induct! (at := $ c $)
+
+mul_assoc
+---------
+l1: $ g ⊢ (a * b) * c = a * (b * c) $ by induct! (at := $ c $) [auto! (depth: 1), simp!]
+
+two_dbl
+-------
+l1: $ g ⊢ a * two = dbl a $ by simp!
+
+under
+-----
+l1: $ g ⊢ ∀ x (x + a = x) $ by all_i [first! [ax [], simp! [#1]]]

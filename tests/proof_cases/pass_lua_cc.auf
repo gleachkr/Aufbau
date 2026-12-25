@@ -1,0 +1,23 @@
+loop
+----
+l: $ f a = a $ by cc!
+
+nested
+------
+l: $ g a (f (g a c)) = d $ by cc!
+
+chain
+-----
+l: $ g x0 (f x39) = g x39 (f x0) $ by cc!
+
+peirce
+------
+l: $ ((p -> q) -> p) -> p $ by taut!
+
+contra
+------
+l: $ (~ q -> ~ p) -> (p -> q) /\ (p \/ ~ p) $ by taut!
+
+pigeons2
+--------
+l: $ (p00 \/ p01) /\ (p10 \/ p11) /\ (p20 \/ p21) -> (p10 /\ p00) \/ (p20 /\ p00) \/ (p20 /\ p10) \/ (p11 /\ p01) \/ (p21 /\ p01) \/ (p21 /\ p11) $ by taut!

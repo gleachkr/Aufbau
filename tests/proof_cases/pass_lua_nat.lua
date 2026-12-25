@@ -119,14 +119,6 @@ end)
 
 -- induct! (at := $ n $) [base, step]
 
-local function replace(t, a, b)
-  if t == a then return b end
-  if not t.head then return t end
-  local args = {}
-  for i = 1, #t do args[i] = replace(t[i], a, b) end
-  return term[t.head](table.unpack(args))
-end
-
 tactic("induct", function(goal)
   local at = given "at" or fail "say what the induction is on: induct! (at := $ n $)"
   local z = fresh("nat", goal) or fail "no variable is left for the induction"

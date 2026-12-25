@@ -1,0 +1,28 @@
+mono
+----
+l1: $ ∀ x (P x → Q x) , ∀ x P x ==> ∀ x Q x $ by fo!
+
+drinker
+----
+l1: $ _ ==> ∃ x (P x → ∀ y P y) $ by fo!
+
+perm
+----
+l1: $ ∃ x ∀ y R x y ==> ∀ y ∃ x R x y $ by fo!
+
+fchain
+----
+l1: $ P c , ∀ x (P x → P (f x)) ==> P (f (f (f (f c)))) $ by fo!
+
+pel24ish
+----
+l1: $ ∀ x (P x → ∃ y (R x y ∧ Q y)) , ∀ x ∀ y (R x y → R y x) , ∃ z P z ==> ∃ x (Q x ∧ ∃ y R x y) $ by fo!
+
+dbl
+----
+l1: $ _ ==> (∃ x P x → ∃ x Q x) → ∃ x (P x → Q x) $ by fo!
+
+barber
+----
+l1: $ ∃ x ∀ y ((R x y → ¬ R y y) ∧ (¬ R y y → R x y)) ==> _ $ by fo!
+

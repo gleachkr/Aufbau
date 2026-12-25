@@ -1,0 +1,52 @@
+-- Polynomials with binary numerals, for `ring!` of `pass_lua_ring.lua`.
+delimiter $ ( ) $;
+provable sort wff;
+sort nat;
+term eq (a b: nat): wff; infixl eq: $=$ prec 50;
+term zero: nat; prefix zero: $0$ prec max;
+term one: nat; prefix one: $1$ prec max;
+term add (a b: nat): nat; infixl add: $+$ prec 64;
+term mul (a b: nat): nat; infixl mul: $*$ prec 65;
+term b0 (a: nat): nat;
+term b1 (a: nat): nat;
+term f (a: nat): nat;
+def sq (a: nat): nat = $ a * a $;
+axiom eq_refl (a: nat): $ a = a $;
+axiom eq_trans (a b c: nat): $ a = b $ > $ b = c $ > $ a = c $;
+axiom eq_sym (a b: nat): $ a = b $ > $ b = a $;
+-- Numerals: 0, b0, b1. The successor is written 1 + n.
+axiom suc_z: $ 1 + 0 = b1 0 $;
+axiom suc_0 (a: nat): $ 1 + b0 a = b1 a $;
+axiom suc_1 (a c: nat): $ 1 + a = c $ > $ 1 + b1 a = b0 c $;
+axiom add_z (a: nat): $ 0 + a = a $;
+axiom add_n (a: nat): $ a + 0 = a $;
+axiom add_00 (a b c: nat): $ a + b = c $ > $ b0 a + b0 b = b0 c $;
+axiom add_01 (a b c: nat): $ a + b = c $ > $ b0 a + b1 b = b1 c $;
+axiom add_10 (a b c: nat): $ a + b = c $ > $ b1 a + b0 b = b1 c $;
+axiom add_11 (a b c d: nat): $ a + b = c $ > $ 1 + c = d $ > $ b1 a + b1 b = b0 d $;
+axiom mul_z (b: nat): $ 0 * b = 0 $;
+axiom mul_0 (a b c: nat): $ a * b = c $ > $ b0 a * b = b0 c $;
+axiom mul_1 (a b c d: nat): $ a * b = c $ > $ b0 c + b = d $ > $ b1 a * b = d $;
+-- Sums in normal form: 0, or c * m + p for a numeral c and a product m, which
+-- is 1 or x * m.
+axiom padd_lt (t p q r: nat): $ p + q = r $ > $ (t + p) + q = t + r $;
+axiom padd_gt (t p q r: nat): $ p + q = r $ > $ p + (t + q) = t + r $;
+axiom padd_eq (c d e m p q r: nat): $ c + d = e $ > $ p + q = r $ > $ (c * m + p) + (d * m + q) = e * m + r $;
+axiom mm_1 (m: nat): $ 1 * m = m $;
+axiom mm_l (x m n r: nat): $ m * n = r $ > $ (x * m) * n = x * r $;
+axiom mm_r (x m n r: nat): $ m * n = r $ > $ m * (x * n) = x * r $;
+axiom tm_0 (t: nat): $ t * 0 = 0 $;
+axiom tm (c d e m n k q r: nat): $ c * d = e $ > $ m * n = k $ > $ (c * m) * q = r $ > $ (c * m) * (d * n + q) = e * k + r $;
+axiom pmul (t p q r s u: nat): $ t * q = r $ > $ p * q = s $ > $ r + s = u $ > $ (t + p) * q = u $;
+axiom ev_add (a a2 b b2 c: nat): $ a = a2 $ > $ b = b2 $ > $ a2 + b2 = c $ > $ a + b = c $;
+axiom ev_mul (a a2 b b2 c: nat): $ a = a2 $ > $ b = b2 $ > $ a2 * b2 = c $ > $ a * b = c $;
+axiom atom (x: nat): $ x = b1 0 * (x * 1) + 0 $;
+axiom num (n: nat): $ n = n * 1 + 0 $;
+axiom num1: $ 1 = b1 0 * 1 + 0 $;
+
+theorem square (x y: nat): $ (x + y) * (x + y) = x * x + b0 (b1 0) * x * y + y * y $;
+theorem cube (x y z: nat): $ (x + y + z) * (x + y + z) * (x + y + z) = (z + y + x) * (y + x + z) * (z + x + y) $;
+theorem atoms (x y: nat): $ (f x + b1 (b1 0)) * (y + f x) = f x * y + b1 (b1 0) * y + f x * f x + (1 + 1 + 1) * f x $;
+theorem unfolds (x y: nat): $ sq (x + y) = sq x + sq y + b0 (b1 0) * (x * y) $;
+theorem fourth (x y z: nat):
+  $ (x + y + z + 1) * (x + y + z + 1) * (x + y + z + 1) * (x + y + z + 1) = (1 + z + y + x) * (1 + z + y + x) * (1 + z + y + x) * (1 + z + y + x) $;

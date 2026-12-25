@@ -628,6 +628,45 @@ test "a rule's statement can be read, and what variables a term may mention" {
     , "t! [l1, #h]");
 }
 
+test "a hole in a goal fits any part of a rule" {
+    try tactics.require("lua");
+    try expectProof(
+        \\local a = goal[2]
+        \\local h = hole "wff"
+        \\-- `an_i` concludes a /\ b.
+        \\local m = match("an_i", term.an(a, h))
+        \\assert(m.a == a and m.b == h and match("an_i", h)[1] == false)
+        \\-- What another place says is kept, whichever comes first.
+        \\m = match("mp", h, 1, term.im(a, a))
+        \\assert(m.a == a and m.b == a and match("mp", a, 1, term.im(a, h)).b == a)
+        \\assert(match("mp", goal, 1, term.im(h, a)) == nil)
+        \\return rule.an_i { cited[1], cited[2] }
+    , "t! [l1, #h]");
+}
+
+test "replace leaves what is bound alone, and does not capture" {
+    try tactics.require("lua");
+    try expectProof(
+        \\local a = goal[2]
+        \\local x, y = parse "u", parse "v"
+        \\local px, py = term.P(x), term.P(y)
+        \\assert(replace(goal, a, px) == term.an(replace(goal[1], a, px), px))
+        \\assert(replace(term.im(px, py), x, y) == term.im(py, py) and replace(x, x, y) == y and replace(px, y, x) == px)
+        \\-- x is not free in A. x P x, nor P x a part of it.
+        \\local both = term.im(px, term.all(x, px))
+        \\assert(replace(both, x, y) == term.im(py, term.all(x, px)))
+        \\assert(replace(both, px, a) == term.im(a, term.all(x, px)))
+        \\assert(replace(term.all(x, py), y, x) == nil and replace(term.all(x, a), a, px) == nil)
+        \\assert(replace(term.all(x, py), a, px) == term.all(x, py))
+        \\-- However deep the term is.
+        \\local deep, other = px, py
+        \\for _ = 1, 200000 do deep, other = term.im(a, deep), term.im(a, other) end
+        \\assert(replace(deep, x, y) == other and depends(deep, x) and not depends(deep, y))
+        \\return rule.an_i { cited[1], cited[2] }
+    , "t! [l1, #h]");
+    try expectBroken("return replace(goal, goal, parse \"u\")", "t.lua:2: a term of sort wff cannot be replaced with one of sort nat");
+}
+
 test "the text functions" {
     try tactics.require("lua");
     try expectProof(

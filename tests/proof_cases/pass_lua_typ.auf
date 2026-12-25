@@ -1,0 +1,28 @@
+id
+---
+l1: $ ∅ ⊢ λ x . x ∈ A ⇒ A $ by typ!
+
+S
+---
+l1: $ ∅ ⊢ λ x . λ y . λ w . x · w · (y · w) ∈ (A ⇒ B ⇒ C) ⇒ (A ⇒ B) ⇒ A ⇒ C $ by typ!
+
+swap
+----
+l1: $ ∅ ⊢ λ x . pair (snd x) (fst x) ∈ A × B ⇒ B × A $ by typ!
+
+plus
+----
+l1: $ ∅ ⊢ λ x . λ y . rec x y (λ n . λ r . s r) ∈ _ $ by typ!
+
+ctxy
+----
+l1: $ f : A ⇒ A ⇒ B , a : A ⊢ f · a · a ∈ _ $ by typ!
+
+holes
+-----
+l1: $ f : nat ⇒ A ⊢ λ x . f · (rec x z (λ y . λ w . s w)) ∈ _ ⇒ _ $ by typ!
+
+big
+---
+l1: $ ∅ ⊢ (λ x . pair x (x · z)) · (λ y . s y) ∈ _ $ by typ!
+

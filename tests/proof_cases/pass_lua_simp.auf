@@ -1,0 +1,27 @@
+beta
+----
+l: $ (\ x (\ y x)) @ a @ b = a $ by simp!
+
+skk
+---
+l: $ S @ K @ K @ a = a $ by simp!
+
+capture
+-------
+l: $ \ y ((\ x (\ y (x @ y))) @ y) = \ y (\ x (y @ x)) $ by simp!
+
+fact
+----
+l: $ A. x (a @ x = b) $ by simp! [#1]
+
+both
+----
+l: $ A. x (fst (pair (a @ x) x) = (\ x (b @ x)) @ x) $ by simp! [#1]
+
+schematic
+---------
+l: $ (\ x (\ y (t @ y))) @ b = \ y (sb x b t @ y) $ by simp!
+
+constant
+--------
+l: $ (\ x (\ y (t @ y))) @ b = \ y (t @ y) $ by simp!

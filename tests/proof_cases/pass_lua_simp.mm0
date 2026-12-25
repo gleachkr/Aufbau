@@ -1,0 +1,56 @@
+-- A lambda calculus with pairs, for `simp!` of `pass_lua_simp.lua`. The rules
+-- it rewrites with are those named `simp_..`.
+delimiter $ ( $ $ ) $;
+provable sort wff;
+--| @vars z1 z2 z3 z4
+sort tm;
+term im (a b: wff): wff; infixr im: $->$ prec 25;
+term iff (a b: wff): wff; infixl iff: $<->$ prec 20;
+term all {x: tm} (p: wff x): wff; prefix all: $A.$ prec 41;
+term eq (a b: tm): wff; infixl eq: $=$ prec 50;
+term lam {x: tm} (t: tm x): tm; prefix lam: $\$ prec 71;
+term app (a b: tm): tm; infixl app: $@$ prec 70;
+term pair (a b: tm): tm;
+term fst (a: tm): tm;
+term snd (a: tm): tm;
+term sb {x: tm} (a: tm x) (t: tm x): tm;
+def K {.x .y: tm}: tm = $ \ x (\ y x) $;
+def S {.x .y .z: tm}: tm = $ \ x (\ y (\ z (x @ z @ (y @ z)))) $;
+
+axiom iff_refl (a: wff): $ a <-> a $;
+axiom iff_trans (a b c: wff): $ a <-> b $ > $ b <-> c $ > $ a <-> c $;
+axiom iff_sym (a b: wff): $ a <-> b $ > $ b <-> a $;
+axiom iff_mp (a b: wff): $ a <-> b $ > $ a $ > $ b $;
+axiom eq_refl (a: tm): $ a = a $;
+axiom eq_trans (a b c: tm): $ a = b $ > $ b = c $ > $ a = c $;
+axiom eq_sym (a b: tm): $ a = b $ > $ b = a $;
+
+axiom im_congr (a b c d: wff): $ a <-> b $ > $ c <-> d $ > $ (a -> c) <-> (b -> d) $;
+axiom all_congr {x: tm} (p q: wff x): $ p <-> q $ > $ A. x p <-> A. x q $;
+axiom eq_congr (a b c d: tm): $ a = b $ > $ c = d $ > $ (a = c) <-> (b = d) $;
+axiom lam_congr {x: tm} (s t: tm x): $ s = t $ > $ \ x s = \ x t $;
+axiom app_congr (a b c d: tm): $ a = b $ > $ c = d $ > $ a @ c = b @ d $;
+axiom pair_congr (a b c d: tm): $ a = b $ > $ c = d $ > $ pair a c = pair b d $;
+axiom fst_congr (a b: tm): $ a = b $ > $ fst a = fst b $;
+axiom snd_congr (a b: tm): $ a = b $ > $ snd a = snd b $;
+axiom sb_congr {x: tm} (a b s t: tm x): $ a = b $ > $ s = t $ > $ sb x a s = sb x b t $;
+
+axiom simp_beta {x: tm} (a t: tm x): $ (\ x t) @ a = sb x a t $;
+axiom simp_fst (a b: tm): $ fst (pair a b) = a $;
+axiom simp_snd (a b: tm): $ snd (pair a b) = b $;
+axiom simp_sb_var {x: tm} (a: tm x): $ sb x a x = a $;
+axiom simp_sb_const {x: tm} (a: tm x) (t: tm): $ sb x a t = t $;
+axiom simp_sb_app {x: tm} (a s t: tm x): $ sb x a (s @ t) = sb x a s @ sb x a t $;
+axiom simp_sb_pair {x: tm} (a s t: tm x): $ sb x a (pair s t) = pair (sb x a s) (sb x a t) $;
+axiom simp_sb_fst {x: tm} (a s: tm x): $ sb x a (fst s) = fst (sb x a s) $;
+axiom simp_sb_snd {x: tm} (a s: tm x): $ sb x a (snd s) = snd (sb x a s) $;
+axiom simp_sb_lam {x y: tm} (a: tm x) (t: tm x y): $ sb x a (\ y t) = \ y (sb x a t) $;
+axiom alpha {y z: tm} (t: tm y): $ \ y t = \ z (sb y z t) $;
+
+theorem beta {x y: tm} (a b: tm): $ (\ x (\ y x)) @ a @ b = a $;
+theorem skk (a: tm): $ S @ K @ K @ a = a $;
+theorem capture {x y: tm}: $ \ y ((\ x (\ y (x @ y))) @ y) = \ y (\ x (y @ x)) $;
+theorem fact {x y: tm} (a: tm x) (b: tm): $ A. x (fst (pair ((\ y (y @ x)) @ a) b) = b) $ > $ A. x (a @ x = b) $;
+theorem both {x: tm} (a b: tm): $ A. x (a @ x = b @ x) $ > $ A. x (fst (pair (a @ x) x) = (\ x (b @ x)) @ x) $;
+theorem schematic {x y: tm} (t: tm x) (b: tm): $ (\ x (\ y (t @ y))) @ b = \ y (sb x b t @ y) $;
+theorem constant {x y: tm} (t b: tm): $ (\ x (\ y (t @ y))) @ b = \ y (t @ y) $;
