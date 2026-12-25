@@ -5,6 +5,7 @@ const timer = @import("./timer.zig");
 const apply_mod = @import("./apply.zig");
 const session_mod = @import("./session.zig");
 const TheoremContext = @import("../expr.zig").TheoremContext;
+const WorkBudget = @import("../expr.zig").WorkBudget;
 const ProofScript = @import("../proof_script.zig");
 const RuleApplication = ProofScript.RuleApplication;
 const Span = ProofScript.Span;
@@ -95,8 +96,8 @@ pub fn suggestionsAtSourceOffset(
     // allocates meanwhile, the proof's math, is the call's own.
     const parser_allocator = fixture.theory.parser.swapAllocator(work);
     defer _ = fixture.theory.parser.swapAllocator(parser_allocator);
-    var sink = DiagnosticSink.init(mm0_src, proof_src);
-    var compiler = CompilerContext.init(mm0_src, proof_src, .none, &sink);
+    const sink: *DiagnosticSink = try .create(work, mm0_src, proof_src);
+    var compiler = CompilerContext.init(mm0_src, proof_src, .none, sink);
     // A result is checked in the whole line, where another placeholder may
     // still stand: the checker admits it as the goal it fills.
     compiler.allow_search_placeholders = true;
@@ -447,18 +448,23 @@ fn boundGoal(walk: *Check.LineWalk, goal: Goal) !Goal {
 pub const SearchBudget = struct {
     compiler: *CompilerContext,
     budget: ?types.GlobalBudget,
+    outer: ?WorkBudget,
 
     /// In place: `compiler.work_budget` points into `self`.
     pub fn init(self: *SearchBudget, compiler: *CompilerContext, limit: ?u64) void {
         self.* = .{
             .compiler = compiler,
             .budget = if (limit) |l| types.GlobalBudget.init(l) else null,
+            .outer = compiler.work_budget,
         };
-        if (self.budget) |*budget| compiler.work_budget = budget.workBudget();
+        if (self.budget) |*budget| {
+            budget.within = self.outer;
+            compiler.work_budget = budget.workBudget();
+        }
     }
 
     pub fn deinit(self: *SearchBudget) void {
-        self.compiler.work_budget = null;
+        self.compiler.work_budget = self.outer;
     }
 
     pub fn get(self: *SearchBudget) ?*types.GlobalBudget {

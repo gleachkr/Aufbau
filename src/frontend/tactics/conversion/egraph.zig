@@ -42,6 +42,8 @@
 const std = @import("std");
 const ArenaAllocator = @import("../../arena_allocator.zig").ArenaAllocator;
 const TemplateExpr = @import("../../rules.zig").TemplateExpr;
+const expr_mod = @import("../../expr.zig");
+const types = @import("../../tactic/types.zig");
 
 const alpha_mod = @import("egraph/alpha.zig");
 const explain_mod = @import("egraph/explain.zig");
@@ -2334,6 +2336,8 @@ pub const EGraph = struct {
                 }
             }
 
+            expr_mod.work_ticks_core +%= self.nodes.items.len * types.conversion_node_weight +
+                (opts.ac_iter_step_budget - iter_steps) * types.conversion_step_weight;
             var avoid_cache: AvoidCache = .{};
             for (matches.items) |m| {
                 switch (try self.applyMatch(

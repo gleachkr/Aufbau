@@ -50,6 +50,19 @@ pub const DiagnosticSink = struct {
         };
     }
 
+    /// `init` on `allocator`: a sink is some 400 KB, too much for the stack
+    /// of a check that is part of a search or a tactic.
+    pub fn create(
+        allocator: std.mem.Allocator,
+        source: []const u8,
+        proof_source: ?[]const u8,
+    ) !*DiagnosticSink {
+        const self = try allocator.create(DiagnosticSink);
+        // Not by `init`, whose result would be on the stack first.
+        self.* = .{ .source = source, .proof_source = proof_source, .last_diagnostic = null };
+        return self;
+    }
+
     pub fn clear(self: *DiagnosticSink) void {
         self.reported_texts.len = 0;
         self.last_texts.len = 0;

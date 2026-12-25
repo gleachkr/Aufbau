@@ -234,8 +234,8 @@ pub const SearchGuards = struct {
     /// record. On wasm a recursion too deep is a trap that kills the
     /// instance. A proof the run takes from memory counts with the depth
     /// of its record. The checker checks a nested application recursively
-    /// too and has a limit of its own, which natively comes first, at some
-    /// hundreds of steps: a proof it refuses for its nesting stops the run
+    /// too and has a limit of its own, which comes first, at some hundreds of
+    /// steps (in wasm some 200, `check_stack_guard_bytes`): a proof it refuses for its nesting stops the run
     /// the same way. Sized far above what real proofs reach: the deepest
     /// branch of the Pelletier battery's searches nests 27 goals.
     nesting: usize = 512,
@@ -457,6 +457,12 @@ pub const forward_shape_weight: u64 = 6;
 /// bindings, which mostly finds it ground, and reading a member of a bag.
 pub const core_resolve_weight: u64 = 7;
 pub const core_member_weight: u64 = 12;
+/// A round of `conversion?`: per node of its graph, and per step of matching
+/// a pattern to a bag. Within a factor of three for the conversions of the
+/// proof cases (low for those that fold, `@compute`). No limit of its own
+/// reads this, only that of a script which tries conversions.
+pub const conversion_node_weight: u64 = 3000;
+pub const conversion_step_weight: u64 = 25;
 
 /// The budget's cost unit: weighted ticks.
 pub fn weightedTicks(
@@ -504,6 +510,8 @@ pub const GlobalBudget = struct {
     exhausted: bool = false,
     /// `expr.work_ticks*` when `pause` was called; null while charging.
     paused_at: ?[4]u64 = null,
+    /// The budget of the work this is part of: spent, it ends this too.
+    within: ?expr_mod.WorkBudget = null,
 
     pub fn init(limit: u64) GlobalBudget {
         return .{
@@ -558,6 +566,10 @@ pub const GlobalBudget = struct {
             self.exhausted = true;
             return error.SearchBudgetExhausted;
         }
+        if (self.within) |outer| outer.check() catch |err| {
+            self.exhausted = true;
+            return err;
+        };
     }
 
     /// The ceiling as the interface sub-candidate work polls (`expr.zig`

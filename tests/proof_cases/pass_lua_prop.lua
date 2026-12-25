@@ -92,7 +92,6 @@ function prove(L, R)
 end
 
 tactic("prop", function(goal)
-  local p = prove(members(goal[1], {}, {}), members(goal[2], {}, {}))
   -- The checker rearranges the contexts.
-  return rule.iff_mp { rule.iff_refl(), p }
+  return prove(members(goal[1], {}, {}), members(goal[2], {}, {}))
 end)

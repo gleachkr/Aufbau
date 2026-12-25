@@ -20,9 +20,12 @@ This file records notable user-facing changes to Aufbau. The project follows
   the editor. A tactic returns a proof made of rule applications, which is
   checked like any other, so a script need not be trusted. `abc`, the
   language server and the browser packages all load scripts; in the editor
-  component a theory names its own with `tactics="x.lua"`. What a call may do
-  is limited (`work:`, in millions of Lua instructions), so a script that
-  never ends does not stop the editor. An error in a script is reported with
+  component a theory names its own with `tactics="x.lua"`. A script can read
+  what the theory's rules state, look up rules and facts, and try a proof,
+  other tactics included, and go on when it does not hold. What a call may do
+  is limited (`work:`, in millions of Lua instructions, and `budget:`, in
+  seconds, for all it tries), so a script that never ends does not stop the
+  editor. An error in a script is reported with
   its line, and one in the proof it returns with the line of that proof. What
   a tactic prints is shown when it fails, or always with
   `abc --debug tactics`. After an edit the editor runs again
@@ -30,6 +33,9 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Changed
 
+- In the browser an inline proof may nest some 200 steps, one written as well
+  as one `auto?` finds; deeper ones are an error. In Chromium proofs of some
+  500 nested steps used to crash the editor's language server.
 - Compiling a large development takes much less time and memory. The Lean0
   library (964,000 proof lines) compiles in about 50 s instead of 131 s and
   in 3.3 GB instead of 4.7 GB. Part of that undoes a slowdown of 0.0.22,

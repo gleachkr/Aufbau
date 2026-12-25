@@ -32,6 +32,7 @@ const TheoremContext = @import("../../expr.zig").TheoremContext;
 const CompilerContext = @import("../../compiler/context.zig").CompilerContext;
 const BindingOracle = @import("../../compiler/context.zig").BindingOracle;
 const Site = @import("../source.zig").Site;
+const SearchBudget = @import("../source.zig").SearchBudget;
 const Context = types.Context;
 const Goal = types.Goal;
 const NameExprMap = types.NameExprMap;
@@ -51,14 +52,12 @@ pub fn land(site: *Site, outcome: tactic.Outcome) !SourceSuggestions {
     const work = site.work;
     // The checks have a budget of their own, so a search that spent its
     // whole budget still has its results checked.
-    var checks: ?types.GlobalBudget =
-        if (site.options.work_budget) |limit| types.GlobalBudget.init(limit) else null;
-    const saved_budget = site.compiler.work_budget;
-    site.compiler.work_budget = if (checks) |*budget| budget.workBudget() else null;
-    defer site.compiler.work_budget = saved_budget;
+    var checks: SearchBudget = undefined;
+    checks.init(site.compiler, site.options.work_budget);
+    defer checks.deinit();
 
     var stats: TrimStats = .{};
-    const landing: SuggestionSite = .of(site, if (checks) |*budget| budget else null, &stats);
+    const landing: SuggestionSite = .of(site, checks.get(), &stats);
     const max_results = site.maxResults();
     var items: std.ArrayListUnmanaged(SourceSuggestion) = .empty;
     for (outcome.fragments) |fragment| {
@@ -119,13 +118,11 @@ pub fn first(site: *Site, outcome: tactic.Outcome) !?Proof {
         };
     }
     // As in `land`, the checks have a budget of their own.
-    var checks: ?types.GlobalBudget =
-        if (site.options.work_budget) |limit| types.GlobalBudget.init(limit) else null;
-    const saved_budget = site.compiler.work_budget;
-    site.compiler.work_budget = if (checks) |*budget| budget.workBudget() else null;
-    defer site.compiler.work_budget = saved_budget;
+    var checks: SearchBudget = undefined;
+    checks.init(site.compiler, site.options.work_budget);
+    defer checks.deinit();
     var stats: TrimStats = .{};
-    const landing: SuggestionSite = .of(site, if (checks) |*budget| budget else null, &stats);
+    const landing: SuggestionSite = .of(site, checks.get(), &stats);
     var fitting = Fitting.init(site);
 
     for (outcome.fragments) |fragment| {
@@ -162,28 +159,61 @@ fn refusal(site: *Site, outcome: tactic.Outcome) !?[]const u8 {
     const run = site.context.provider_states.registry.find(site.marker.rule_name) orelse return null;
     if (!run.scripted) return null;
     const fragment = outcome.fragments[0];
-    const work = site.work;
     const mark = site.walk.mark();
     defer site.walk.rewind(mark);
+    const why = for (try written(site, fragment.lines) orelse return null) |line| {
+        if (try whyRefused(site, line, .line)) |why| break why;
+    } else try whyRefused(site, try replacedLine(site, fragment) orelse return null, .justification) orelse
+        // Refused for something else around it: another marker, say.
+        return null;
+    return try std.mem.concat(site.work, u8, &.{ Diag.refusedProofHeading(), why });
+}
+
+/// Check `new`, stated as `statement`, as the next line of the proof, for a
+/// tactic that wants to know before it goes on. If it holds, it stands in
+/// the walk until that is rewound, and is added to `ran` as it is once its
+/// tactic calls have run, after the lines their proofs need. Otherwise the
+/// checker's reason; the walk is as it was.
+pub fn check(
+    site: *Site,
+    new: tactic.NewLine,
+    statement: []const u8,
+    ran: *std.ArrayListUnmanaged(tactic.NewLine),
+) !?[]const u8 {
+    const mark = site.walk.mark();
+    const count = ran.items.len;
+    const outer = site.walk.ran;
+    site.walk.ran = ran;
+    defer site.walk.ran = outer;
+    const why = try whyRefused(site, lineOf(new, statement), .line) orelse return null;
+    site.walk.rewind(mark);
+    ran.shrinkRetainingCapacity(count);
+    return why;
+}
+
+/// Null when `line` checks as the next line of the proof, where it then
+/// stands. Otherwise the checker's error, with a note that shows the line,
+/// or what justifies it when the user knows the line.
+fn whyRefused(site: *Site, line: ProofScript.ProofLine, shown: enum { line, justification }) !?[]const u8 {
+    const work = site.work;
     // The search has used up the sink's own room, and wants none here.
     const passing = &site.compiler.diagnostics.passing;
     const passed = passing.*;
     passing.* = work;
     defer passing.* = passed;
-    const note: Diag.NoteMessage = for (try written(site, fragment.lines) orelse return null) |line| {
-        if (!try stepsAsLine(site, line)) break .{ .found_line = .{ .text = try lineText(work, line) } };
-    } else note: {
-        const line = try replacedLine(site, fragment) orelse return null;
-        // Refused for something else around it: another marker, say.
-        if (try stepsAsLine(site, line)) return null;
-        break :note .{ .found_justification = .{ .text = try applicationText(work, line.application) } };
-    };
-    var diag = site.compiler.getDiagnostic() orelse return null;
+    if (try stepsAsLine(site, line)) return null;
+    var diag = site.compiler.getDiagnostic().?;
     site.compiler.restoreDiagnostic(null);
+    // That is no fault of the proof, and what comes of it would depend on
+    // the machine: whoever asks is to stop too.
+    if (diag.err == error.CheckStackExhausted) return error.CheckStackExhausted;
     diag.theorem_name = null;
-    Diag.addNote(&diag, note, .proof, null);
+    Diag.addNote(&diag, switch (shown) {
+        .line => .{ .found_line = .{ .text = try lineText(work, line) } },
+        .justification => .{ .found_justification = .{ .text = try applicationText(work, line.application) } },
+    }, .proof, null);
     var out: std.Io.Writer.Allocating = .init(work);
-    Diag.renderRefusedProof(&out.writer, diag) catch return error.OutOfMemory;
+    Diag.renderRefusedLine(&out.writer, diag) catch return error.OutOfMemory;
     return out.written();
 }
 

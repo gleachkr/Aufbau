@@ -183,6 +183,48 @@ assert.deepEqual(
 );
 assert.match(clashNote.message, /\?e -> \?e cannot equal p/);
 
+// What nests too deeply for the stack is an error: overflowing it would kill
+// the module. Tactics that try tactics fit, as do the deepest proofs of theirs.
+const numeral = (n) => "(s ".repeat(n) + "z" + ")".repeat(n);
+const deep = (n, by) => compiler.compileFiles({
+  files: [
+    {
+      path: "/deep.mm0",
+      text: [
+        "delimiter $ ( ) $;",
+        "provable sort wff; sort nat;",
+        "term z: nat; term s (n: nat): nat; term Q (n: nat): wff;",
+        "axiom q_z: $ Q z $;",
+        "axiom q_s (n: nat): $ Q n $ > $ Q (s n) $;",
+        "theorem t: $ Q " + numeral(n) + " $;",
+      ].join("\n"),
+    },
+    {
+      path: "/deep.lua",
+      text: [
+        'tactic("nest", function(goal)',
+        "  local n = goal[1]",
+        "  if not n[1] then return rule.q_z() end",
+        "  return rule.q_s { try(term.Q(n[1]), call.nest {}) }",
+        "end)",
+        "local function prove(n) return n[1] and rule.q_s { prove(n[1]) } or rule.q_z() end",
+        'tactic("inline", function(goal) return prove(goal[1]) end)',
+      ].join("\n"),
+    },
+    {
+      path: "/deep.auf",
+      text: "t\n---\nl1: $ Q " + numeral(n) + " $ by " + by + "\n",
+    },
+  ],
+  root: "/deep.mm0",
+});
+for (const [n, by] of [[60, "nest!"], [190, "inline!"]]) {
+  const fits = deep(n, by);
+  assert.equal(fits.ok, true, JSON.stringify(fits.meta));
+}
+const tooDeep = deep(400, "q_s [".repeat(400) + "q_z []" + "]".repeat(400));
+assert.match(tooDeep.diagnostics[0].message, /nest too deeply to check/);
+
 const lsp = await loadLspServer();
 const output = lsp.process({
   jsonrpc: "2.0",
@@ -420,10 +462,10 @@ assert.ok(
     JSON.stringify(afterOutput),
 );
 
-// A chain of rules as deep as the search's nesting guard admits is found:
-// the search's own recursions and the checker's stay within the engine's
-// call stack there. One nesting deeper is a miss, rather than a trap that
-// kills the instance.
+// A chain of rules about as deep as the checker can check is found. What
+// nests deeper, by the checker's limit or by the search's own nesting guard
+// (512), is a miss, rather than a trap that kills the instance. Node has twice
+// the call stack of a Chromium worker, which trapped at 512 where Node did not.
 function searchChain(length, id) {
   const theory = ["delimiter $ ( ) $;", "provable sort wff;", "term F: wff;"];
   for (let i = 0; i < length; i++) theory.push("term c" + i + ": wff;");
@@ -462,16 +504,18 @@ function searchChain(length, id) {
   );
   return output.flatMap((m) => m.params?.diagnostics ?? []).map((d) => d.message);
 }
-const admitted = searchChain(512, 9);
+const admitted = searchChain(200, 9);
 assert.ok(
   admitted.some((message) => message.startsWith("auto? search succeeded")),
-  "a chain at the nesting guard was not found: " + JSON.stringify(admitted).slice(0, 2000),
+  "a chain the checker can check was not found: " + JSON.stringify(admitted).slice(0, 2000),
 );
-const refused = searchChain(513, 10);
-assert.ok(
-  refused.some((message) => message.includes("stopped by the nesting guard")),
-  "a chain past the nesting guard was not stopped by it: " + JSON.stringify(refused).slice(0, 2000),
-);
+for (const [length, id] of [[512, 10], [513, 11]]) {
+  const refused = searchChain(length, id);
+  assert.ok(
+    refused.some((message) => message.includes("stopped by the nesting guard")),
+    "a chain of " + length + " was not stopped for its nesting: " + JSON.stringify(refused).slice(0, 2000),
+  );
+}
 
 console.log("Packed npm WASM packages load and run under Node.");
 `;

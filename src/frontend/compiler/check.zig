@@ -60,6 +60,7 @@ const findSearchPlaceholder = @import("./check/suggest.zig").findSearchPlacehold
 const OpenGoals = @import("./check/open_goals.zig");
 const AcuiBag = @import("../acui_bag.zig");
 const TacticCall = @import("../tactic/call.zig");
+const NewLine = @import("../tactic/api.zig").NewLine;
 const Land = @import("../tactic/source/land.zig");
 const NamedUnknowns = @import("./check/unknowns.zig");
 const UnknownsSolve = @import("./check/unknowns_solve.zig");
@@ -146,6 +147,10 @@ pub const LineWalk = struct {
     found_lines: usize = 0,
     /// How many tactic calls it has come to (`FoundCalls`).
     calls: usize = 0,
+    /// While a tactic has a line checked, where the line goes if it holds,
+    /// after those its calls' proofs need (`tactic/source/land.zig`): what
+    /// is left when each call has its proof in its place.
+    ran: ?*std.ArrayListUnmanaged(NewLine) = null,
     /// The walk a tactic call cut this one from.
     fork_of: ?*LineWalk = null,
     /// See `blockLabels`.
@@ -788,6 +793,13 @@ pub const LineWalk = struct {
         parsed: Holes.ParsedAssertion,
     ) !Next {
         const compiler = self.compiler;
+        // The proofs of calls nest checks, and tactics that have proofs
+        // checked nest runs: the stack is measured from the first.
+        const outermost = compiler.stack_base == null;
+        if (outermost) compiler.stack_base = @frameAddress();
+        defer if (outermost) {
+            compiler.stack_base = null;
+        };
         const theorem = compiler.editor.kept_calls orelse {
             var calls: TacticCall.Calls = .{};
             return self.checkWithCalls(line, written, parsed, &calls);
@@ -1411,6 +1423,11 @@ pub const LineWalk = struct {
 
     /// `line`'s statement is `checked[line_idx]`: later lines may cite it.
     fn admit(self: *LineWalk, line: ProofLine, line_idx: usize) !void {
+        if (self.ran) |ran| try ran.append(self.allocator, .{
+            .label = line.label,
+            .assertion = self.checked.at(line_idx).expr,
+            .by = line.application,
+        });
         try self.labels.put(line.label, line_idx);
         self.last = .{
             .expr = self.checked.at(line_idx).expr,

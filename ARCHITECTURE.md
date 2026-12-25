@@ -1419,8 +1419,25 @@ a message handler, which runs where it was raised; what a script prints goes
 with the reason a call failed, and to stderr with `--debug tactics`. When the
 proof of a call does not check, the diagnostic shows the line of it that
 failed, which no source has (`LineWalk.noteFound`; for a marker,
-`refusal` in `tactic/source/land.zig`). Lua
-itself is a dependency in `build.zig.zon`, built as a static library
+`refusal` in `tactic/source/land.zig`).
+
+A script can have a proof checked while it runs, and go on when it does not
+hold (`try`): `check` in `land.zig` steps the line through the call's own
+walk, running the tactic calls in it, and hands back the lines this came to
+with each call's proof in its place (`LineWalk.ran`), so the last check runs
+none of them again. The call's walk is wound back when the script ends.
+Checks can thus nest in runs, and runs in checks. What a call's tries start
+shares one work budget (`CompilerContext.work_budget`, handed down to each
+nested run) and one stack limit (`CompilerContext.stack_base`): a run starts
+only with room left for it (`checkStack` in `call.zig`). Running out of either
+ends the outermost tactic, never just the try: what a script finds is not to
+depend on the machine. In wasm the stack limit is low, because of the
+engine's own stack, of which a Chromium worker has 500 KB
+(`check_stack_guard_bytes` in `check/apply.zig`). There some 200 inline steps
+can nest, or 60 runs. A script's proof may nest 200 steps everywhere, so that
+one that works in `abc` works in the editor.
+
+Lua itself is a dependency in `build.zig.zon`, built as a static library
 (`linkLua` in `build.zig`), which only code that calls it takes anything
 from. In wasm it gets the few C functions it needs from
 `tactics/lua/libc/`, and raises errors as wasm exceptions.

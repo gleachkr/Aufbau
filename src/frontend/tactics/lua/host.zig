@@ -21,12 +21,17 @@ const c = @import("./c.zig");
 const State = c.State;
 const tactic = @import("../../tactic/api.zig");
 const Refs = @import("../../tactic/refs.zig");
+const land = @import("../../tactic/source/land.zig");
+const types = @import("../../tactic/types.zig");
 const indexes_mod = @import("../../tactic/indexes.zig");
 const Indexes = indexes_mod.Indexes;
 const ProofScript = @import("../../proof_script.zig");
 const Ref = ProofScript.Ref;
-const ExprId = @import("../../expr.zig").ExprId;
-const TheoremContext = @import("../../expr.zig").TheoremContext;
+const expr_mod = @import("../../expr.zig");
+const ExprId = expr_mod.ExprId;
+const TheoremContext = expr_mod.TheoremContext;
+const BindingValidation = @import("../../binding_validation.zig");
+const FreshSelect = @import("../../compiler/fresh_select.zig");
 const TermDecl = @import("../../env.zig").TermDecl;
 const RuleDecl = @import("../../env.zig").RuleDecl;
 const SurfaceExpr = @import("../../surface_expr.zig");
@@ -55,10 +60,17 @@ const call_cost = 50;
 /// The Lua instructions the function of an index may take for one rule or
 /// fact. They are no call's work: which call they fall to is chance.
 const index_work = 1_000_000;
+/// What a Lua instruction is in the ticks a work budget counts, for a run
+/// that is part of a check some tactic asked for.
+const ticks_per_work = 5;
 /// The stack slots every host function may use without asking.
 const stack_reserve = 20;
 /// Set in the light userdata of a rule's term.
 const rule_bit: usize = 1 << (@bitSizeOf(usize) - 1);
+/// How deep a script may nest one rule application in another. A native
+/// build can check more, but not a browser (`check_stack_guard_bytes`), and
+/// what a tactic finds is to be the same in both.
+const max_proof_depth = 200;
 /// Longer strings Lua makes anew each time, and shorter ones only when it
 /// has not met them since it last collected its garbage.
 const max_short_string = 40;
@@ -107,6 +119,10 @@ pub const Host = struct {
     site: ?*tactic.Site = null,
     /// Lua instructions the run may still take.
     work_left: u64,
+    /// What the checks `try` asks for may cost, in ticks, with all they
+    /// run. A run that is part of such a check spends of that one's.
+    tries_limit: u64 = 0,
+    tries: ?types.GlobalBudget = null,
     /// Bytes the run may still hold in Lua. A recursion without end meets
     /// Lua's own limit first, whose error names its line.
     memory_left: usize = max_memory,
@@ -127,6 +143,10 @@ pub const Host = struct {
     /// What `call` proved the goal with, and the lines in front of it.
     result: ?Ref = null,
     lines: std.ArrayListUnmanaged(tactic.NewLine) = .empty,
+    /// How many of the lines have been checked and stand in the walk.
+    standing: usize = 0,
+    /// How many facts the proof had when the tactic was called.
+    facts: usize = 0,
     /// What the tactic printed, or the end of it: `output`.
     printed: std.ArrayListUnmanaged(u8) = .empty,
 
@@ -162,7 +182,7 @@ pub const Host = struct {
         failed: []const u8,
         /// The script has an error.
         broken: Place,
-        stopped: enum { work, memory },
+        stopped: enum { work, memory, tries },
     };
 
     /// Lua's message and where in the scripts it is from: both null, or
@@ -199,6 +219,10 @@ pub const Host = struct {
     /// Run the tactic `name` of `chunks`, which `load` compiled.
     pub fn call(self: *Host, chunks: []const Chunk, name: []const u8) !End {
         try self.open(chunks.len);
+        const walk = self.site.?.walk;
+        self.facts = walk.factCount();
+        const start = walk.mark();
+        defer if (self.standing != 0) walk.rewind(start);
         return try self.protected(chunks, name);
     }
 
@@ -285,6 +309,10 @@ pub const Host = struct {
             return self.finish(.{ .stopped = .work });
         }
         self.work_left -= amount;
+        if (self.indexing != null) return;
+        const budget = (self.site orelse return).compiler.work_budget orelse return;
+        expr_mod.work_ticks_core +%= amount * ticks_per_work;
+        budget.check() catch return self.finish(.{ .stopped = .tries });
     }
 
     fn indexOverspent(self: *Host) anyerror {
@@ -409,6 +437,17 @@ pub const Host = struct {
         return @intCast(id);
     }
 
+    /// Set the variables of `rule` that have a value, by name, in the table
+    /// on top of the stack.
+    fn nameVariables(self: *Host, rule: *const RuleDecl, values: []const ?ExprId) void {
+        for (values, rule.arg_names) |value, name| {
+            const known = value orelse continue;
+            c.pushString(self.lua, name orelse continue);
+            self.pushTerm(known);
+            c.lua_rawset(self.lua, -3);
+        }
+    }
+
     fn pushTerm(self: *Host, expr: ExprId) void {
         // A null pointer is no address a pointer type can hold.
         const bits = @as(usize, expr) + 1;
@@ -431,6 +470,119 @@ pub const Host = struct {
             self.wrong("{s} is a {s}, not a string", .{ what, c.typeName(self.lua, at) });
     }
 
+    /// The place of the tactic's own line that `ref` cites, if it does.
+    fn ownLine(self: *const Host, ref: Ref) ?usize {
+        if (ref != .line) return null;
+        var place = self.lines.items.len;
+        while (place > 0) {
+            place -= 1;
+            if (std.mem.eql(u8, self.lines.items[place].label, ref.line.label)) return place;
+        }
+        return null;
+    }
+
+    /// What justifies the tactic's own line that `ref` cites, for the line
+    /// the tactic is to prove. The last line goes: nothing else cites it.
+    fn takeLine(self: *Host, ref: Ref) ?ProofScript.RuleApplication {
+        const place = self.ownLine(ref) orelse return null;
+        const by = self.lines.items[place].by;
+        if (place + 1 == self.lines.items.len) _ = self.lines.pop();
+        return by;
+    }
+
+    /// Null when the citation at 2 states `assertion`; otherwise what is
+    /// wrong.
+    fn whyOther(self: *Host, assertion: ExprId) !?[]const u8 {
+        const site = try self.callSite();
+        const ref = try self.proof(0);
+        const stated = if (self.ownLine(ref)) |place|
+            self.lines.items[place].assertion
+        else
+            try Refs.sourceRefExpr(site.context, site.theorem, ref);
+        if (stated == assertion) return null;
+        return try std.fmt.allocPrint(self.work, "the fact cited is {s}, not {s}", .{
+            try self.brief(stated),
+            try self.brief(assertion),
+        });
+    }
+
+    fn unstatable(self: *Host, assertion: ExprId) ![]const u8 {
+        return try std.fmt.allocPrint(
+            self.work,
+            "a line cannot state this: it is too long, or has a hole or a variable with no name: {s}",
+            .{try self.brief(assertion)},
+        );
+    }
+
+    /// The results of a function that found nothing: nil and `why`.
+    fn refuse(self: *Host, why: []const u8) !c_int {
+        try self.spend(why.len);
+        c.lua_pushnil(self.lua);
+        c.pushString(self.lua, why);
+        return 2;
+    }
+
+    /// End the run when its tries, or those it is part of, may cost no more.
+    fn checkTries(self: *Host) !void {
+        self.site.?.compiler.work_budget.?.check() catch return self.finish(.{ .stopped = .tries });
+    }
+
+    /// The integer at `at`, or `default`, as a place in a text of `len`
+    /// bytes, from 1.
+    fn placeAt(self: *Host, at: c_int, default: i64, len: usize) !i64 {
+        const place = switch (c.lua_type(self.lua, at)) {
+            .none, .nil => default,
+            else => integerAt(self.lua, at) orelse
+                return self.wrong("a place in a text is an integer, not a {s}", .{c.typeName(self.lua, at)}),
+        };
+        return if (place < 0) place +| 1 +| @as(i64, @intCast(len)) else place;
+    }
+
+    fn freshLabel(self: *Host) ![]const u8 {
+        const site = try self.callSite();
+        if (self.labels == null) self.labels = .{ .base = site.line.label, .used = try site.walk.blockLabels() };
+        return try self.labels.?.next(self.work);
+    }
+
+    /// Put `new`, whose statement reads `statement`, after the lines that
+    /// stand, if it checks, in place of the next `replaced` lines: with the
+    /// proofs its calls found in theirs, so that no call runs again.
+    /// Otherwise why it does not.
+    fn stand(self: *Host, new: tactic.NewLine, statement: []const u8, replaced: usize) !?[]const u8 {
+        var ran: std.ArrayListUnmanaged(tactic.NewLine) = .empty;
+        if (try land.check(self.site.?, new, statement, &ran)) |why| return why;
+        // The labels of what the calls found are none a proof can write.
+        var labels: std.StringHashMapUnmanaged([]const u8) = .empty;
+        for (ran.items) |*line| {
+            line.by = try self.relabelled(line.by, &labels);
+            if (std.mem.eql(u8, line.label, new.label)) continue;
+            const label = try self.freshLabel();
+            try labels.put(self.work, line.label, label);
+            line.label = label;
+        }
+        try self.lines.replaceRange(self.work, self.standing, replaced, ran.items);
+        self.standing += ran.items.len;
+        return null;
+    }
+
+    /// `app` with the lines it cites by their new `labels`.
+    fn relabelled(
+        self: *Host,
+        app: ProofScript.RuleApplication,
+        labels: *const std.StringHashMapUnmanaged([]const u8),
+    ) !ProofScript.RuleApplication {
+        if (labels.count() == 0) return app;
+        var out = app;
+        const refs = try self.work.dupe(Ref, app.refs);
+        for (refs) |*ref| switch (ref.*) {
+            .hyp => {},
+            .line => |*line| line.label = labels.get(line.label) orelse line.label,
+            .application => |*child| child.* = try self.relabelled(child.*, labels),
+        };
+        out.refs = refs;
+        return out;
+    }
+
     /// Whether the value on top of the stack is a proof.
     fn isProof(self: *Host) bool {
         const l = self.lua;
@@ -443,9 +595,9 @@ pub const Host = struct {
     fn proof(self: *Host, depth: usize) !Ref {
         const l = self.lua;
         if (!self.isProof()) return self.wrong("a {s} is no proof", .{c.typeName(l, -1)});
-        if (depth == ProofScript.max_inline_depth) return self.wrong(
+        if (depth == max_proof_depth) return self.wrong(
             "the proof nests more than {d} steps; give some a line of their own with have",
-            .{ProofScript.max_inline_depth},
+            .{max_proof_depth},
         );
         try self.spend(call_cost);
         try self.reserve(0);
@@ -554,8 +706,8 @@ const Program = struct {
         }
         c.lua_setglobal(l, "cited");
         for (refs) |ref| switch (ref) {
-            // A proof whose statement is not known before it is checked.
-            .application => c.lua_pushboolean(l, 0),
+            // Its statement is not known before it is checked.
+            .application => |app| c.pushString(l, app.rule_name),
             .hyp, .line => self.pushTerm(Refs.sourceRefExpr(site.context, site.theorem, ref) catch |err|
                 return self.finish(.{ .failed = Diag.errorSummary(err) })),
         };
@@ -563,10 +715,10 @@ const Program = struct {
         if (c.lua_type(l, -1) == .nil) return self.finish(.miss);
         if (!self.isProof()) return self.wrong("{s} returned a {s}, not a proof", .{ name, c.typeName(l, -1) });
         const found = try self.proof(0);
-        if (site.path.len == 0 and found != .application) {
-            return self.wrong("{s} proved a line with a citation; a line needs a rule", .{name});
-        }
-        self.result = found;
+        self.result = if (site.path.len != 0 or found == .application) found else .{
+            .application = self.takeLine(found) orelse
+                return self.wrong("{s} proved a line with a citation; a line needs a rule", .{name}),
+        };
         return 0;
     }
 
@@ -598,17 +750,22 @@ fn setUp(self: *Host) !void {
     }
     inline for (.{
         .{ "fact_index", makeIndex(.facts) },
+        .{ "depends", depends },
         .{ "fail", fail },
+        .{ "fresh", fresh },
         .{ "given", given },
         .{ "have", have },
+        .{ "hole", hole },
         .{ "match", match },
         .{ "next", next },
         .{ "pairs", pairs },
         .{ "parse", parse },
         .{ "print", print },
         .{ "rule_index", makeIndex(.rules) },
+        .{ "statement", statementOf },
         .{ "tactic", define },
         .{ "tostring", toText },
+        .{ "try", tryProof },
         .{ "unfold", unfold },
     }) |entry| {
         c.lua_pushcclosure(l, wrapped(entry[1]), 0);
@@ -624,6 +781,22 @@ fn setUp(self: *Host) !void {
         c.lua_setfield(l, -2, name);
     }
     c.pop(l, 1);
+
+    // `s:sub(1, 3)` finds them too, by the metatable of every string.
+    c.lua_createtable(l, 0, 4);
+    inline for (.{ .{ "byte", byteOf }, .{ "format", formatted }, .{ "len", lengthOf }, .{ "sub", subOf } }) |entry| {
+        c.lua_pushcclosure(l, wrapped(entry[1]), 0);
+        c.lua_setfield(l, -2, entry[0]);
+    }
+    c.pushString(l, "");
+    c.lua_createtable(l, 0, 2);
+    c.lua_pushvalue(l, -3);
+    c.lua_setfield(l, -2, "__index");
+    lock(l);
+    _ = c.lua_setmetatable(l, -2);
+    c.pop(l, 1);
+    c.lua_setglobal(l, "string");
+
     inline for (.{ .{ "call", tacticNamed }, .{ "rule", ruleNamed }, .{ "term", termNamed } }) |entry| {
         c.lua_createtable(l, 0, 0);
         c.lua_createtable(l, 0, 2);
@@ -774,7 +947,19 @@ const Dump = struct {
 
 // ---- terms ----
 
-/// `t[i]`, `t.head`, `t.sort`, `t.kind`
+/// Whether `expr` is a variable a term can bind.
+fn isBound(site: *const tactic.Site, expr: ExprId) !bool {
+    if (site.theorem.interner.node(expr).* != .variable) return false;
+    return (try site.theorem.currentLeafInfo(expr)).?.bound;
+}
+
+/// Whether `expr` can stand where a bound variable is needed: one, or a
+/// hole.
+fn canBind(site: *const tactic.Site, expr: ExprId) !bool {
+    return site.theorem.interner.node(expr).* == .placeholder or try isBound(site, expr);
+}
+
+/// `t[i]`, `t.head`, `t.sort`, `t.kind`, `t.bound`
 fn termIndex(self: *Host) !c_int {
     const l = self.lua;
     const site = try self.theory();
@@ -786,7 +971,7 @@ fn termIndex(self: *Host) !c_int {
         self.pushTerm(node.app.args[place - 1]);
         return 1;
     }
-    const Field = enum { head, sort, kind };
+    const Field = enum { head, sort, kind, bound };
     const key = try self.textAt(2, "the field of a term");
     switch (std.meta.stringToEnum(Field, key) orelse
         return self.wrong("a term has no field {s}", .{key})) {
@@ -800,6 +985,7 @@ fn termIndex(self: *Host) !c_int {
             .variable => "var",
             .placeholder => "hole",
         }),
+        .bound => c.lua_pushboolean(l, @intFromBool(try isBound(site, expr))),
     }
     return 1;
 }
@@ -865,8 +1051,8 @@ fn build(self: *Host) !c_int {
             "argument {d} of {s} is of sort {s}, not {s}: {s}",
             .{ place, decl.name, sort, info.sort_name, try self.brief(arg.*) },
         );
-        if (info.bound and site.theorem.interner.node(arg.*).* == .app) return self.wrong(
-            "argument {d} of {s} is to be a variable: {s}",
+        if (info.bound and !try canBind(site, arg.*)) return self.wrong(
+            "argument {d} of {s} is to be a bound variable: {s}",
             .{ place, decl.name, try self.brief(arg.*) },
         );
     }
@@ -954,10 +1140,68 @@ fn unfold(self: *Host) !c_int {
             "{s} hides a variable of sort {s}, not {s}",
             .{ decl.name, info.sort_name, sort },
         );
+        if (!try canBind(site, variable.*)) return self.wrong(
+            "{s} hides a bound variable, which this is not: {s}",
+            .{ decl.name, try self.brief(variable.*) },
+        );
     }
     self.pushTerm(try site.theorem.instantiateTemplate(body, binders));
     for (variables) |variable| self.pushTerm(variable);
     return @intCast(1 + hidden);
+}
+
+/// `hole "nat"`: a term not known yet, another each time.
+fn hole(self: *Host) !c_int {
+    const site = try self.callSite();
+    self.pushTerm(try site.theorem.addDepFreePlaceholderResolved(try sortAt(self, 1)));
+    return 1;
+}
+
+/// The name at `at` of a sort of the theory, as the theory has it.
+fn sortAt(self: *Host, at: c_int) ![]const u8 {
+    const name = try self.textAt(at, "the name of a sort");
+    return (try self.theory()).context.env.sort_names.getKey(name) orelse
+        self.wrong("there is no sort {s} here", .{name});
+}
+
+/// `depends(t, x)`: whether `t` may mention the bound variable `x`, as the
+/// checker has it: also where `t` binds it.
+fn depends(self: *Host) !c_int {
+    const site = try self.callSite();
+    const in = try self.termAt(1, "what may depend");
+    const on = try self.termAt(2, "what it may depend on");
+    if (!try isBound(site, on)) return self.wrong("this is no bound variable: {s}", .{try self.brief(on)});
+    const both = try depsOf(site, in) & try depsOf(site, on);
+    c.lua_pushboolean(self.lua, @intFromBool(both != 0));
+    return 1;
+}
+
+fn depsOf(site: *const tactic.Site, expr: ExprId) !u55 {
+    return (try BindingValidation.exprInfo(site.context.env, site.theorem, expr)).deps;
+}
+
+/// `fresh("nat", t, ..)`: a variable of the sort's `@vars` that none of the
+/// terms may mention; nil when there is none left.
+fn fresh(self: *Host) !c_int {
+    const site = try self.callSite();
+    const sort = try sortAt(self, 1);
+    var used: u55 = 0;
+    var at: c_int = 2;
+    while (at <= c.lua_gettop(self.lua)) : (at += 1) used |= try depsOf(site, try self.termAt(at, "what to avoid"));
+    const chosen = FreshSelect.chooseFreshBinding(
+        site.context.parser,
+        site.theorem,
+        &site.walk.theorem_vars,
+        site.context.sort_vars,
+        sort,
+        used,
+        0,
+    ) catch |err| switch (err) {
+        error.FreshNoAvailableVar, error.DependencySlotExhausted => return 0,
+        else => return err,
+    };
+    self.pushTerm(chosen.expr_id);
+    return 1;
 }
 
 // ---- proofs ----
@@ -980,10 +1224,15 @@ fn ruleNamed(self: *Host) !c_int {
 }
 
 /// `call.auto`: the function that proves something with the tactic `auto`,
-/// which runs when the proof is checked.
+/// which runs when the proof is checked, or nil when there is no such
+/// tactic.
 fn tacticNamed(self: *Host) !c_int {
     const l = self.lua;
     const name = try self.textAt(2, "the name of a tactic");
+    if (self.in_tactic and !std.mem.eql(u8, name, "sorry")) {
+        const marker = try std.mem.concat(self.work, u8, &.{ name, "?" });
+        if (self.site.?.context.provider_states.registry.find(marker) == null) return 0;
+    }
     c.pushString(l, try std.mem.concat(self.work, u8, &.{ name, "!" }));
     return keepNamed(self, applyTactic);
 }
@@ -998,19 +1247,61 @@ fn applyRule(self: *Host) !c_int {
     if (count != rule.hyps.len) {
         return self.wrong("premises of {s}: {d} given, {d} needed", .{ name, count, rule.hyps.len });
     }
+    try variablesAt(self, 1, rule, null);
+    return try markProof(self);
+}
+
+/// Read what the table at `at` gives for variables of `rule`, by name, into
+/// `values`, when they are wanted.
+fn variablesAt(self: *Host, at: c_int, rule: *const RuleDecl, values: ?[]?ExprId) !void {
+    const l = self.lua;
+    const site = try self.theory();
     c.lua_pushnil(l);
-    while (c.lua_next(l, 1) != 0) : (c.pop(l, 1)) {
+    while (c.lua_next(l, at) != 0) : (c.pop(l, 1)) {
         const key = c.string(l, -2) orelse continue;
         const place = for (rule.arg_names, 0..) |arg, place| {
             if (std.mem.eql(u8, arg orelse continue, key)) break place;
-        } else return self.wrong("{s} has no variable {s}", .{ name, key });
-        const sort = try self.sortOf(try self.termAt(-1, key));
-        const wanted = rule.args[place].sort_name;
-        if (!std.mem.eql(u8, sort, wanted)) {
-            return self.wrong("{s} of {s} is of sort {s}, not {s}", .{ key, name, wanted, sort });
+        } else return self.wrong("{s} has no variable {s}", .{ rule.name, key });
+        const value = try self.termAt(-1, key);
+        const sort = try self.sortOf(value);
+        const wanted = rule.args[place];
+        if (!std.mem.eql(u8, sort, wanted.sort_name)) {
+            return self.wrong("{s} of {s} is of sort {s}, not {s}", .{ key, rule.name, wanted.sort_name, sort });
         }
+        if (wanted.bound and !try canBind(site, value)) return self.wrong(
+            "{s} of {s} is to be a bound variable: {s}",
+            .{ key, rule.name, try self.brief(value) },
+        );
+        if (values) |out| out[place] = value;
     }
-    return try markProof(self);
+}
+
+/// `statement("mp", { a = t })`: what the rule concludes, and a table of its
+/// premises with its variables under their names, those not given as holes.
+fn statementOf(self: *Host) !c_int {
+    const l = self.lua;
+    const site = try self.callSite();
+    const rule = try ruleAt(self, try self.textAt(1, "the name of a rule"));
+    const values = try self.work.alloc(?ExprId, rule.args.len);
+    @memset(values, null);
+    switch (c.lua_type(l, 2)) {
+        .none, .nil => {},
+        .table => try variablesAt(self, 2, rule, values),
+        else => return self.wrong("the variables of {s} are to be a table, not a {s}", .{ rule.name, c.typeName(l, 2) }),
+    }
+    const binders = try self.work.alloc(ExprId, rule.args.len);
+    for (binders, values, rule.args) |*binder, *value, arg| {
+        if (value.* == null) value.* = try site.theorem.addDepFreePlaceholderResolved(arg.sort_name);
+        binder.* = value.*.?;
+    }
+    self.pushTerm(try site.theorem.instantiateTemplate(rule.concl, binders));
+    c.lua_createtable(l, @intCast(rule.hyps.len), @intCast(values.len));
+    for (rule.hyps, 1..) |hyp, place| {
+        self.pushTerm(try site.theorem.instantiateTemplate(hyp, binders));
+        c.lua_rawseti(l, -2, @intCast(place));
+    }
+    self.nameVariables(rule, values);
+    return 2;
 }
 
 /// `call.auto { p, a = t, depth = 3 }`: as in `auto! (a := $ t $, depth: 3) [p]`.
@@ -1055,23 +1346,63 @@ fn markProof(self: *Host) !c_int {
 }
 
 /// `have(statement, p)`: `p` on a line of its own, and the citation of that
-/// line.
+/// line, or `p` itself when it is one that states this. The line is checked
+/// with the proof, or by the next `try`, and has to hold.
 fn have(self: *Host) !c_int {
-    const l = self.lua;
-    const site = try self.callSite();
+    _ = try self.callSite();
     const assertion = try self.termAt(1, "what to prove");
-    c.lua_settop(l, 2);
+    c.lua_settop(self.lua, 2);
     const by = switch (try self.proof(0)) {
         .application => |app| app,
-        .hyp, .line => return self.wrong("this is proved already: a line needs a rule", .{}),
+        .hyp, .line => return if (try self.whyOther(assertion)) |why| self.wrong("{s}", .{why}) else 1,
     };
-    if (try self.source(assertion) == null) return self.wrong(
-        "a line cannot state this: it is too long, or has a hole or a variable with no name: {s}",
-        .{try self.brief(assertion)},
-    );
-    if (self.labels == null) self.labels = .{ .base = site.line.label, .used = try site.walk.blockLabels() };
-    const label = try self.labels.?.next(self.work);
+    if (try self.source(assertion) == null) return self.wrong("{s}", .{try self.unstatable(assertion)});
+    const label = try self.freshLabel();
     try self.lines.append(self.work, .{ .label = label, .assertion = assertion, .by = by });
+    try self.pushCited(.{ .line = .{ .label = label, .span = no_span } });
+    return 1;
+}
+
+/// `try(statement, p)`: as `have`, for a line that need not hold. It is
+/// checked at once, its tactic calls run; when it does not hold, nil and the
+/// checker's reason.
+fn tryProof(self: *Host) !c_int {
+    const site = try self.callSite();
+    const assertion = try self.termAt(1, "what to prove");
+    c.lua_settop(self.lua, 2);
+    const by = switch (try self.proof(0)) {
+        .application => |app| app,
+        .hyp, .line => return if (try self.whyOther(assertion)) |why| self.refuse(why) else 1,
+    };
+    const statement = try self.source(assertion) orelse return self.refuse(try self.unstatable(assertion));
+
+    const compiler = site.compiler;
+    const outer = compiler.work_budget;
+    if (outer == null) {
+        if (self.tries == null) self.tries = .initPaused(self.tries_limit);
+        self.tries.?.unpause();
+        compiler.work_budget = self.tries.?.workBudget();
+    }
+    defer if (outer == null) {
+        self.tries.?.pause();
+        compiler.work_budget = null;
+    };
+    expr_mod.work_ticks_core +%= types.candidate_weight;
+    // The proof may cite any line before it.
+    while (self.standing < self.lines.items.len) {
+        const line = self.lines.items[self.standing];
+        if (try self.stand(line, (try self.source(line.assertion)).?, 1) == null) continue;
+        try self.checkTries();
+        // Not this proof is wrong but the tactic, as the check of what it
+        // found is to say.
+        self.lines.shrinkRetainingCapacity(self.standing + 1);
+        self.result = .{ .application = line.by };
+        return self.finish(.done);
+    }
+    const label = try self.freshLabel();
+    const why = try self.stand(.{ .label = label, .assertion = assertion, .by = by }, statement, 0);
+    try self.checkTries();
+    if (why) |reason| return self.refuse(reason);
     try self.pushCited(.{ .line = .{ .label = label, .span = no_span } });
     return 1;
 }
@@ -1079,8 +1410,8 @@ fn have(self: *Host) !c_int {
 /// `match("mp", goal, 1, fact, ..)`: what the rule needs when it is to prove
 /// `goal`, if one is given, and `fact` is its first premise: a table of its
 /// premises, false for one that is not determined, with the variables that
-/// are under their names. Nothing when the rule does not fit. Both are
-/// compared as they are written.
+/// are under their names. Nothing when the rule does not fit, its conditions
+/// on variables included. Both are compared as they are written.
 fn match(self: *Host) !c_int {
     const l = self.lua;
     const site = try self.callSite();
@@ -1101,6 +1432,7 @@ fn match(self: *Host) !c_int {
         if (at == top) return self.wrong("premise {d} of {s} is given no fact", .{ place, name });
         if (!site.theorem.matchTemplate(rule.hyps[place - 1], try self.termAt(at + 1, "a fact"), values)) return 0;
     }
+    if (!try respectsBinding(self, rule, values)) return 0;
     c.lua_createtable(l, @intCast(rule.hyps.len), @intCast(values.len));
     for (rule.hyps, 1..) |hyp, place| {
         if (try OpenTerms.instantiateTemplateConcrete(site.theorem, hyp, values)) |premise| {
@@ -1108,15 +1440,24 @@ fn match(self: *Host) !c_int {
         } else c.lua_pushboolean(l, 0);
         c.lua_rawseti(l, -2, @intCast(place));
     }
-    for (values, rule.arg_names) |value, variable| {
-        c.pushString(l, variable orelse continue);
-        self.pushTerm(value orelse {
-            c.pop(l, 1);
-            continue;
-        });
-        c.lua_rawset(l, -3);
-    }
+    self.nameVariables(rule, values);
     return 1;
+}
+
+/// Whether the checker lets the variables of `rule` have `values`, as far
+/// as they are known: a bound one is a variable, and none mentions a bound
+/// one its declaration does not name.
+fn respectsBinding(self: *Host, rule: *const RuleDecl, values: []const ?ExprId) !bool {
+    for (rule.args) |arg| {
+        if (arg.bound) break;
+    } else return true;
+    const site = try self.theory();
+    const deps = try self.work.alloc(u55, values.len);
+    for (values, rule.args, deps) |value, arg, *of| {
+        of.* = if (value) |known| try depsOf(site, known) else 0;
+        if (value) |known| if (arg.bound and !try canBind(site, known)) return false;
+    }
+    return BindingValidation.firstDepViolationOverMasks(u55, rule.args, deps) == null;
 }
 
 // ---- indexes ----
@@ -1157,7 +1498,7 @@ fn makeIndex(comptime of: Indexed) fn (*Host) anyerror!c_int {
             };
             const count = switch (of) {
                 .rules => site.context.available_rule_count,
-                .facts => site.walk.factCount(),
+                .facts => self.facts,
             };
             var member = try indexes.seen(which);
             while (member < count) : (member += 1) {
@@ -1180,7 +1521,12 @@ fn makeIndex(comptime of: Indexed) fn (*Host) anyerror!c_int {
             const l = self.lua;
             const site = try self.theory();
             const place: usize = @intCast(c.lua_tointegerx(l, c.upvalue(1), null));
-            const member = self.lookups.items[place].next() orelse return 0;
+            var member = self.lookups.items[place].next() orelse return 0;
+            // A tactic called by a `try` may have had the lines indexed that
+            // stood then, which are no facts of the proof.
+            if (of == .facts) while (member >= self.facts) {
+                member = self.lookups.items[place].next() orelse return 0;
+            };
             switch (of) {
                 .rules => {
                     c.pushString(l, site.context.env.rules.items[member].name);
@@ -1383,6 +1729,71 @@ fn integerAt(l: *State, at: c_int) ?i64 {
 
 fn placesIn(first: i64, last: i64) u64 {
     return if (last < first) 0 else @as(u64, @bitCast(last -% first)) +| 1;
+}
+
+// ---- strings ----
+
+/// `string.len(s)`
+fn lengthOf(self: *Host) !c_int {
+    c.lua_pushinteger(self.lua, @intCast((try self.textAt(1, "the text")).len));
+    return 1;
+}
+
+/// `string.sub(s, i, j)`: from the `i`th byte to the `j`th, by default the
+/// last. A negative place counts from the end.
+fn subOf(self: *Host) !c_int {
+    const text = try self.textAt(1, "the text");
+    const first = @max(try self.placeAt(2, 1, text.len), 1);
+    const last = @min(try self.placeAt(3, -1, text.len), @as(i64, @intCast(text.len)));
+    c.pushString(self.lua, if (first > last) "" else text[@intCast(first - 1)..@intCast(last)]);
+    return 1;
+}
+
+/// `string.byte(s, i)`: the number of the `i`th byte, by default the first;
+/// nil when there is none.
+fn byteOf(self: *Host) !c_int {
+    const text = try self.textAt(1, "the text");
+    const at = try self.placeAt(2, 1, text.len);
+    if (at < 1 or at > text.len) return 0;
+    c.lua_pushinteger(self.lua, text[@intCast(at - 1)]);
+    return 1;
+}
+
+/// `string.format("%s is %d", t, 3)`: `%s` stands for the text of a value,
+/// as `tostring` has it, `%d` for an integer and `%%` for a `%`. Lua's own
+/// has more, and shows addresses.
+fn formatted(self: *Host) !c_int {
+    const l = self.lua;
+    const pattern = try self.textAt(1, "the format");
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    var arg: c_int = 1;
+    var at: usize = 0;
+    while (at < pattern.len) : (at += 1) {
+        if (pattern[at] != '%') {
+            try out.append(self.work, pattern[at]);
+            continue;
+        }
+        at += 1;
+        const kind = if (at < pattern.len) pattern[at] else 0;
+        if (kind == '%') {
+            try out.append(self.work, '%');
+            continue;
+        }
+        if (kind != 's' and kind != 'd') return self.wrong("format knows %s, %d and %%, nothing else", .{});
+        arg += 1;
+        if (arg > c.lua_gettop(l)) return self.wrong("format has no value for its %{c} number {d}", .{ kind, arg - 1 });
+        if (kind == 'd' and integerAt(l, arg) == null) {
+            return self.wrong("format got a {s} for a %d", .{c.typeName(l, arg)});
+        }
+        pushText(l, arg);
+        const text = c.string(l, -1).?;
+        try self.spend(text.len);
+        try out.appendSlice(self.work, text);
+        c.pop(l, 1);
+    }
+    try self.spend(pattern.len);
+    c.pushString(l, out.items);
+    return 1;
 }
 
 fn toText(self: *Host) !c_int {

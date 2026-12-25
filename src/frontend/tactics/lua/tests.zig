@@ -24,6 +24,7 @@ fn compilerFor(arena: Allocator, mm0: []const u8, auf: []const u8, script: []con
 const mm0_src =
     \\delimiter $ ( ) $;
     \\provable sort wff;
+    \\--| @vars u v
     \\sort nat;
     \\term im (a b: wff): wff; infixr im: $->$ prec 25;
     \\term an (a b: wff): wff; infixl an: $/\$ prec 30;
@@ -33,6 +34,8 @@ const mm0_src =
     \\axiom mp (a b: wff): $ a -> b $ > $ a $ > $ b $;
     \\axiom an_i (a b: wff): $ a $ > $ b $ > $ a /\ b $;
     \\axiom an_l (a b: wff): $ a /\ b $ > $ a $;
+    \\axiom all_c {x: nat} (a: wff): $ a $ > $ all x a $;
+    \\axiom all_e {x: nat} (a: wff): $ all x a $ > $ a $;
     \\theorem t (a b: wff) (h: $ a $) (i: $ a -> b $): $ (a /\ a) /\ a $;
 ;
 
@@ -80,7 +83,7 @@ test "a script reads its goal and what the call cites and binds" {
         \\local pair, a, unknown = ...
         \\assert(select("#", ...) == 3 and #cited == 3)
         \\assert(pair == goal[1] and a == goal[2] and a.kind == "var" and a.head == nil and #a == 0)
-        \\assert(unknown == false)
+        \\assert(unknown == "an_l")
         \\assert(given "x" == parse "a -> a" and given "y" == nil)
         \\return rule.an_i { cited[1], cited[3] }
     , "t! (x := $ a -> a $) [l1, #h, an_l [l1]]");
@@ -211,7 +214,7 @@ test "what an index refuses" {
         .{ "local x = fact_index(function(s) return term.an(s, s) end)", "t.lua:1: the function of an index can only read what it is given" },
         .{ "local x = fact_index(function(s) while true do end end)", "t.lua:1: the function of an index does too much work" },
         .{ "local x = rule_index(function(n, s) return s end)", "t.lua:2: the key of a rule is a string or an integer, not a term" },
-        .{ "local x = fact_index(function(s) local t = (\"x\"):rep(9) end)", "t.lua:1: attempt to index a string value (constant 'x')" },
+        .{ "local x = fact_index(function(s) local t = (\"x\"):rep(9) end)", "t.lua:1: attempt to call a nil value (method 'rep')" },
         .{ "local x = fact_index(function(s) local t = tostring(s) while true do t = t .. t end end)", "t.lua:2: the function of an index does too much work" },
     };
     for (cases) |case| {
@@ -370,6 +373,16 @@ test "an error in a script is reported with its place" {
     try expectBroken("return rule.an_l(have(goal, rule.mp))", "t.lua:2: a function is no proof");
     try expectBroken("return call.auto(call.auto())", "t.lua:2: auto! got one proof; write auto! { p }");
     try expectBroken("return rule.an_l { call.t {}, c = goal }", "t.lua:2: an_l has no variable c");
+    try expectBroken("return term.all(goal, goal)", "t.lua:2: argument 1 of all is of sort wff, not nat: a /\\ a /\\ a");
+    try expectBroken("return call.no {}", "t.lua:2: attempt to call a nil value (field 'no')");
+    try expectBroken("return hole \"no\"", "t.lua:2: there is no sort no here");
+    try expectBroken("return depends(goal, goal)", "t.lua:2: this is no bound variable: a /\\ a /\\ a");
+    try expectBroken("return statement(\"mp\", { c = goal })", "t.lua:2: mp has no variable c");
+    try expectBroken("return have(goal, have(goal[1], rule.mp { rule.mp, rule.mp }))", "t.lua:2: premise 1 of mp is no proof");
+    try expectBroken("return try(goal, goal)", "t.lua:2: a term is no proof");
+    try expectBroken("return (\"%x\"):format(1)", "t.lua:2: format knows %s, %d and %%, nothing else");
+    try expectBroken("return (\"%d\"):format \"x\"", "t.lua:2: format got a string for a %d");
+    try expectBroken("return (\"%s\"):format()", "t.lua:2: format has no value for its %s number 1");
     try expectBroken("return rule.an_l { call.t {}, a = 1 }", "t.lua:2: a is a number, not a term");
     try expectBroken("return goal", "t returned a term, not a proof");
     try expectBroken("return { [0] = 7 }", "this is no proof");
@@ -393,14 +406,14 @@ test "an error in a script is reported with its place" {
     try expectBroken("return goal + 1", "t.lua:2: attempt to perform arithmetic on a term value (local 'goal')");
     try expectBroken("error(\"why\", 0)", "t.lua:2: why");
     try expectBroken("error {}", "t.lua:2: an error that is a table, not a message");
-    try expectBroken("local p = call.t {} p[1] = p return p", "the proof nests more than 1024 steps; give some a line of their own with have");
+    try expectBroken("local p = call.t {} p[1] = p return p", "the proof nests more than 200 steps; give some a line of their own with have");
 }
 
 test "scripts cannot read files, compile code, catch errors or see addresses" {
     try tactics.require("lua");
     try expectFailure(
         \\for _, name in ipairs { "io", "os", "debug", "load", "loadfile", "dofile", "require", "pcall", "xpcall",
-        \\  "coroutine", "warn", "collectgarbage", "string", "math", "package" } do
+        \\  "coroutine", "warn", "collectgarbage", "math", "package" } do
         \\  if _G[name] then fail(name) end
         \\end
         \\for _, x in ipairs { goal, term, rule, call } do assert(getmetatable(x) == false) end
@@ -474,7 +487,7 @@ test "a call in a tactic's proof that fails is named, with the line it is on" {
     const Case = struct { body: []const u8, err: anyerror, name: []const u8, note: []const u8 };
     for ([_]Case{
         .{
-            .body = "return rule.an_i { have(goal[1], call.nope { cited[1] }), cited[1] }",
+            .body = "return rule.an_i { have(goal[1], { [0] = \"nope!\", cited[1] }), cited[1] }",
             .err = error.UnknownTactic,
             .name = "nope!",
             .note = "in the proof the tactic found: l2_1!1: $ a /\\ a $ by nope! [#h]",
@@ -591,6 +604,168 @@ test "an argument that cites nothing is reported where it stands" {
     const diag = (try run(arena.allocator(), "return nil", "t! [l1, l7]")).?;
     try std.testing.expectEqual(error.UnknownLabel, diag.err);
     try std.testing.expectEqual(2, diag.span.?.end - diag.span.?.start);
+}
+
+test "a rule's statement can be read, and what variables a term may mention" {
+    try tactics.require("lua");
+    try expectProof(
+        \\local a = goal[2]
+        \\local c, m = statement "mp"
+        \\assert(c == m.b and c.kind == "hole" and m[2] == m.a and m[1] == term.im(m.a, m.b) and m[3] == nil)
+        \\c, m = statement("mp", { a = a })
+        \\assert(m.a == a and m[2] == a and m.b.kind == "hole" and m.b ~= statement "mp")
+        \\local h = hole "wff"
+        \\assert(h ~= hole "wff" and h.sort == "wff" and h.kind == "hole" and not h.bound)
+        \\local x = fresh "nat"
+        \\local y = fresh("nat", x)
+        \\assert(x == parse "u" and y == parse "v" and fresh("nat", term.P(x), y) == nil and fresh "wff" == nil)
+        \\assert(x.bound and x.kind == "var" and not a.bound and not goal.bound)
+        \\local px = term.P(x)
+        \\assert(depends(px, x) and not depends(px, y) and not depends(a, x))
+        \\assert(match("all_c", term.all(x, a)).a == a and match("all_c", term.all(x, px)) == nil)
+        \\assert(match("all_c", term.all(x, term.P(y))).x == x)
+        \\return rule.an_i { cited[1], cited[2] }
+    , "t! [l1, #h]");
+}
+
+test "the text functions" {
+    try tactics.require("lua");
+    try expectProof(
+        \\local s = "simp_add"
+        \\assert(s:sub(1, 5) == "simp_" and s:sub(-3) == "add" and s:sub(3, 2) == "" and s:sub(0, 99) == s)
+        \\assert(string.sub(s, math_none, 1) == "s" and s:sub(-99, 2) == "si" and (""):sub(1) == "")
+        \\assert(s:len() == 8 and #s == 8 and s:byte() == 115 and s:byte(-1) == 100 and s:byte(9) == nil)
+        \\assert(("%s is %d%%, %s"):format(goal[2], 3, {}) == "a is 3%, table")
+        \\assert(getmetatable(s) == false)
+        \\return rule.an_i { cited[1], cited[2] }
+    , "t! [l1, #h]");
+}
+
+test "try has a proof checked at once, and the tactic goes on when it does not hold" {
+    try tactics.require("lua");
+    try expectProof(
+        \\if goal.kind == "var" then return cited[1] end
+        \\local a = goal[2]
+        \\local none, why = try(goal[1], rule.an_l { cited[1] })
+        \\assert(none == nil and why:sub(1, 13) == "the statement", why)
+        \\-- The lines before it can be cited, and what calls prove.
+        \\local pair = have(goal[1], rule.an_i { cited[1], call.t { cited[1] } })
+        \\local again = try(a, rule.an_l { pair })
+        \\local found = try(goal[1], rule.an_i { call.t { cited[1] }, again })
+        \\-- A citation proves what it states.
+        \\assert(try(a, again) == again and have(goal[1], pair) == pair)
+        \\none, why = try(goal, pair)
+        \\assert(none == nil and why == "the fact cited is a /\\ a, not a /\\ a /\\ a", why)
+        \\none, why = try(term.an(hole "wff", a), rule.an_i { again, again })
+        \\assert(none == nil and why:sub(1, 6) == "a line")
+        \\return rule.an_i { found, cited[1] }
+    , "t! [#h]");
+}
+
+test "a tactic tries others in turn, on a line and inside one" {
+    try tactics.require("lua");
+    try tactics.require("search");
+    const script =
+        \\tactic("first", function(goal)
+        \\  local why = "nothing to try"
+        \\  for _, p in ipairs(cited) do
+        \\    local done, reason = try(goal, p)
+        \\    if done then return done end
+        \\    why = reason
+        \\  end
+        \\  fail(why)
+        \\end)
+        \\tactic("no", function(goal) fail "never" end)
+        \\tactic("pair", function(goal) return rule.an_i { have(goal[1], call.auto {}), call.auto {} } end)
+    ;
+    try expectScript(script,
+        \\l1: $ a /\ a $ by first! [no!, auto!]
+        \\l2: $ (a /\ a) /\ a $ by an_i [first! [no!, auto!], first! [no!, first! [no!, an_l [l1]]]]
+        \\l3: $ (a /\ a) /\ a $ by first! [no!, pair!]
+        \\
+    );
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // A search shows what was found, under labels a proof can have.
+    const found = try search(arena.allocator(), script, "first? [no!, pair!]");
+    try std.testing.expectEqual(1, found.items.len);
+    try std.testing.expectEqualStrings(
+        \\l1_3: $ a /\ a $ by an_i (a := $ a $, b := $ a $) [#1, #1]
+        \\l1: $ (a /\ a) /\ a $ by an_i [l1_3, #1]
+        \\
+    , found.items[0].replacement);
+}
+
+test "a tactic may prove a line with one it has stated itself" {
+    try tactics.require("lua");
+    try expectProof("return have(goal, rule.an_i { cited[1], cited[2] })", "t! [l1, #h]");
+    try expectProof(
+        \\local p = have(goal, rule.an_i { cited[1], cited[2] })
+        \\have(goal[1], rule.an_l { p })
+        \\return p
+    , "t! [l1, #h]");
+    try expectBroken("return fact_index", "t returned a function, not a proof");
+    try expectFailure("return cited[1]", "t! [l1]", error.TacticBroken, "t proved a line with a citation; a line needs a rule");
+}
+
+test "a line stated with have is to hold, also when a try comes after it" {
+    try tactics.require("lua");
+    for ([_][]const u8{ "t! [#h]", "an_i [t! [#h], #h]" }) |call| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const diag = (try run(arena.allocator(),
+            \\have(cited and parse "a /\\ a", rule.an_l { cited[1] })
+            \\try(goal, cited[1])
+            \\try(parse "a /\\ a", rule.an_i { cited[1], cited[1] })
+            \\fail "not reached"
+        , call)).?;
+        try std.testing.expectEqual(error.ExpectedTermApp, diag.err);
+        try expectLastNote(arena.allocator(), "in the proof the tactic found: l2_1!1: $ a /\\ a $ by an_l [#h]", diag);
+    }
+}
+
+test "the facts of a proof are those there when the tactic was called" {
+    try tactics.require("lua");
+    try expectScript(
+        \\local facts = fact_index(function(s) return s end)
+        \\tactic("fact", function(goal)
+        \\  local s, p = facts(goal)()
+        \\  return s and p
+        \\end)
+        \\tactic("t", function(goal)
+        \\  assert(try(goal[1], rule.an_i { cited[1], cited[1] }))
+        \\  assert(facts(goal[1])() == nil)
+        \\  local both = try(goal, rule.an_i { call.fact {}, cited[1] })
+        \\  assert(both and facts(goal[1])() == nil)
+        \\  return both
+        \\end)
+    ,
+        \\l1: $ (a /\ a) /\ a $ by t! [#h]
+        \\l2: $ (a /\ a) /\ a $ by t! [#h]
+        \\
+    );
+}
+
+test "what a tactic tries has a limit of its own, for all that runs in it" {
+    try tactics.require("lua");
+    for ([_][]const u8{
+        "while true do try(goal, rule.an_l { cited[1] }) end",
+        // Each level tries the next twice.
+        "try(goal, call.t { cited[1] }) try(goal, call.t { cited[1] }) fail \"no\"",
+        // The steps of the tactics it runs count, not only the checks.
+        "if #cited == 2 then while true do end end while true do try(goal, call.t { cited[1], cited[1] }) end",
+    }) |body| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const diag = (try run(arena.allocator(), body, "t! (budget: 1) [#h]")).?;
+        try std.testing.expectEqual(error.TacticFailed, diag.err);
+        try std.testing.expectEqualStrings("budget", diag.detail.tactic_failure.stop.?);
+        try std.testing.expectEqualStrings(
+            "what it tries may take 1 seconds' work in all; give it more with (budget: 10)",
+            diag.detail.tactic_failure.reason.?,
+        );
+    }
 }
 
 test "scripts that do not load" {

@@ -61,6 +61,7 @@ pub const Scripts = struct {
             .stopped => |stop| switch (stop) {
                 .work => "it does too much work outside its tactics",
                 .memory => "it takes too much memory outside its tactics",
+                .tries => unreachable,
             },
             .failed, .miss => "fail is for tactics",
         };
@@ -73,10 +74,17 @@ pub fn provider(scripts: *const Scripts) tactic.Provider {
     return .{ .name = "lua", .ctx = @constCast(scripts), .register = register };
 }
 
-const params = [_]tactic.ParamSpec{.{ .name = "work", .min = 1, .max = 1_000_000 }};
+const params = [_]tactic.ParamSpec{
+    .{ .name = "work", .min = 1, .max = 1_000_000 },
+    .{ .name = "budget", .min = 1, .max = 100_000 },
+};
 /// `work:` counts in this many Lua instructions.
 const work_unit = 1_000_000;
 const default_work = 100;
+/// `budget:` counts in this many ticks, about a second's, as `auto?`'s does.
+const budget_unit = 1_000_000_000;
+/// Enough for a few searches that find nothing.
+const default_budget = 10;
 
 fn register(registry: *tactic.Registry, ctx: ?*anyopaque) tactic.RegisterError!void {
     const scripts: *const Scripts = @ptrCast(@alignCast(ctx.?));
@@ -97,10 +105,17 @@ fn run(ctx: ?*anyopaque, site: *tactic.Site) anyerror!tactic.Outcome {
     const scripts: *const Scripts = @ptrCast(@alignCast(ctx.?));
     const marker = site.marker.rule_name;
     var work: u64 = default_work;
+    var budget: u64 = default_budget;
     for (site.params) |param| {
-        if (tunables.accepted(&params, param)) work = param.value;
+        if (!tunables.accepted(&params, param)) continue;
+        if (std.mem.eql(u8, param.name, "work")) work = param.value else budget = param.value;
     }
-    var host: Host = .{ .work = site.work, .site = site, .work_left = work * work_unit };
+    var host: Host = .{
+        .work = site.work,
+        .site = site,
+        .work_left = work * work_unit,
+        .tries_limit = budget * budget_unit,
+    };
     switch (try host.call(scripts.chunks, marker[0 .. marker.len - 1])) {
         .done => {
             const fragments = try site.work.alloc(tactic.Fragment, 1);
@@ -125,6 +140,11 @@ fn run(ctx: ?*anyopaque, site: *tactic.Site) anyerror!tactic.Outcome {
                     "it may take {d} million steps; give it more with (work: {d})",
                     .{ work, @min(10 * work, params[0].max) },
                 ),
+                .tries => try std.fmt.allocPrint(
+                    site.work,
+                    "what it tries may take {d} seconds' work in all; give it more with (budget: {d})",
+                    .{ budget, @min(10 * budget, params[1].max) },
+                ),
                 .memory => std.fmt.comptimePrint(
                     "it may hold {d} MB in its variables",
                     .{host_mod.max_memory / (1024 * 1024)},
@@ -133,6 +153,7 @@ fn run(ctx: ?*anyopaque, site: *tactic.Site) anyerror!tactic.Outcome {
             .end = .{ .stop = switch (stop) {
                 .work => .work,
                 .memory => .memory,
+                .tries => .budget,
             } },
         },
     }

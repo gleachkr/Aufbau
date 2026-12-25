@@ -97,8 +97,7 @@ fn failures(
     block: ProofBlock,
     only_past: ?*const std.StringHashMapUnmanaged(void),
 ) ![]const Diagnostic {
-    const sink = try allocator.create(DiagnosticSink);
-    sink.* = DiagnosticSink.init(mm0_src, proof_src);
+    const sink: *DiagnosticSink = try .create(allocator, mm0_src, proof_src);
     var held: ?Diagnostic = null;
     point.checkAlone(allocator, mm0_src, proof_src, block, .{
         .placeholders = true,

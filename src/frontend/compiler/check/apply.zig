@@ -2,6 +2,7 @@
 //! applications, hypothesis names) into checked refs.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const ExprId = @import("../../expr.zig").ExprId;
 const TheoremContext = @import("../../expr.zig").TheoremContext;
 const GlobalEnv = @import("../../env.zig").GlobalEnv;
@@ -302,10 +303,18 @@ pub fn applyRuleApplication(
 /// `applyRuleApplication` once per nested inline application. A level costs
 /// tens of KiB of native stack (several times that in Debug), so nesting the
 /// parser accepts (`ProofScript.max_inline_depth`) can still overflow the
-/// runtime stack; on wasm that silently corrupts linear memory. Sized below
-/// the 8 MiB stack the wasm executables link with, leaving room for one
+/// runtime stack. Sized below a native 8 MiB stack, leaving room for one
 /// level and the non-recursive work under it.
-const check_stack_guard_bytes = 6 * 1024 * 1024;
+///
+/// A wasm module has two stacks. On its own, 8 MiB in its memory, an overflow
+/// silently corrupts what is under it. The engine's, for calls and locals,
+/// cannot be measured from inside, and an overflow there kills the module. It
+/// is the smaller: a Chromium worker, where the editor runs, has 500 KiB. It
+/// fills in step with the module's own (a level of inline proof takes 6.6 KiB
+/// here and 1.1 KiB there, a tactic run in a tactic's `try` 20 and 3.5), so
+/// the limit on this one keeps that one, with what is used before the check
+/// begins (some 100 KiB), under 450 KiB.
+pub const check_stack_guard_bytes = if (builtin.cpu.arch.isWasm()) 1792 * 1024 else 6 * 1024 * 1024;
 
 /// Fail the application once the stack below `CompilerContext.stack_base`
 /// passes `check_stack_guard_bytes`. Kept out of line so its diagnostic does

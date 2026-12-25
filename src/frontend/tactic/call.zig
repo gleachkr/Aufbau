@@ -21,6 +21,7 @@ const tunables = @import("./tunables.zig");
 const applicationAtPath = @import("./source/placeholders.zig").applicationAtPath;
 const expectedGoalForInlineTarget = @import("./source/inline_target.zig").expectedGoalForInlineTarget;
 const Goal = @import("./types.zig").Goal;
+const check_stack_guard_bytes = @import("../compiler/check/apply.zig").check_stack_guard_bytes;
 const ProofScript = @import("../proof_script.zig");
 const RuleApplication = ProofScript.RuleApplication;
 const Ref = ProofScript.Ref;
@@ -207,6 +208,7 @@ fn prove(
             },
         };
     }
+    try checkStack(walk, line, marker);
     // The run's memory is freed with it, so it is not the theorem's arena
     // that holds it.
     var work_state = ReclaimingAllocator.init(
@@ -218,12 +220,17 @@ fn prove(
     defer _ = theory.parser.swapAllocator(parser_allocator);
 
     const proof_src = outer.proof_source.?;
-    var sink = DiagnosticSink.init(outer.source, proof_src);
-    var compiler = CompilerContext.init(outer.source, proof_src, .none, &sink);
+    const sink: *DiagnosticSink = try .create(work, outer.source, proof_src);
+    var compiler = CompilerContext.init(outer.source, proof_src, .none, sink);
     // The line's other calls stand as markers, admitted as their goals.
     compiler.allow_search_placeholders = true;
     compiler.run_tactics = false;
     compiler.debug.tactics = outer.debug.tactics;
+    // What it has checked is part of this check, if that is one a tactic
+    // asked for: so is its cost, its nesting and its stack.
+    compiler.work_budget = outer.work_budget;
+    compiler.found_depth = outer.found_depth + 1;
+    compiler.stack_base = outer.stack_base;
 
     var theorem = try walk.theorem.fork(work);
     var own = try Check.LineWalk.init(&compiler, work, theory, walk.assertion, walk.block, &theorem);
@@ -353,6 +360,16 @@ fn prove(
         .failure = &.{ .err = err, .diagnostic = outer.getDiagnostic().? },
     });
     return err;
+}
+
+/// The stack the checks and tactics around a run may have used when it
+/// starts. The rest of what the checker allows is for the run.
+const run_stack_bytes = check_stack_guard_bytes / 4 * 3;
+
+/// Fail the call `marker` when too little of the stack is left to run it.
+fn checkStack(walk: *const Check.LineWalk, line: ProofScript.ProofLine, marker: RuleApplication) !void {
+    if (walk.compiler.stack_base.? -| @frameAddress() <= run_stack_bytes) return;
+    return fail(walk, line, marker, error.CheckStackExhausted, .none, marker.rule_span);
 }
 
 fn fail(

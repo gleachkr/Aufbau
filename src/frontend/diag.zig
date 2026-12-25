@@ -1978,9 +1978,13 @@ pub fn writeOmittedWarningsSummary(writer: anytype, count: usize) !void {
     try printT(writer, "omitted_warnings", .{count});
 }
 
-/// Why the proof a tactic found does not check: `diag`, with its notes.
-pub fn renderRefusedProof(writer: *std.Io.Writer, diag: Diagnostic) !void {
-    try writer.writeAll(t("detail_proof_refused"));
+/// What the reason a tactic's proof was refused for starts with.
+pub fn refusedProofHeading() []const u8 {
+    return t("detail_proof_refused");
+}
+
+/// `diag`, the checker's error for a line a tactic wrote, with its notes.
+pub fn renderRefusedLine(writer: *std.Io.Writer, diag: Diagnostic) !void {
     try renderDiagnostic(writer, diag, "\n    ");
     for (diag.noteSlice()) |note| {
         try writer.writeAll("\n    ");

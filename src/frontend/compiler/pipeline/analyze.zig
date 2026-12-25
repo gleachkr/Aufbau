@@ -153,8 +153,8 @@ pub const BlockPoint = struct {
         block: TheoremBlock,
         alone: Alone,
     ) !void {
-        var dropped = DiagnosticSink.init(mm0_src, proof_src);
-        const diagnostics = alone.diagnostics orelse &dropped;
+        const diagnostics = alone.diagnostics orelse try DiagnosticSink.create(allocator, mm0_src, proof_src);
+        defer if (alone.diagnostics == null) allocator.destroy(diagnostics);
         var context = CompilerContext.init(mm0_src, proof_src, .none, diagnostics);
         var theorem_scratch = ArenaAllocator.init(allocator);
         defer theorem_scratch.deinit();
