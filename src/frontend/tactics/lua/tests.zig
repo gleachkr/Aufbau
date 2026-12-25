@@ -283,6 +283,37 @@ test "a call's goal has the values earlier lines gave the unknowns in it" {
     };
 }
 
+test "every call starts from what the scripts left, one inside another too" {
+    try tactics.require("lua");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // `t` calls itself three deep. Each call has its own `count` and `seen`,
+    // which it fills far enough to need more memory than the scripts did.
+    var compiler = try compilerFor(arena.allocator(),
+        \\delimiter $ ( ) $;
+        \\provable sort wff;
+        \\axiom same (a: wff): $ a $ > $ a $;
+        \\theorem x (a: wff) (h: $ a $): $ a $;
+    , "x\n---\nl1: $ a $ by t! [#h]\nl2: $ a $ by t! [l1]\n",
+        \\local count, seen = 0, { start = "kept" }
+        \\tactic("t", function(goal)
+        \\  local depth = (given "a" and 1 or 0) + (given "b" and 1 or 0)
+        \\  assert(count == 0 and #seen == 0 and seen.start == "kept")
+        \\  count, seen.start = 1 + depth, nil
+        \\  for i = 1, 20000 do seen[i] = "item " .. i + depth end
+        \\  if depth < 2 then
+        \\    assert(try(goal, call.t { cited[1], a = goal, b = depth == 1 and goal or nil }))
+        \\  end
+        \\  assert(count == 1 + depth and #seen == 20000 and seen[20000] == "item " .. 20000 + depth)
+        \\  return rule.same { cited[1] }
+        \\end)
+    );
+    _ = compiler.compileMmb(arena.allocator()) catch {
+        std.debug.print("{s}\n", .{compiler.getDiagnostic().?.detail.tactic_failure.reason orelse ""});
+        return error.TestUnexpectedResult;
+    };
+}
+
 test "a rule's term is of no use outside its index's function" {
     try tactics.require("lua");
     for ([_][2][]const u8{

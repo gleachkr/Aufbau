@@ -5,12 +5,12 @@
 //! applications, which the checker reads as if the user had written it. So
 //! no script is trusted, and nothing here knows of any logic.
 //!
-//! Every call starts clean: it has a Lua state of its own, in which the
-//! theory's scripts run again before the tactic does, so no call can depend
-//! on an earlier one. (`Scripts` keeps them compiled.) What a script does is
-//! counted, in instructions and in bytes, and never timed, and what differs
-//! between two runs of one program (addresses, the clock) is kept from it:
-//! a compile finds the same proofs every time.
+//! Every call starts clean, from Lua as the theory's scripts left it when
+//! they were loaded, so no call can depend on an earlier one. (`Scripts` has
+//! the state, and puts its memory back.) What a script does is counted, in
+//! instructions and in bytes, and never timed, and what differs between two
+//! runs of one program (addresses, the clock) is kept from it: a compile
+//! finds the same proofs every time.
 //!
 //! What a script can call is in `lua/host.zig`.
 
@@ -18,49 +18,56 @@ const std = @import("std");
 const tactic = @import("../tactic/api.zig");
 const host_mod = @import("./lua/host.zig");
 const Host = host_mod.Host;
+const Prepared = host_mod.Prepared;
 const Script = @import("../tactics.zig").Script;
 const Problem = @import("../tactics.zig").Problem;
 const tunables = @import("../tactic/tunables.zig");
 const ReclaimingAllocator = @import("../reclaiming_allocator.zig").ReclaimingAllocator;
 
-/// A theory's scripts, compiled, and the tactics they define.
+/// A theory's scripts, loaded, and the tactics they define.
 pub const Scripts = struct {
     /// In the order they run, all in one environment, so that a later file
     /// can use what an earlier one defines.
-    chunks: []const Chunk = &.{},
+    files: []const Script,
+    prepared: *Prepared,
     /// As markers: `rw?`.
     tactics: []const []const u8 = &.{},
     /// The annotations they read that nothing else does: `@simp`.
     annotations: []const []const u8 = &.{},
-
-    pub const Chunk = host_mod.Chunk;
 
     pub const Loaded = union(enum) {
         scripts: Scripts,
         broken: Problem,
     };
 
-    /// Compile `files` and run them once, for the names of their tactics,
-    /// none of which `registry` may have already, and of their annotations.
-    /// There is no theory yet, so a script that uses it outside a tactic is
-    /// broken. Allocated on `arena`.
+    /// Compile `files` and run them, for the names of their tactics, none of
+    /// which `registry` may have already, and of their annotations. A script
+    /// that uses the theory outside a tactic is broken. Allocated on `arena`.
     pub fn load(arena: std.mem.Allocator, files: []const Script, registry: *const tactic.Registry) !Loaded {
-        const chunks = try arena.alloc(Chunk, files.len);
-        for (files, chunks) |file, *chunk| chunk.* = .{ .label = file.label, .code = file.text };
+        const kept_files = try arena.alloc(Script, files.len);
+        for (files, kept_files) |file, *kept| kept.* = .{
+            .label = try arena.dupe(u8, file.label),
+            .text = try arena.dupe(u8, file.text),
+        };
+        const prepared = try arena.create(Prepared);
         // The run's garbage goes with it.
         var work_state: ReclaimingAllocator = .init(std.heap.page_allocator);
         defer work_state.deinit();
         var host: Host = .{ .work = work_state.allocator(), .taken = registry, .work_left = default_work * work_unit };
-        const message = switch (try host.load(chunks)) {
+        const message = switch (try host.load(kept_files, arena, prepared)) {
             .done => {
-                for (chunks) |*chunk| chunk.code = try arena.dupe(u8, chunk.code);
                 const annotations = try arena.alloc([]const u8, host.declared.items.len);
                 for (host.declared.items, annotations) |name, *kept| kept.* = try arena.dupe(u8, name);
                 const markers = try arena.alloc([]const u8, host.defined.items.len);
                 for (host.defined.items, markers) |name, *marker| {
                     marker.* = try std.mem.concat(arena, u8, &.{ name, "?" });
                 }
-                return .{ .scripts = .{ .chunks = chunks, .tactics = markers, .annotations = annotations } };
+                return .{ .scripts = .{
+                    .files = kept_files,
+                    .prepared = prepared,
+                    .tactics = markers,
+                    .annotations = annotations,
+                } };
             },
             .broken => |place| return .{ .broken = .{
                 .script = place.chunk orelse host.running,
@@ -75,6 +82,24 @@ pub const Scripts = struct {
             .failed, .miss => "fail is for tactics",
         };
         return .{ .broken = .{ .script = host.running, .line = null, .message = message } };
+    }
+
+    /// What a call can start from: the state of the scripts, or, inside
+    /// other calls, one that the innermost of them has for it. Nothing is
+    /// allocated on the theory's arena, which may have moved since `load`.
+    fn idle(self: *const Scripts) !*Prepared {
+        var prepared = self.prepared;
+        while (prepared.running) |outer| {
+            prepared = prepared.inner orelse inner: {
+                const inner = try outer.create(Prepared);
+                var host: Host = .{ .work = outer, .work_left = default_work * work_unit };
+                // They have been loaded before, and do the same each time.
+                if (try host.load(self.files, outer, inner) != .done) return error.OutOfMemory;
+                prepared.inner = inner;
+                break :inner inner;
+            };
+        }
+        return prepared;
     }
 };
 
@@ -121,7 +146,6 @@ fn keepAsWritten(_: ?*anyopaque, _: *const tactic.DirectiveSite) anyerror!void {
 
 fn run(ctx: ?*anyopaque, site: *tactic.Site) anyerror!tactic.Outcome {
     const scripts: *const Scripts = @ptrCast(@alignCast(ctx.?));
-    const marker = site.marker.rule_name;
     var work: u64 = default_work;
     var budget: u64 = default_budget;
     for (site.params) |param| {
@@ -134,7 +158,7 @@ fn run(ctx: ?*anyopaque, site: *tactic.Site) anyerror!tactic.Outcome {
         .work_left = work * work_unit,
         .tries_limit = budget * budget_unit,
     };
-    switch (try host.call(scripts.chunks, marker[0 .. marker.len - 1])) {
+    switch (try host.call(try scripts.idle())) {
         .done => {
             const fragments = try site.work.alloc(tactic.Fragment, 1);
             fragments[0] = .{ .by = host.result.?, .lines = host.lines.items };
@@ -144,7 +168,7 @@ fn run(ctx: ?*anyopaque, site: *tactic.Site) anyerror!tactic.Outcome {
         .failed => |why| return .{ .detail = try withOutput(&host, why) },
         .broken => |place| return .{ .broken = try withOutput(&host, if (place.chunk) |chunk|
             try std.fmt.allocPrint(site.work, "{s}:{d}: {s}", .{
-                scripts.chunks[chunk].label,
+                scripts.files[chunk].label,
                 place.line.?,
                 place.message,
             })

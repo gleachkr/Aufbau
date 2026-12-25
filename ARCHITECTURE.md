@@ -1405,25 +1405,28 @@ An annotation the scripts declare (`annotations "simp"`) is registered as a
 directive that records nothing: a rule keeps its annotations as written
 (`RuleDecl.annotations`), and a script reads them there. With scripts that do
 not load, no annotation of an assertion is reported as unknown.
-`tactics/lua/host.zig` is one run of Lua: every call gets a new state, in
-which the scripts, compiled once, run again before the tactic does, so that
-a call depends on nothing but its site. It counts instructions and bytes,
-and what one instruction may do at length (long strings, the table library),
-ends the run at a limit, and keeps from scripts what would differ between
-two runs (addresses, the clock, the order of tables keyed by tables, when
-garbage is collected). What
-is to last longer than a call goes in an index (`rule_index`, `fact_index`
-in a script; `tactic/indexes.zig`), which holds only the key a script gives
-each rule or fact. An index of rules is a provider state of the theory; one
-of facts belongs to the line walk, forks with it and is cut back when the
-walk rewinds. The function that gives the keys sees one rule or fact, can
-make no terms, and has a work limit of its own, so an entry does not depend
-on the call that makes it. An error gets the line the script had come to from
-a message handler, which runs where it was raised; what a script prints goes
+`tactics/lua/host.zig` is one run of Lua. The scripts run once, when they are
+loaded, and every call starts from the state they left: its memory is put
+back first (`tactics/lua/image.zig`), so that a call depends on nothing but
+its site. A script cannot reach the theory outside its tactics, so the state
+is the same for all calls. A call made while another runs (through `try`)
+gets a state of its own, which goes with the outer call. The host counts
+instructions and bytes, and what one instruction may do at length (long
+strings, the table library), ends the run at a limit, and keeps from scripts
+what would differ between two runs (addresses, the clock, the order of tables
+keyed by tables, when garbage is collected). What is to last longer than a
+call goes in an index (`rule_index`, `fact_index` in a script;
+`tactic/indexes.zig`), which holds only the key a script gives each rule or
+fact. An index of rules is a provider state of the theory; one of facts
+belongs to the line walk, forks with it and is cut back when the walk
+rewinds. The function that gives the keys sees one rule or fact, can make no
+terms, and has a work limit of its own, so an entry does not depend on the
+call that makes it. An error gets the line the script had come to from a
+message handler, which runs where it was raised; what a script prints goes
 with the reason a call failed, and to stderr with `--debug tactics`. When the
 proof of a call does not check, the diagnostic shows the line of it that
-failed, which no source has (`LineWalk.noteFound`; for a marker,
-`refusal` in `tactic/source/land.zig`).
+failed, which no source has (`LineWalk.noteFound`; for a marker, `refusal` in
+`tactic/source/land.zig`).
 
 A script can have a proof checked while it runs, and go on when it does not
 hold (`try`): `check` in `land.zig` steps the line through the call's own

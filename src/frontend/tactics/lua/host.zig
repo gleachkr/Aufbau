@@ -45,12 +45,22 @@ const Vars = @import("../../compiler/vars.zig");
 const MathReader = @import("../../math_reader.zig").MathReader;
 const Debug = @import("../../debug.zig");
 const text_util = @import("../../text_util.zig");
+const Script = @import("../../imports.zig").Script;
+const Image = @import("./image.zig").Image;
 
-/// A script file, compiled.
-pub const Chunk = struct {
-    /// The file's name, for messages.
-    label: []const u8,
-    code: []const u8,
+/// Lua as it is when the scripts have run and no tactic has: what every call
+/// starts from. A script reaches the theory only inside a tactic, so that
+/// this is the same in all of them.
+pub const Prepared = struct {
+    image: Image,
+    lua: *State,
+    memory_left: usize,
+    /// How many scripts there are.
+    chunks: usize,
+    /// The memory of the call that runs in it, if one does. One that this
+    /// call starts needs another state, `inner`, which goes with that memory.
+    running: ?std.mem.Allocator = null,
+    inner: ?*Prepared = null,
 };
 
 /// The bytes a run may hold in Lua.
@@ -116,9 +126,10 @@ pub const RuleIndexes = struct {
 const Indexed = enum { rules, facts };
 
 pub const Host = struct {
-    /// Everything the run makes, the Lua state included, which is not
-    /// closed: it goes with the allocator's owner.
+    /// Everything the run makes but what Lua holds (`lua_memory`).
     work: std.mem.Allocator,
+    /// What the run returns is not to be in it: the next one has it again.
+    lua_memory: std.mem.Allocator = undefined,
     /// Null while the scripts are loaded, when there is no theory.
     site: ?*tactic.Site = null,
     /// Lua instructions the run may still take.
@@ -169,10 +180,8 @@ pub const Host = struct {
     /// dummies.
     names: ?ViewTrace.DiagNames = null,
     named: usize = 0,
-    /// The chunks have run, and with them every `rule_index`, `fact_index`.
-    in_tactic: bool = false,
-    /// How many indexes of each kind the scripts have made so far. As they
-    /// run alike in every call, an index is known by its place among them.
+    /// While the scripts are loaded: how many indexes of each kind they have
+    /// made so far. An index is known by its place among them.
     index_counts: std.EnumArray(Indexed, usize) = .initFill(0),
     /// Set while an index's function runs: what to go back to.
     indexing: ?struct { theorem: *TheoremContext, work_left: u64, names: ?ViewTrace.DiagNames, named: usize } = null,
@@ -201,54 +210,72 @@ pub const Host = struct {
         message: []const u8,
     };
 
-    /// Compile `chunks`, whose code is their source, and run them for the
-    /// names of the tactics they define.
-    pub fn load(self: *Host, chunks: []Chunk) !End {
-        try self.open(chunks.len);
-        const l = self.lua;
-        for (chunks, 0..) |*chunk, index| {
+    /// Compile `scripts` and run them, for the names of the tactics they
+    /// define and for `prepared`, whose memory is from `keeper`.
+    pub fn load(self: *Host, scripts: []const Script, keeper: std.mem.Allocator, prepared: *Prepared) !End {
+        prepared.image.init(keeper);
+        self.chunks = scripts.len;
+        self.lua_memory = prepared.image.allocator();
+        const l = c.lua_newstate(allocate, self) orelse return error.OutOfMemory;
+        self.lua = l;
+        c.extra(l).* = self;
+        c.lua_sethook(l, countWork, c.mask_count, work_interval);
+        try self.reserve(scripts.len);
+        for (scripts, 0..) |script, index| {
             self.running = index;
             // Lua starts a message with the name of the chunk and the line.
             // The name is the chunk's index, which `placed` reads back; a
             // file's name Lua might shorten.
             var name: [24]u8 = undefined;
             const shown = std.fmt.bufPrintSentinel(&name, "={d}", .{index}, 0) catch unreachable;
-            if (c.luaL_loadbufferx(l, chunk.code.ptr, chunk.code.len, shown.ptr, "t") != c.ok) {
+            if (c.luaL_loadbufferx(l, script.text.ptr, script.text.len, shown.ptr, "t") != c.ok) {
                 return .{ .broken = try self.placed(c.string(l, -1).?) };
             }
-            var code: Dump = .{ .allocator = self.work };
-            if (c.lua_dump(l, Dump.write, &code, 0) != 0) return error.OutOfMemory;
-            chunk.code = code.bytes.items;
-            c.lua_settop(l, 0);
         }
-        return try self.protected(chunks, null);
+        const end = try self.protected(runChunks);
+        if (end != .done) return end;
+        c.lua_settop(l, 0);
+        prepared.lua = l;
+        prepared.memory_left = self.memory_left;
+        prepared.chunks = self.chunks;
+        prepared.running = null;
+        prepared.inner = null;
+        try prepared.image.keep();
+        return .done;
     }
 
-    /// Run the tactic `name` of `chunks`, which `load` compiled.
-    pub fn call(self: *Host, chunks: []const Chunk, name: []const u8) !End {
-        try self.open(chunks.len);
+    /// Run the tactic the site's marker names in `prepared`, which no other
+    /// run has.
+    pub fn call(self: *Host, prepared: *Prepared) !End {
+        prepared.running = self.work;
+        defer {
+            prepared.running = null;
+            prepared.inner = null;
+        }
+        prepared.image.restore(self.work);
+        self.chunks = prepared.chunks;
+        self.memory_left = prepared.memory_left;
+        self.lua_memory = prepared.image.allocator();
+        self.lua = prepared.lua;
+        c.extra(self.lua).* = self;
+        c.lua_setallocf(self.lua, allocate, self);
         const walk = self.site.?.walk;
         self.facts = walk.factCount();
         const start = walk.mark();
         defer if (self.standing != 0) walk.rewind(start);
-        return try self.protected(chunks, name);
+        return try self.protected(runTactic);
     }
 
-    fn open(self: *Host, chunks: usize) !void {
-        self.chunks = chunks;
-        self.lua = c.lua_newstate(allocate, self) orelse return error.OutOfMemory;
-        c.extra(self.lua).* = self;
-        c.lua_sethook(self.lua, countWork, c.mask_count, work_interval);
-    }
-
-    /// All of a run that can raise an error, under one protected call.
-    fn protected(self: *Host, chunks: []const Chunk, name: ?[]const u8) !End {
+    /// Call `f` with what is on the stack. All of a run that can raise an
+    /// error is under this one protected call.
+    fn protected(self: *Host, comptime f: anytype) !End {
         const l = self.lua;
-        var program: Program = .{ .chunks = chunks, .tactic = name };
+        const count = c.lua_gettop(l);
         c.lua_pushcclosure(l, explain, 0);
-        c.lua_pushcclosure(l, wrapped(Program.run), 0);
-        c.lua_pushlightuserdata(l, &program);
-        const status = c.lua_pcallk(l, 1, 0, 1, 0, null);
+        c.lua_insert(l, 1);
+        c.lua_pushcclosure(l, wrapped(f), 0);
+        c.lua_insert(l, 2);
+        const status = c.lua_pcallk(l, count, 0, 1, 0, null);
         if (status == c.ok) return self.end orelse .done;
         if (self.fault) |err| return err;
         if (self.end) |end| return end;
@@ -675,70 +702,63 @@ pub const Host = struct {
 
 const no_span: ProofScript.Span = .{ .start = 0, .end = 0 };
 
-/// What one protected call runs: the chunks, then a tactic they define.
-const Program = struct {
-    chunks: []const Chunk,
-    tactic: ?[]const u8,
-
-    fn run(self: *Host) !c_int {
-        const l = self.lua;
-        const program: *const Program = @ptrCast(@alignCast(c.lua_touserdata(l, 1).?));
-        try setUp(self);
-        for (program.chunks, 0..) |chunk, index| {
-            self.running = index;
-            // Compiled code has its chunk's name in it.
-            if (c.luaL_loadbufferx(l, chunk.code.ptr, chunk.code.len, "", "b") != c.ok) {
-                return c.lua_error(l);
-            }
-            c.lua_callk(l, 0, 0, 0, null);
-        }
-        self.in_tactic = true;
-        const name = program.tactic orelse return 0;
-        const site = try self.theory();
-
-        const goal = try goalOf(site) orelse return self.finish(.{
-            .failed = "the line does not say what its goal is",
-        });
-        _ = c.lua_getfield(l, c.registry, tactics_key);
-        c.pushString(l, name);
-        if (c.lua_rawget(l, -2) != .function) {
-            return self.wrong("the script defines {s} only without a theory", .{name});
-        }
-        self.pushTerm(goal);
-        const refs = site.marker.refs;
-        try self.reserve(refs.len);
-        c.lua_createtable(l, @intCast(refs.len), 0);
-        for (refs, 1..) |ref, place| {
-            try self.pushCited(ref);
-            c.lua_rawseti(l, -2, @intCast(place));
-        }
-        c.lua_setglobal(l, "cited");
-        for (refs) |ref| switch (ref) {
-            // Its statement is not known before it is checked.
-            .application => |app| c.pushString(l, app.rule_name),
-            .hyp, .line => self.pushTerm(Refs.sourceRefExpr(site.context, site.theorem, ref) catch |err|
-                return self.finish(.{ .failed = Diag.errorSummary(err) })),
-        };
-        c.lua_callk(l, @intCast(1 + refs.len), 1, 0, null);
-        if (c.lua_type(l, -1) == .nil) return self.finish(.miss);
-        if (!self.isProof()) return self.wrong("{s} returned a {s}, not a proof", .{ name, c.typeName(l, -1) });
-        const found = try self.proof(0);
-        self.result = if (site.path.len != 0 or found == .application) found else .{
-            .application = self.takeLine(found) orelse
-                return self.wrong("{s} proved a line with a citation; a line needs a rule", .{name}),
-        };
-        return 0;
+/// Run the scripts, whose compiled chunks are the arguments.
+fn runChunks(self: *Host) !c_int {
+    const l = self.lua;
+    try setUp(self);
+    for (0..self.chunks) |index| {
+        self.running = index;
+        c.lua_pushvalue(l, @intCast(index + 1));
+        c.lua_callk(l, 0, 0, 0, null);
     }
+    return 0;
+}
 
-    fn goalOf(site: *tactic.Site) !?ExprId {
-        if (site.path.len != 0) return if (site.inline_expectation) |slot| slot.query else null;
-        return switch (site.line_goal) {
-            .concrete => |expr| expr,
-            .holey => |surface| try Holes.internWithLineHoles(site.theorem, site.context.env, surface),
-            else => null,
-        };
+fn runTactic(self: *Host) !c_int {
+    const l = self.lua;
+    const site = try self.theory();
+    const marker = site.marker.rule_name;
+    const name = marker[0 .. marker.len - 1];
+    const goal = try goalOf(site) orelse return self.finish(.{
+        .failed = "the line does not say what its goal is",
+    });
+    _ = c.lua_getfield(l, c.registry, tactics_key);
+    c.pushString(l, name);
+    _ = c.lua_rawget(l, -2);
+    self.pushTerm(goal);
+    const refs = site.marker.refs;
+    try self.reserve(refs.len);
+    c.lua_createtable(l, @intCast(refs.len), 0);
+    for (refs, 1..) |ref, place| {
+        try self.pushCited(ref);
+        c.lua_rawseti(l, -2, @intCast(place));
     }
-};
+    c.lua_setglobal(l, "cited");
+    for (refs) |ref| switch (ref) {
+        // Its statement is not known before it is checked.
+        .application => |app| c.pushString(l, app.rule_name),
+        .hyp, .line => self.pushTerm(Refs.sourceRefExpr(site.context, site.theorem, ref) catch |err|
+            return self.finish(.{ .failed = Diag.errorSummary(err) })),
+    };
+    c.lua_callk(l, @intCast(1 + refs.len), 1, 0, null);
+    if (c.lua_type(l, -1) == .nil) return self.finish(.miss);
+    if (!self.isProof()) return self.wrong("{s} returned a {s}, not a proof", .{ name, c.typeName(l, -1) });
+    const found = try self.proof(0);
+    self.result = if (site.path.len != 0 or found == .application) found else .{
+        .application = self.takeLine(found) orelse
+            return self.wrong("{s} proved a line with a citation; a line needs a rule", .{name}),
+    };
+    return 0;
+}
+
+fn goalOf(site: *tactic.Site) !?ExprId {
+    if (site.path.len != 0) return if (site.inline_expectation) |slot| slot.query else null;
+    return switch (site.line_goal) {
+        .concrete => |expr| expr,
+        .holey => |surface| try Holes.internWithLineHoles(site.theorem, site.context.env, surface),
+        else => null,
+    };
+}
 
 /// The registry's table of the tactics defined so far, by name.
 const tactics_key = "aufbau.tactics";
@@ -917,7 +937,7 @@ fn countWork(l: *State, _: *anyopaque) callconv(.c) void {
     };
 }
 
-/// Lua's allocator: the run's own, up to the memory limit. At the limit Lua
+/// Lua's allocator: `lua_memory`, up to the memory limit. At the limit Lua
 /// collects its garbage and asks again, so what counts is what a script
 /// still holds.
 ///
@@ -938,23 +958,11 @@ fn allocate(ctx: ?*anyopaque, from: ?*anyopaque, old_len: usize, len: usize) cal
         self.starved = true;
         return null;
     }
-    const new = self.work.realloc(old, len) catch return null;
+    const new = self.lua_memory.realloc(old, len) catch return null;
     self.work_left -= work;
     self.memory_left = self.memory_left + old.len - len;
     return if (len == 0) null else new.ptr;
 }
-
-/// Collects a chunk's compiled code.
-const Dump = struct {
-    allocator: std.mem.Allocator,
-    bytes: std.ArrayListUnmanaged(u8) = .empty,
-
-    fn write(_: *State, from: [*]const u8, len: usize, ctx: ?*anyopaque) callconv(.c) c_int {
-        const self: *Dump = @ptrCast(@alignCast(ctx.?));
-        self.bytes.appendSlice(self.allocator, from[0..len]) catch return 1;
-        return 0;
-    }
-};
 
 // ---- terms ----
 
@@ -1018,7 +1026,7 @@ fn termText(self: *Host) !c_int {
 /// has no such term.
 fn termNamed(self: *Host) !c_int {
     const name = try self.textAt(2, "the name of a term");
-    if (self.in_tactic and !self.site.?.context.env.term_names.contains(name)) return 0;
+    if (self.site) |site| if (!site.context.env.term_names.contains(name)) return 0;
     c.lua_pushvalue(self.lua, 2);
     return keepNamed(self, build);
 }
@@ -1027,12 +1035,11 @@ fn termNamed(self: *Host) !c_int {
 /// table at 1 that was asked for it, so that it is made once.
 ///
 /// Outside the tactics every name has one, for a script to keep, and it is
-/// not stored. What the theory has differs from call to call, and the
-/// chunks are to do the same in each (`index_counts`).
+/// not stored: a tactic is to get nil for what the theory does not have.
 fn keepNamed(self: *Host, comptime apply: anytype) c_int {
     const l = self.lua;
     c.lua_pushcclosure(l, wrapped(apply), 1);
-    if (!self.in_tactic) return 1;
+    if (self.site == null) return 1;
     c.lua_pushvalue(l, 2);
     c.lua_pushvalue(l, -2);
     c.lua_rawset(l, 1);
@@ -1302,7 +1309,7 @@ fn ruleAt(self: *Host, name: []const u8) !*const RuleDecl {
 /// has no such rule here.
 fn ruleNamed(self: *Host) !c_int {
     const name = try self.textAt(2, "the name of a rule");
-    if (self.in_tactic and self.site.?.context.env.getRuleId(name) == null) return 0;
+    if (self.site) |site| if (site.context.env.getRuleId(name) == null) return 0;
     c.lua_pushvalue(self.lua, 2);
     return keepNamed(self, applyRule);
 }
@@ -1313,10 +1320,10 @@ fn ruleNamed(self: *Host) !c_int {
 fn tacticNamed(self: *Host) !c_int {
     const l = self.lua;
     const name = try self.textAt(2, "the name of a tactic");
-    if (self.in_tactic and !std.mem.eql(u8, name, "sorry")) {
+    if (self.site) |site| if (!std.mem.eql(u8, name, "sorry")) {
         const marker = try std.mem.concat(self.work, u8, &.{ name, "?" });
-        if (self.site.?.context.provider_states.registry.find(marker) == null) return 0;
-    }
+        if (site.context.provider_states.registry.find(marker) == null) return 0;
+    };
     c.pushString(l, try std.mem.concat(self.work, u8, &.{ name, "!" }));
     return keepNamed(self, applyTactic);
 }
@@ -1572,13 +1579,12 @@ fn respectsBinding(self: *Host, rule: *const RuleDecl, values: []const ?ExprId) 
 /// `annotations("simp", ..)`: the scripts read `--| @simp` at a rule, so it
 /// is no unknown annotation.
 fn declareAnnotations(self: *Host) !c_int {
-    if (self.in_tactic) return self.wrong("annotations are declared outside the tactics", .{});
+    if (self.site != null) return self.wrong("annotations are declared outside the tactics", .{});
     const count = c.lua_gettop(self.lua);
     var at: c_int = 1;
     while (at <= count) : (at += 1) {
         const name = try self.textAt(at, "the name of an annotation");
         if (!isName(name)) return self.wrong("{s} cannot name an annotation", .{name});
-        // Only the first run is asked.
         const registry = self.taken orelse continue;
         const directive = try std.mem.concat(self.work, u8, &.{ "@", name });
         // Two scripts of a theory may read the same one, or one of `abc`'s.
@@ -1627,7 +1633,7 @@ fn makeIndex(comptime of: Indexed) fn (*Host) anyerror!c_int {
     return struct {
         fn make(self: *Host) !c_int {
             const l = self.lua;
-            if (self.in_tactic) return self.wrong("an index is made outside the tactics", .{});
+            if (self.site != null) return self.wrong("an index is made outside the tactics", .{});
             if (c.lua_type(l, 1) != .function) {
                 return self.wrong("an index takes a function, not a {s}", .{c.typeName(l, 1)});
             }
@@ -1776,7 +1782,7 @@ fn fail(self: *Host) !c_int {
 fn print(self: *Host) !c_int {
     const l = self.lua;
     if (self.indexing != null) return self.onlyGiven();
-    if (!self.in_tactic) return self.wrong("print is for tactics", .{});
+    if (self.site == null) return self.wrong("print is for tactics", .{});
     const count = c.lua_gettop(l);
     const start = self.printed.items.len;
     var at: c_int = 1;

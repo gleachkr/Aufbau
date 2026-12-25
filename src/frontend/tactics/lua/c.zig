@@ -16,7 +16,6 @@ pub const Alloc = *const fn (
     old_len: usize,
     len: usize,
 ) callconv(.c) ?*anyopaque;
-pub const Writer = *const fn (*State, [*]const u8, usize, ?*anyopaque) callconv(.c) c_int;
 
 pub const Type = enum(c_int) {
     none = -1,
@@ -41,6 +40,7 @@ pub const mask_count = 1 << 3;
 pub const registry = -1_000_000 - 1000;
 
 pub extern fn lua_newstate(Alloc, ?*anyopaque) ?*State;
+pub extern fn lua_setallocf(*State, Alloc, ?*anyopaque) void;
 pub extern fn lua_sethook(*State, ?Hook, mask: c_int, count: c_int) void;
 pub extern fn lua_callk(*State, args: c_int, results: c_int, ctx: isize, k: ?*anyopaque) void;
 pub extern fn lua_pcallk(
@@ -54,7 +54,6 @@ pub extern fn lua_pcallk(
 pub extern fn lua_error(*State) c_int;
 /// 0 when there is no such level.
 pub extern fn lua_getstack(*State, level: c_int, *Debug) c_int;
-pub extern fn lua_dump(*State, Writer, ?*anyopaque, strip: c_int) c_int;
 
 pub extern fn lua_gettop(*State) c_int;
 pub extern fn lua_settop(*State, c_int) void;

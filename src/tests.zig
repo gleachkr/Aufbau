@@ -13,6 +13,7 @@ comptime {
         _ = @import("./frontend/tactics/conversion/tests/root.zig");
     }
     if (tactics.has("lua")) {
+        _ = @import("./frontend/tactics/lua/image.zig");
         _ = @import("./frontend/tactics/lua/tests.zig");
         _ = @import("./frontend/tactics/lua/libc/libc.zig");
     }

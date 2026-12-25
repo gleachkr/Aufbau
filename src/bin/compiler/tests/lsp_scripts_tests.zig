@@ -46,6 +46,17 @@ test "LSP runs the theory's tactics and checks again when their script changes" 
     try std.testing.expect(session.transport.lastPublishedNone(proof_uri));
 }
 
+test "LSP runs a tactic that tries others" {
+    try Tactics.require("lua");
+    var session: Session = undefined;
+    session.init();
+    defer session.deinit();
+    try openAll(&session, "tactic(\"easy\", function(goal)\n" ++
+        "  return try(goal, call.other {}) and try(goal, call.other {}) and rule.pa()\n" ++
+        "end)\ntactic(\"other\", function() return rule.pa() end)\n");
+    try std.testing.expect(session.transport.lastPublishedNone(proof_uri));
+}
+
 test "LSP reports a script that does not load in the script" {
     try Tactics.require("lua");
     var session: Session = undefined;
