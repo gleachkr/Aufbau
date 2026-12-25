@@ -1177,14 +1177,15 @@ pub const LineWalk = struct {
         }
     }
 
-    /// `binding`'s value as written, holes allowed, with the index of its
-    /// binder in `rule`; null when either is malformed (the check reports
-    /// that).
+    /// `binding`'s value as written, with the index of its binder in `rule`;
+    /// null when the value has no hole, or either is malformed (the check
+    /// reports that).
     fn bindingSurface(
         self: *LineWalk,
         rule: *const RuleDecl,
         binding: ProofScript.ArgBinding,
     ) !?struct { arg_index: usize, expr: *const Expr } {
+        if (!self.theory.parser.mayHaveHole(binding.formula.text)) return null;
         const arg_index = Idents.findRuleArgIndex(rule, binding.name) orelse return null;
         const expr = self.theory.parser.parseHoleyArgText(
             binding.formula.text,
@@ -1194,6 +1195,7 @@ pub const LineWalk = struct {
             error.OutOfMemory => return err,
             else => return null,
         };
+        if (!Holes.contains(expr)) return null;
         return .{ .arg_index = arg_index, .expr = expr };
     }
 
@@ -1309,7 +1311,6 @@ pub const LineWalk = struct {
         const rule = &self.theory.env.rules.items[rule_line.rule_id];
         for (app.arg_bindings) |binding| {
             const surface = (try self.bindingSurface(rule, binding)) orelse continue;
-            if (!Holes.contains(surface.expr)) continue;
             const fit = self.unknowns.recordBinding(
                 self.allocator,
                 &self.theory.parser,

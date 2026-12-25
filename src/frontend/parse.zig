@@ -1773,6 +1773,16 @@ pub const MM0Parser = struct {
             self.unknownPrefixOf(token) != null;
     }
 
+    /// Whether the math text `text` may have a hole: a hole's token, or an
+    /// `@unknown` prefix, stands somewhere in it.
+    pub fn mayHaveHole(self: *const MM0Parser, text: []const u8) bool {
+        for ([_]*const std.StringHashMap(u8){ &self.hole_tokens, &self.unknown_prefixes }) |tokens| {
+            var it = tokens.keyIterator();
+            while (it.next()) |token| if (std.mem.find(u8, text, token.*) != null) return true;
+        }
+        return false;
+    }
+
     /// The longest `@unknown` prefix `token` starts with and is longer than.
     /// A token that is itself a prefix names nothing: it is no named
     /// unknown even when a shorter prefix starts it (`?Γ` beside `?`).

@@ -726,6 +726,10 @@ pub const MM0Parser = struct {
         return self.core.isRegisteredHoleToken(token);
     }
 
+    pub fn mayHaveHole(self: *const MM0Parser, text: []const u8) bool {
+        return self.core.mayHaveHole(text);
+    }
+
     pub fn registerHoleTokenForSort(
         self: *MM0Parser,
         sort_name: []const u8,

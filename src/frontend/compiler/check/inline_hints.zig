@@ -126,6 +126,13 @@ pub fn foldTemplateTransparent(
     expr: ExprId,
     bindings: []?ExprId,
 ) !void {
+    // Most often no definition is in the way.
+    const literal = try allocator.dupe(?ExprId, bindings);
+    defer allocator.free(literal);
+    if (theorem.matchTemplate(template, expr, literal)) {
+        @memcpy(bindings, literal);
+        return;
+    }
     const seeds = try DefOps.BindingSeed.fromOptionalBindings(allocator, bindings);
     defer allocator.free(seeds);
     var def_ops = DefOps.Context.init(allocator, theorem, env);

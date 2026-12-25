@@ -50,6 +50,9 @@ const StrictReplayFailure = struct {
     err: anyerror,
     partial_bindings: []const ?ExprId,
     mismatch: ?Context.ReplayMismatch = null,
+    /// Every part of the rule matched, and the first binder left open is in
+    /// none of them: no other reading of the same parts can fix it.
+    unmentioned: ?usize = null,
 };
 
 const StrictReplayResult = union(enum) {
@@ -737,20 +740,35 @@ pub fn inferBindings(
             defer allocator.free(strict_failure.partial_bindings);
             if (self.getDiagnostic() != null) return strict_failure.err;
             self.setProof(
-                try buildInferenceFailureDiagnostic(
-                    allocator,
-                    env,
-                    theorem,
-                    assertion,
-                    rule,
-                    line,
-                    .strict_replay,
-                    strict_failure.err,
-                    partial_bindings,
-                    strict_failure.partial_bindings,
-                    fresh_context,
-                    strict_failure.mismatch,
-                ),
+                if (strict_failure.unmentioned) |idx|
+                    try buildMissingBinderDiagnostic(
+                        allocator,
+                        env,
+                        theorem,
+                        assertion,
+                        rule,
+                        line,
+                        .strict_replay,
+                        partial_bindings,
+                        strict_failure.partial_bindings,
+                        idx,
+                        fresh_context,
+                    )
+                else
+                    try buildInferenceFailureDiagnostic(
+                        allocator,
+                        env,
+                        theorem,
+                        assertion,
+                        rule,
+                        line,
+                        .strict_replay,
+                        strict_failure.err,
+                        partial_bindings,
+                        strict_failure.partial_bindings,
+                        fresh_context,
+                        strict_failure.mismatch,
+                    ),
             );
             return strict_failure.err;
         },
@@ -826,27 +844,12 @@ fn strictInferBindingsDetailed(
     errdefer allocator.free(bindings);
 
     for (0..rule.args.len) |idx| {
-        const binding = snapshot[idx] orelse {
-            self.maybeSetProof(
-                try buildMissingBinderDiagnostic(
-                    allocator,
-                    env,
-                    theorem,
-                    assertion,
-                    rule,
-                    line,
-                    .strict_replay,
-                    partial_bindings,
-                    snapshot,
-                    idx,
-                    fresh_context,
-                ),
-            );
-            return .{ .failed = .{
-                .err = error.MissingBinderAssignment,
-                .partial_bindings = snapshot,
-            } };
-        };
+        // The caller reports it: often it is no error.
+        const binding = snapshot[idx] orelse return .{ .failed = .{
+            .err = error.MissingBinderAssignment,
+            .partial_bindings = snapshot,
+            .unmentioned = idx,
+        } };
         validateBindingExpr(
             env,
             theorem,
@@ -911,24 +914,40 @@ pub fn inferOptionalBindingsAllowUnresolved(
     prefer_structural_solver: bool,
 ) ![]const ?ExprId {
     const allocator = context.allocator;
-    if (inferBindings(
-        self,
-        context,
-        line,
-        partial_bindings,
-        ref_exprs,
-        line_expr,
-        fresh_context,
-        maybe_view,
-        use_advanced_inference,
-        prefer_structural_solver,
-    )) |bindings| {
-        defer allocator.free(bindings);
-        return try concreteBindingsToOptional(allocator, bindings);
-    } else |err| {
-        if (err != error.MissingBinderAssignment) return err;
-        self.restoreDiagnostic(null);
+    // Without a view the literal match comes first. Where it leaves open only
+    // binders that no part mentions, it has read all there is.
+    var strict: ?StrictReplayFailure = null;
+    defer if (strict) |failure| allocator.free(failure.partial_bindings);
+    if (maybe_view == null) {
+        switch (try strictInferOptional(self, context, line, partial_bindings, ref_exprs, line_expr, fresh_context)) {
+            .complete => |bindings| {
+                defer allocator.free(bindings);
+                return try concreteBindingsToOptional(allocator, bindings);
+            },
+            .failed => |failure| strict = failure,
+        }
     }
+
+    if (strict == null or strict.?.unmentioned == null) {
+        if (inferBindings(
+            self,
+            context,
+            line,
+            partial_bindings,
+            ref_exprs,
+            line_expr,
+            fresh_context,
+            maybe_view,
+            use_advanced_inference,
+            prefer_structural_solver,
+        )) |bindings| {
+            defer allocator.free(bindings);
+            return try concreteBindingsToOptional(allocator, bindings);
+        } else |err| {
+            if (err != error.MissingBinderAssignment) return err;
+        }
+    }
+    self.restoreDiagnostic(null);
 
     if (maybe_view) |view| {
         if (try inferOptionalBindingsFromViewSeed(
@@ -943,25 +962,45 @@ pub fn inferOptionalBindingsAllowUnresolved(
             return bindings;
         }
         self.restoreDiagnostic(null);
-    }
-
-    // A context share left to inference is read modulo ACUI: exact replay
-    // pairs a bag's members by position. A binder no reading fixes (one
-    // only the premises mention) stays open, and the split is the one the
-    // solver prefers, as when every binder is fixed.
-    if (maybe_view == null and try hasOmittedStructuralBindings(
+        switch (try strictInferOptional(self, context, line, partial_bindings, ref_exprs, line_expr, fresh_context)) {
+            .complete => |bindings| {
+                defer allocator.free(bindings);
+                return try concreteBindingsToOptional(allocator, bindings);
+            },
+            .failed => |failure| strict = failure,
+        }
+    } else if (try hasOmittedStructuralBindings(
         context.env,
         context.registry,
         context.rule,
         partial_bindings,
     )) {
+        // A context share left to inference is read modulo ACUI: exact replay
+        // pairs a bag's members by position. A binder no reading fixes (one
+        // only the premises mention) stays open, and the split is the one the
+        // solver prefers, as when every binder is fixed.
         return try structuralReading(self, context, partial_bindings, ref_exprs, line_expr);
     }
 
-    const cached_unify = try context.cachedUnify();
-    const strict_result = try strictInferBindingsDetailed(
+    const failure = strict.?;
+    if (failure.err != error.MissingBinderAssignment) return failure.err;
+    self.restoreDiagnostic(null);
+    strict = null;
+    return failure.partial_bindings;
+}
+
+fn strictInferOptional(
+    self: *CompilerContext,
+    context: *const RuleInferenceContext,
+    line: anytype,
+    partial_bindings: []const ?ExprId,
+    ref_exprs: []const ExprId,
+    line_expr: ExprId,
+    fresh_context: ?HiddenWitnessFreshContext,
+) !StrictReplayResult {
+    return try strictInferBindingsDetailed(
         self,
-        allocator,
+        context.allocator,
         context.env,
         context.registry,
         context.theorem,
@@ -971,24 +1010,9 @@ pub fn inferOptionalBindingsAllowUnresolved(
         partial_bindings,
         ref_exprs,
         line_expr,
-        cached_unify,
+        try context.cachedUnify(),
         fresh_context,
     );
-    return switch (strict_result) {
-        .complete => |bindings| blk: {
-            defer allocator.free(bindings);
-            break :blk try concreteBindingsToOptional(allocator, bindings);
-        },
-        .failed => |failure| blk: {
-            errdefer allocator.free(failure.partial_bindings);
-            if (failure.err != error.MissingBinderAssignment) {
-                // errdefer frees partial_bindings on this error return.
-                return failure.err;
-            }
-            self.restoreDiagnostic(null);
-            break :blk failure.partial_bindings;
-        },
-    };
 }
 
 /// The structural solver's reading of the line modulo ACUI: its solution,

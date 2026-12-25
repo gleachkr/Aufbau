@@ -43,6 +43,8 @@ This file records notable user-facing changes to Aufbau. The project follows
   in 3.3 GB instead of 4.7 GB. Part of that undoes a slowdown of 0.0.22,
   which counted the members of every context again for each way of reading a
   line that inference had not settled.
+- Proofs with many inline steps check faster, about twice as fast where the
+  statements are long.
 - The compiler and the verifier no longer share an MM0 parser. The
   verifier's is two fifths smaller, with only what checking a file against
   its proof needs, and the compiler's reads what a proof repeats once.
