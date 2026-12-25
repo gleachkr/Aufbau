@@ -194,7 +194,7 @@ fn mm0CompletionsAt(
     options: CompletionOptions,
 ) !void {
     if (annotationContextAt(text, offset)) {
-        try appendAnnotationCompletions(list, allocator, replacement);
+        try appendAnnotationCompletions(list, allocator, replacement, options.tactics);
         return;
     }
     if (lineCommentContextAt(text, offset)) return;
@@ -1043,6 +1043,7 @@ fn appendAnnotationCompletions(
     list: *std.ArrayListUnmanaged(CompletionItem),
     allocator: std.mem.Allocator,
     replacement: SourceRange,
+    tactics: ?*const tactic_mod.Registry,
 ) !void {
     for (annotation_directives) |directive| {
         try list.append(allocator, .{
@@ -1055,8 +1056,9 @@ fn appendAnnotationCompletions(
         });
     }
     // The tactic providers' directives, after the compiler's own.
-    var registry = try tactic_mod.Registry.initBuiltin(allocator);
-    defer registry.deinit();
+    var builtin: ?tactic_mod.Registry = if (tactics == null) try .initBuiltin(allocator) else null;
+    defer if (builtin) |*registry| registry.deinit();
+    const registry = tactics orelse &builtin.?;
     for (registry.directives.items, 0..) |directive, idx| {
         try list.append(allocator, .{
             .label = directive.name,

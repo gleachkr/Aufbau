@@ -25,3 +25,12 @@ l: $ (\ x (\ y (t @ y))) @ b = \ y (sb x b t @ y) $ by simp!
 constant
 --------
 l: $ (\ x (\ y (t @ y))) @ b = \ y (t @ y) $ by simp!
+
+--| @simp
+lemma pair_parts (a: tm): $ pair (fst a) (snd a) = a $
+----
+l: $ pair (fst a) (snd a) = a $ by eq_sym [pair_eta []]
+
+marked_lemma
+------------
+l: $ (\ x (pair (fst x) (snd x))) @ a = a $ by simp!

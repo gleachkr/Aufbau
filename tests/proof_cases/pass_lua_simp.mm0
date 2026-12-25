@@ -1,5 +1,5 @@
 -- A lambda calculus with pairs, for `simp!` of `pass_lua_simp.lua`. The rules
--- it rewrites with are those named `simp_..`.
+-- it rewrites with are those marked `@simp`.
 delimiter $ ( $ $ ) $;
 provable sort wff;
 --| @vars z1 z2 z3 z4
@@ -35,16 +35,28 @@ axiom fst_congr (a b: tm): $ a = b $ > $ fst a = fst b $;
 axiom snd_congr (a b: tm): $ a = b $ > $ snd a = snd b $;
 axiom sb_congr {x: tm} (a b s t: tm x): $ a = b $ > $ s = t $ > $ sb x a s = sb x b t $;
 
-axiom simp_beta {x: tm} (a t: tm x): $ (\ x t) @ a = sb x a t $;
-axiom simp_fst (a b: tm): $ fst (pair a b) = a $;
-axiom simp_snd (a b: tm): $ snd (pair a b) = b $;
-axiom simp_sb_var {x: tm} (a: tm x): $ sb x a x = a $;
-axiom simp_sb_const {x: tm} (a: tm x) (t: tm): $ sb x a t = t $;
-axiom simp_sb_app {x: tm} (a s t: tm x): $ sb x a (s @ t) = sb x a s @ sb x a t $;
-axiom simp_sb_pair {x: tm} (a s t: tm x): $ sb x a (pair s t) = pair (sb x a s) (sb x a t) $;
-axiom simp_sb_fst {x: tm} (a s: tm x): $ sb x a (fst s) = fst (sb x a s) $;
-axiom simp_sb_snd {x: tm} (a s: tm x): $ sb x a (snd s) = snd (sb x a s) $;
-axiom simp_sb_lam {x y: tm} (a: tm x) (t: tm x y): $ sb x a (\ y t) = \ y (sb x a t) $;
+--| @simp
+axiom beta_sb {x: tm} (a t: tm x): $ (\ x t) @ a = sb x a t $;
+--| @simp
+axiom fst_pair (a b: tm): $ fst (pair a b) = a $;
+--| @simp
+axiom snd_pair (a b: tm): $ snd (pair a b) = b $;
+--| @simp
+axiom sb_var {x: tm} (a: tm x): $ sb x a x = a $;
+--| @simp
+axiom sb_const {x: tm} (a: tm x) (t: tm): $ sb x a t = t $;
+--| @simp
+axiom sb_app {x: tm} (a s t: tm x): $ sb x a (s @ t) = sb x a s @ sb x a t $;
+--| @simp
+axiom sb_pair {x: tm} (a s t: tm x): $ sb x a (pair s t) = pair (sb x a s) (sb x a t) $;
+--| @simp
+axiom sb_fst {x: tm} (a s: tm x): $ sb x a (fst s) = fst (sb x a s) $;
+--| @simp
+axiom sb_snd {x: tm} (a s: tm x): $ sb x a (snd s) = snd (sb x a s) $;
+--| @simp
+axiom sb_lam {x y: tm} (a: tm x) (t: tm x y): $ sb x a (\ y t) = \ y (sb x a t) $;
+-- Not for `simp!` as it stands, which would never end.
+axiom pair_eta (a: tm): $ a = pair (fst a) (snd a) $;
 axiom alpha {y z: tm} (t: tm y): $ \ y t = \ z (sb y z t) $;
 
 theorem beta {x y: tm} (a b: tm): $ (\ x (\ y x)) @ a @ b = a $;
@@ -54,3 +66,4 @@ theorem fact {x y: tm} (a: tm x) (b: tm): $ A. x (fst (pair ((\ y (y @ x)) @ a) 
 theorem both {x: tm} (a b: tm): $ A. x (a @ x = b @ x) $ > $ A. x (fst (pair (a @ x) x) = (\ x (b @ x)) @ x) $;
 theorem schematic {x y: tm} (t: tm x) (b: tm): $ (\ x (\ y (t @ y))) @ b = \ y (sb x b t @ y) $;
 theorem constant {x y: tm} (t b: tm): $ (\ x (\ y (t @ y))) @ b = \ y (t @ y) $;
+theorem marked_lemma {x: tm} (a: tm): $ (\ x (pair (fst x) (snd x))) @ a = a $;

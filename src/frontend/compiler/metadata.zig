@@ -379,6 +379,8 @@ fn warnUnknownAnnotations(
     fallback_span: ?Span,
 ) void {
     const compiler = ctx orelse return;
+    // Any of an assertion's may be one that the broken scripts declare.
+    if (provided) |p| if (p.attach == .assertion and p.registry.broken_scripts != null) return;
     outer: for (annotations, 0..) |ann, idx| {
         const directive = annotationDirective(ann) orelse continue;
         for (known) |known_directive| {
@@ -402,6 +404,15 @@ fn warnUnknownAnnotations(
     }
 }
 
+/// Whether something reads the annotation `name` (`@auto`) of an assertion.
+pub fn isAssertionDirective(registry: *const tactic.Registry, name: []const u8) bool {
+    for (known_assertion_directives) |known| {
+        if (std.mem.eql(u8, name, known)) return true;
+    }
+    const directive = registry.findDirective(name) orelse return false;
+    return directive.assertion;
+}
+
 /// Whether any of `annotations` is a directive (`@...`) rather than doc
 /// prose: only a directive can register anything.
 pub fn hasDirective(annotations: []const []const u8) bool {
@@ -411,7 +422,8 @@ pub fn hasDirective(annotations: []const []const u8) bool {
     return false;
 }
 
-fn annotationDirective(ann: []const u8) ?[]const u8 {
+/// The name an annotation starts with, `@auto`; null for doc prose.
+pub fn annotationDirective(ann: []const u8) ?[]const u8 {
     if (ann.len == 0 or ann[0] != '@') return null;
 
     var iter = std.mem.tokenizeAny(u8, ann, " \t\r\n");

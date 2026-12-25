@@ -8,9 +8,11 @@ local function sides(s)
   if s.head == "eq" or s.head == "iff" then return s[1], s[2] end
 end
 
--- By the term it rewrites, each rule named `simp_..`.
+annotations "simp"
+
+-- By the term it rewrites, each rule marked `@simp`.
 local equations = rule_index(function(name, conclusion)
-  if name:sub(1, 5) == "simp_" then return sides(conclusion).head end
+  if annotation(name, "simp") then return sides(conclusion).head end
 end)
 
 -- By the term it is for, each congruence.

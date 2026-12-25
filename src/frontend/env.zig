@@ -67,6 +67,8 @@ pub const RuleDecl = struct {
     /// Where the name is declared: in the proof text when `is_local`, else
     /// in the `.mm0`. Null on a rule built by hand.
     name_span: ?Span = null,
+    /// Its `--|` lines, as written, when one of them is a directive.
+    annotations: []const []const u8 = &.{},
 };
 
 pub const GlobalEnv = struct {

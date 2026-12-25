@@ -35,6 +35,7 @@ const FreshSelect = @import("../../compiler/fresh_select.zig");
 const TemplateExpr = @import("../../rules.zig").TemplateExpr;
 const TermDecl = @import("../../env.zig").TermDecl;
 const RuleDecl = @import("../../env.zig").RuleDecl;
+const Metadata = @import("../../compiler/metadata.zig");
 const SurfaceExpr = @import("../../surface_expr.zig");
 const ViewTrace = @import("../../view_trace.zig");
 const Diag = @import("../../diag.zig");
@@ -134,7 +135,7 @@ pub const Host = struct {
     /// An error ends the run: making its message is no more of its work.
     raised: bool = false,
 
-    /// While the scripts are loaded: the tactics there are without them.
+    /// While the scripts are loaded: what there is without them.
     taken: ?*const tactic.Registry = null,
 
     /// The chunks that are run, by which `placeOf` knows a place.
@@ -143,6 +144,9 @@ pub const Host = struct {
     running: usize = 0,
     /// The tactics the scripts defined, by name.
     defined: std.ArrayListUnmanaged([]const u8) = .empty,
+    /// While the scripts are loaded: the annotations they declared that
+    /// nothing else reads, with their `@`.
+    declared: std.ArrayListUnmanaged([]const u8) = .empty,
     /// What `call` proved the goal with, and the lines in front of it.
     result: ?Ref = null,
     lines: std.ArrayListUnmanaged(tactic.NewLine) = .empty,
@@ -172,8 +176,9 @@ pub const Host = struct {
     index_counts: std.EnumArray(Indexed, usize) = .initFill(0),
     /// Set while an index's function runs: what to go back to.
     indexing: ?struct { theorem: *TheoremContext, work_left: u64, names: ?ViewTrace.DiagNames, named: usize } = null,
-    /// The index is one of rules: `site.theorem` is the rule's own.
-    of_rule: bool = false,
+    /// The rule whose key is made, when the index is one of rules:
+    /// `site.theorem` is the rule's own.
+    of_rule: ?*const RuleDecl = null,
     /// The lookups the script goes through.
     lookups: std.ArrayListUnmanaged(Indexes.Members) = .empty,
 
@@ -390,7 +395,7 @@ pub const Host = struct {
             .named = self.named,
         };
         self.work_left = index_work;
-        if (self.of_rule) {
+        if (self.of_rule != null) {
             site.theorem = theorem;
             self.names = .{ .parser = site.context.parser };
             self.named = 0;
@@ -403,11 +408,11 @@ pub const Host = struct {
         const outside = self.indexing.?;
         self.indexing = null;
         self.work_left = outside.work_left;
-        if (self.of_rule) {
+        if (self.of_rule != null) {
             site.theorem = outside.theorem;
             self.names = outside.names;
             self.named = outside.named;
-            self.of_rule = false;
+            self.of_rule = null;
         }
         if (status == c.error_memory) {
             if (self.starved) return self.indexOverspent();
@@ -432,11 +437,11 @@ pub const Host = struct {
         const bits = @intFromPtr(c.lua_touserdata(self.lua, at).?);
         const id = (bits & ~rule_bit) - 1;
         const of_rule = bits & rule_bit != 0;
-        if (of_rule and !self.of_rule) {
+        if (of_rule and self.of_rule == null) {
             return self.wrong("a term of a rule can be used only by the index's function that is given it", .{});
         }
         // What the function kept of another rule may name none of this one's.
-        if (of_rule != self.of_rule or id >= self.site.?.theorem.interner.count()) return self.onlyGiven();
+        if (of_rule != (self.of_rule != null) or id >= self.site.?.theorem.interner.count()) return self.onlyGiven();
         return @intCast(id);
     }
 
@@ -454,7 +459,7 @@ pub const Host = struct {
     fn pushTerm(self: *Host, expr: ExprId) void {
         // A null pointer is no address a pointer type can hold.
         const bits = @as(usize, expr) + 1;
-        c.lua_pushlightuserdata(self.lua, @ptrFromInt(if (self.of_rule) bits | rule_bit else bits));
+        c.lua_pushlightuserdata(self.lua, @ptrFromInt(if (self.of_rule != null) bits | rule_bit else bits));
     }
 
     /// Refuse the key at `at` if its place in a table is chance.
@@ -752,6 +757,8 @@ fn setUp(self: *Host) !void {
         c.lua_setglobal(l, name);
     }
     inline for (.{
+        .{ "annotation", annotation },
+        .{ "annotations", declareAnnotations },
         .{ "fact_index", makeIndex(.facts) },
         .{ "depends", depends },
         .{ "fail", fail },
@@ -1553,6 +1560,56 @@ fn respectsBinding(self: *Host, rule: *const RuleDecl, values: []const ?ExprId) 
     return BindingValidation.firstDepViolationOverMasks(u55, rule.args, deps) == null;
 }
 
+// ---- annotations ----
+
+/// `annotations("simp", ..)`: the scripts read `--| @simp` at a rule, so it
+/// is no unknown annotation.
+fn declareAnnotations(self: *Host) !c_int {
+    if (self.in_tactic) return self.wrong("annotations are declared outside the tactics", .{});
+    const count = c.lua_gettop(self.lua);
+    var at: c_int = 1;
+    while (at <= count) : (at += 1) {
+        const name = try self.textAt(at, "the name of an annotation");
+        if (!isName(name)) return self.wrong("{s} cannot name an annotation", .{name});
+        // Only the first run is asked.
+        const registry = self.taken orelse continue;
+        const directive = try std.mem.concat(self.work, u8, &.{ "@", name });
+        // Two scripts of a theory may read the same one, or one of `abc`'s.
+        if (Metadata.isAssertionDirective(registry, directive)) continue;
+        for (self.declared.items) |other| {
+            if (std.mem.eql(u8, directive, other)) break;
+        } else try self.declared.append(self.work, directive);
+    }
+    return 0;
+}
+
+/// `annotation(name, "simp")`: the text after `@simp` at the rule `name`, a
+/// string for each time it stands there, or nil.
+fn annotation(self: *Host) !c_int {
+    const l = self.lua;
+    const site = try self.theory();
+    const name = try self.textAt(1, "the name of a rule");
+    const wanted = try self.textAt(2, "the name of an annotation");
+    const rule = if (self.indexing == null) try ruleAt(self, name) else rule: {
+        const own = self.of_rule orelse return self.onlyGiven();
+        if (!std.mem.eql(u8, own.name, name)) return self.onlyGiven();
+        break :rule own;
+    };
+    const directive = try std.mem.concat(self.work, u8, &.{ "@", wanted });
+    if (!Metadata.isAssertionDirective(site.context.provider_states.registry, directive)) {
+        return self.wrong("the annotation {s} is not declared: annotations(\"{s}\")", .{ wanted, wanted });
+    }
+    try self.reserve(rule.annotations.len);
+    var found: c_int = 0;
+    for (rule.annotations) |text| {
+        const start = Metadata.annotationDirective(text) orelse continue;
+        if (!std.mem.eql(u8, start, directive)) continue;
+        c.pushString(l, std.mem.trim(u8, text[start.len..], " \t"));
+        found += 1;
+    }
+    return found;
+}
+
 // ---- indexes ----
 
 /// `rule_index(function(name, conclusion, premise..) .. end)` and
@@ -1649,7 +1706,7 @@ fn ruleKey(self: *Host, site: *tactic.Site, id: usize) !?indexes_mod.Key {
         binder.* = try theorem.addDepFreePlaceholderResolved(arg.sort_name);
     }
     try self.reserve(rule.hyps.len);
-    self.of_rule = true;
+    self.of_rule = rule;
     c.pushString(l, rule.name);
     self.pushTerm(try theorem.instantiateTemplate(rule.concl, binders));
     for (rule.hyps) |hyp| self.pushTerm(try theorem.instantiateTemplate(hyp, binders));
@@ -1695,7 +1752,7 @@ fn define(self: *Host) !c_int {
     return 0;
 }
 
-/// Whether a proof can call a tactic `name`.
+/// Whether `name` can name a tactic or an annotation.
 fn isName(name: []const u8) bool {
     if (name.len == 0 or std.ascii.isDigit(name[0])) return false;
     for (name) |char| if (!std.ascii.isAlphanumeric(char) and char != '_') return false;

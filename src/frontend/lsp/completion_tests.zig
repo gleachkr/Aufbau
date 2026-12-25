@@ -1,5 +1,6 @@
 const std = @import("std");
 const Index = @import("index.zig");
+const tactics = @import("../tactics.zig");
 
 const support = @import("./test_support.zig");
 const buildSnapshot = support.buildSnapshot;
@@ -700,6 +701,23 @@ test "completion returns annotation directives" {
     defer std.testing.allocator.free(completions);
     try std.testing.expect(completionNamed(completions, "@rewrite") != null);
     try std.testing.expect(completionNamed(completions, "@relation") != null);
+}
+
+test "completion offers the annotations a theory's scripts read" {
+    try tactics.require("lua");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const loaded = try tactics.ofTheory(arena.allocator(), &.{.{
+        .label = "a.lua",
+        .text = "annotations(\"simp\", \"congr\")",
+    }});
+    var snapshot = try buildSnapshot("--| @\n", null);
+    defer snapshot.deinit();
+    const completions = try snapshot.completionsAt(arena.allocator(), .mm0, 5, .{ .tactics = &loaded.registry });
+    try std.testing.expect(completionNamed(completions, "@simp") != null);
+    var congruences: usize = 0;
+    for (completions) |item| congruences += @intFromBool(std.mem.eql(u8, item.label, "@congr"));
+    try std.testing.expectEqual(1, congruences);
 }
 
 test "completion returns proof rules, references, and binders" {

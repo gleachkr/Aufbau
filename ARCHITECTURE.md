@@ -1401,6 +1401,10 @@ command line and the browser compiler stop there, and the language server
 reports the error in the script and goes on. A script builds terms and
 returns a proof made of rule applications; the provider hands it to the
 framework as any tactic does, so it knows no logic and trusts no script.
+An annotation the scripts declare (`annotations "simp"`) is registered as a
+directive that records nothing: a rule keeps its annotations as written
+(`RuleDecl.annotations`), and a script reads them there. With scripts that do
+not load, no annotation of an assertion is reported as unknown.
 `tactics/lua/host.zig` is one run of Lua: every call gets a new state, in
 which the scripts, compiled once, run again before the tactic does, so that
 a call depends on nothing but its site. It counts instructions and bytes,

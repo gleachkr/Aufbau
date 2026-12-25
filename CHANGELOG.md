@@ -21,15 +21,17 @@ This file records notable user-facing changes to Aufbau. The project follows
   checked like any other, so a script need not be trusted. `abc`, the
   language server and the browser packages all load scripts; in the editor
   component a theory names its own with `tactics="x.lua"`. A script can read
-  what the theory's rules state, look up rules and facts, and try a proof,
-  other tactics included, and go on when it does not hold. What a call may do
-  is limited (`work:`, in millions of Lua instructions, and `budget:`, in
-  seconds, for all it tries), so a script that never ends does not stop the
-  editor. An error in a script is reported with
-  its line, and one in the proof it returns with the line of that proof. What
-  a tactic prints is shown when it fails, or always with
-  `abc --debug tactics`. After an edit the editor runs again
-  only the tactic calls, `auto!` among them, that the edit affects.
+  what the theory's rules state and how they are annotated, look up rules and
+  facts, and try a proof, other tactics included, and go on when it does not
+  hold. An annotation of its own, such as `--| @simp`, it declares with
+  `annotations "simp"` and reads with `annotation(rule, "simp")`. What a call
+  may do is limited (`work:`, in millions of Lua instructions, and `budget:`,
+  in seconds, for all it tries), so a script that never ends does not stop
+  the editor. An error in a script is reported with its line, and one in the
+  proof it returns with the line of that proof. What a tactic prints is shown
+  when it fails, or always with `abc --debug tactics`. After an edit the
+  editor runs again only the tactic calls, `auto!` among them, that the edit
+  affects.
 
 ### Changed
 

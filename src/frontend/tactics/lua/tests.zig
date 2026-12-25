@@ -815,6 +815,7 @@ test "scripts that do not load" {
         .{ .files = &.{.{ .label = "a.lua", .text = "x.y = 1" }}, .why = "a.lua:1: attempt to index a nil value (global 'x')" },
         .{ .files = &.{.{ .label = "a.lua", .text = "local t = term.add()" }}, .why = "a.lua:1: the theory can be used only inside a tactic" },
         .{ .files = &.{.{ .label = "a.lua", .text = "tactic(\"a b\", print)" }}, .why = "a.lua:1: a b cannot name a tactic" },
+        .{ .files = &.{.{ .label = "a.lua", .text = "annotations \"@simp\"" }}, .why = "a.lua:1: @simp cannot name an annotation" },
         .{ .files = &.{.{ .label = "a.lua", .text = "error(\"0:0: x\", 0)" }}, .why = "a.lua:1: 0:0: x" },
         .{ .files = &.{.{ .label = "a.lua", .text = "while true do end" }}, .why = "a.lua: it does too much work outside its tactics" },
         .{ .files = &.{
@@ -843,6 +844,98 @@ test "a later file uses what an earlier one defines" {
     });
     try std.testing.expect(loaded.registry.find("u?") != null);
     try std.testing.expect(loaded.registry.find("v?") != null);
+}
+
+const annotated_src =
+    \\delimiter $ ( ) $;
+    \\provable sort wff;
+    \\term an (a b: wff): wff; infixl an: $/\$ prec 30;
+    \\--| Conjunction.
+    \\--| @intro  first choice
+    \\--| @intro
+    \\--| @introduction
+    \\axiom an_i (a b: wff): $ a $ > $ b $ > $ a /\ b $;
+    \\--| @syntax elim
+    \\axiom an_l (a b: wff): $ a /\ b $ > $ a $;
+    \\theorem t (a: wff) (h: $ a $): $ a /\ a $;
+;
+
+test "a script reads the annotations of rules, those of the proof text too" {
+    try tactics.require("lua");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var compiler = try compilerFor(arena.allocator(), annotated_src,
+        \\--| @intro mine
+        \\lemma twice (a: wff) (h: $ a $): $ a /\ a $
+        \\---
+        \\l1: $ a /\ a $ by an_i [#h, #h]
+        \\
+        \\t
+        \\---
+        \\l1: $ a /\ a $ by t! [#h]
+        \\
+    ,
+        \\annotations("intro", "introduction", "congr")
+        \\annotations "intro"
+        \\local marked = rule_index(function(name, conclusion)
+        \\  return annotation(name, "intro") and conclusion.head
+        \\end)
+        \\tactic("t", function(goal)
+        \\  local first, second, third = annotation("an_i", "intro")
+        \\  assert(first == "first choice" and second == "" and third == nil)
+        \\  assert(annotation("an_i", "introduction") == "" and annotation("an_l", "intro") == nil)
+        \\  assert(annotation("an_l", "syntax") == "elim" and annotation("an_i", "congr") == nil)
+        \\  local found = marked("an")
+        \\  assert(found() == "twice" and found() == "an_i" and found() == nil)
+        \\  assert(annotation("twice", "intro") == "mine")
+        \\  return rule.twice { cited[1] }
+        \\end)
+    );
+    _ = try compiler.compileMmb(arena.allocator());
+    try std.testing.expectEqual(0, compiler.warningDiagnostics().len);
+}
+
+test "an annotation no script declares is unknown, unless the scripts do not load" {
+    try tactics.require("lua");
+    const Case = struct { script: []const u8, unknown: usize };
+    for ([_]Case{
+        .{ .script = "annotations \"intro\"", .unknown = 1 },
+        .{ .script = "", .unknown = 3 },
+        .{ .script = "annotations \"intro\" oops()", .unknown = 0 },
+    }) |case| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const loaded = try tactics.ofTheory(arena.allocator(), &.{.{ .label = "t.lua", .text = case.script }});
+        var compiler = Compiler.initWithProof(
+            arena.allocator(),
+            annotated_src,
+            "t\n---\nl1: $ a /\\ a $ by an_i [#h, #h]\n",
+        );
+        compiler.tactics = &loaded.registry;
+        _ = try compiler.compileMmb(arena.allocator());
+        const warnings = compiler.warningDiagnostics();
+        try std.testing.expectEqual(case.unknown, warnings.len);
+        for (warnings) |warning| try std.testing.expectEqual(error.UnknownAnnotation, warning.err);
+    }
+}
+
+test "what reading an annotation refuses" {
+    try tactics.require("lua");
+    try expectBroken("annotation(\"an_i\", \"intro\")", "t.lua:2: the annotation intro is not declared: annotations(\"intro\")");
+    try expectBroken("annotation(\"nothing\", \"auto\")", "t.lua:2: there is no rule nothing here");
+    try expectBroken("annotations \"intro\"", "t.lua:2: annotations are declared outside the tactics");
+    const cases = [_][2][]const u8{
+        .{ "local x = rule_index(function(n) return annotation(\"mp\", \"congr\") end)", "t.lua:1: the function of an index can only read what it is given" },
+        .{ "local x = fact_index(function(s) return annotation(\"mp\", \"congr\") end)", "t.lua:1: the function of an index can only read what it is given" },
+    };
+    for (cases) |case| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const script = try std.fmt.allocPrint(arena.allocator(), "{s}\ntactic(\"t\", function() x = x(1) end)", .{case[0]});
+        var compiler = try compilerFor(arena.allocator(), mm0_src, "t\n---\nl1: $ (a /\\ a) /\\ a $ by t!\n", script);
+        try std.testing.expectError(error.TacticBroken, compiler.compileMmb(arena.allocator()));
+        try std.testing.expectEqualStrings(case[1], compiler.getDiagnostic().?.detail.tactic_failure.reason.?);
+    }
 }
 
 test "a script's tactic cannot have the name of a built-in one" {

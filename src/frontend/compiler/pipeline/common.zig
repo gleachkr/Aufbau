@@ -368,6 +368,9 @@ pub fn registerAssertion(
         env.removeLastRule(assertion.name);
         return err;
     };
+    if (Metadata.hasDirective(annotations)) {
+        env.rules.items[rule_id].annotations = try env.allocator.dupe([]const u8, annotations);
+    }
 }
 
 /// Whether every sort and term a declaration names is available in `env`.

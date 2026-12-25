@@ -29,6 +29,8 @@ pub const Scripts = struct {
     chunks: []const Chunk = &.{},
     /// As markers: `rw?`.
     tactics: []const []const u8 = &.{},
+    /// The annotations they read that nothing else does: `@simp`.
+    annotations: []const []const u8 = &.{},
 
     pub const Chunk = host_mod.Chunk;
 
@@ -38,9 +40,9 @@ pub const Scripts = struct {
     };
 
     /// Compile `files` and run them once, for the names of their tactics,
-    /// none of which `registry` may have already. There is no theory yet,
-    /// so a script that uses it outside a tactic is broken. Allocated on
-    /// `arena`.
+    /// none of which `registry` may have already, and of their annotations.
+    /// There is no theory yet, so a script that uses it outside a tactic is
+    /// broken. Allocated on `arena`.
     pub fn load(arena: std.mem.Allocator, files: []const Script, registry: *const tactic.Registry) !Loaded {
         const chunks = try arena.alloc(Chunk, files.len);
         for (files, chunks) |file, *chunk| chunk.* = .{ .label = file.label, .code = file.text };
@@ -51,7 +53,7 @@ pub const Scripts = struct {
                 for (host.defined.items, markers) |name, *marker| {
                     marker.* = try std.mem.concat(arena, u8, &.{ name, "?" });
                 }
-                return .{ .scripts = .{ .chunks = chunks, .tactics = markers } };
+                return .{ .scripts = .{ .chunks = chunks, .tactics = markers, .annotations = host.declared.items } };
             },
             .broken => |place| return .{ .broken = .{
                 .script = place.chunk orelse host.running,
@@ -99,7 +101,16 @@ fn register(registry: *tactic.Registry, ctx: ?*anyopaque) tactic.RegisterError!v
         .ctx = ctx,
         .run = run,
     });
+    for (scripts.annotations) |name| try registry.addDirective(.{
+        .name = name,
+        .summary = "an annotation of this theory",
+        .assertion = true,
+        .handle = keepAsWritten,
+    });
 }
+
+/// A script finds the annotation at its rule (`RuleDecl.annotations`).
+fn keepAsWritten(_: ?*anyopaque, _: *const tactic.DirectiveSite) anyerror!void {}
 
 fn run(ctx: ?*anyopaque, site: *tactic.Site) anyerror!tactic.Outcome {
     const scripts: *const Scripts = @ptrCast(@alignCast(ctx.?));
