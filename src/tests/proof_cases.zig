@@ -1105,6 +1105,7 @@ const proof_cases = [_]ProofCase{
     },
     .{ .stem = "pass_sorry_line", .outcome = .sorry },
     .{ .stem = "pass_tactic_call", .outcome = .pass, .calls_tactics = true },
+    .{ .stem = "pass_tactic_call_unknown", .outcome = .pass, .calls_tactics = true },
     // Tactics the theory defines in Lua.
     .{ .stem = "pass_lua_nat", .outcome = .pass, .calls_tactics = true },
     .{ .stem = "pass_lua_prop", .outcome = .pass, .calls_tactics = true },

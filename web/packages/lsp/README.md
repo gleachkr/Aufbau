@@ -69,7 +69,9 @@ and resolves `import "other.mm0";` and `include "other.auf";` against
 open documents, relative to the importing document's URI. So, for example, an 
 `import "prelude.mm0";` in `file:///aufbau-editor/doc1.mm0` looks for 
 `file:///aufbau-editor/prelude.mm0`. A proof file pairs with the theory
-file at the corresponding path.
+file at the corresponding path, and so does the Lua script with the theory's
+own tactics: `doc1.lua` for `doc1.mm0`. A host that leaves the script out gets
+an error at every call of one of its tactics.
 
 An import that no open document answers is read from the files given with
 `setFiles`, which stand in for a disk. Each open document is checked as a

@@ -713,6 +713,14 @@ pub fn build(b: *std.Build) void {
     unit_step.dependOn(&run_verifier_bin_tests.step);
     unit_step.dependOn(&run_fuzz_tests.step);
 
+    // The C library of the browser's Lua, on this machine.
+    const lua_libc_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/frontend/tactics/lua/libc/libc.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) });
+    unit_step.dependOn(&b.addRunArtifact(lua_libc_tests).step);
+
     const cli_smoke_step = b.step(
         "test-cli",
         "Smoke-test native CLI help, version, and I/O errors",
@@ -1004,6 +1012,38 @@ pub fn build(b: *std.Build) void {
     abc_compile_stdin.expectExitCode(3);
     abc_compile_stdin.expectStdErrEqual(sorry_warning);
     cli_smoke_step.dependOn(&abc_compile_stdin.step);
+
+    // The script beside a theory: its tactic called, searched for, and one
+    // that does not load.
+    const has_lua = for (providers) |name| {
+        if (std.mem.eql(u8, name, "lua")) break true;
+    } else false;
+    const abc_compile_tactic = b.addRunArtifact(compiler_exe);
+    abc_compile_tactic.setCwd(b.path("tests/cli"));
+    abc_compile_tactic.addArgs(&.{ "compile", "tactic.mm0", "tactic.auf" });
+    _ = abc_compile_tactic.addOutputFileArg("tactic.mmb");
+    abc_compile_tactic.expectStdErrEqual("");
+    if (has_lua) cli_smoke_step.dependOn(&abc_compile_tactic.step);
+
+    const abc_search_tactic = b.addRunArtifact(compiler_exe);
+    abc_search_tactic.setCwd(b.path("tests/cli"));
+    abc_search_tactic.addArgs(&.{ "search", "tactic.mm0", "tactic_marker.auf" });
+    abc_search_tactic.expectStdOutEqual(
+        "tactic_marker.auf:3  called l1  easy?  found\n" ++
+            "  p\n" ++
+            "1 found, 0 missed\n",
+    );
+    if (has_lua) cli_smoke_step.dependOn(&abc_search_tactic.step);
+
+    const abc_compile_broken = b.addRunArtifact(compiler_exe);
+    abc_compile_broken.setCwd(b.path("tests/cli"));
+    abc_compile_broken.addArgs(&.{ "compile", "broken/main.mm0", "broken/main.auf", "-" });
+    abc_compile_broken.expectExitCode(1);
+    abc_compile_broken.expectStdErrEqual(
+        "abc: unexpected symbol near '='\n" ++
+            "  --> broken/main.lua:2\n",
+    );
+    if (has_lua) cli_smoke_step.dependOn(&abc_compile_broken.step);
 
     const verifier_usage_text =
         "Usage: mm0-zig [OPTIONS] FILE.mmb < FILE.mm0\n" ++

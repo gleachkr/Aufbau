@@ -1,0 +1,6 @@
+-- The first line gives `?x` its value, `a`, and the search for the second
+-- line reads it. Without it the first call takes `c -> b`.
+in_a_binding
+------------
+l1: $ ?x /\ a $ by an_i [#3, #3]
+l2: $ b $ by mp (a := $ ?x $) [auto!, auto!]

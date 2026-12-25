@@ -14,6 +14,9 @@ const std = @import("std");
 const mm0 = @import("mm0");
 const harness = @import("harness.zig");
 const mutate = @import("mutate.zig").mutate;
+const withSmallBudgets = @import("mutate.zig").withSmallBudgets;
+
+const Registry = mm0.CompilerSupport.Search.tactic.Registry;
 
 const Side = enum { mm0, auf, both };
 
@@ -27,22 +30,31 @@ fn compileThenVerify(seeds: []const harness.Seed, input: harness.Input) !void {
     else
         try gpa.dupe(u8, seed.mm0);
     defer gpa.free(mm0_src);
-    const auf_src = if (side != .mm0)
+    const edited = if (side != .mm0)
         try mutate(gpa, smith, seed.auf, seed.mm0)
     else
         try gpa.dupe(u8, seed.auf);
+    defer gpa.free(edited);
+    const auf_src = try withSmallBudgets(gpa, edited);
     defer gpa.free(auf_src);
     input.dump("case.mm0", mm0_src);
     input.dump("case.auf", auf_src);
-    _ = try checkPair(gpa, seed.stem, mm0_src, auf_src);
+    _ = try checkPair(gpa, seed.stem, mm0_src, auf_src, seed.tactics);
 }
 
 /// Whether the pair compiled, after checking it against the oracles above.
-/// `name` labels a failure.
-pub fn checkPair(gpa: std.mem.Allocator, name: []const u8, mm0_src: []const u8, auf_src: []const u8) !bool {
-    const analysis_error = try analyzeError(gpa, mm0_src, auf_src);
+/// `name` labels a failure; `tactics` are those compiled in when null.
+pub fn checkPair(
+    gpa: std.mem.Allocator,
+    name: []const u8,
+    mm0_src: []const u8,
+    auf_src: []const u8,
+    tactics: ?*const Registry,
+) !bool {
+    const analysis_error = try analyzeError(gpa, mm0_src, auf_src, tactics);
 
     var compiler = mm0.Compiler.initWithProof(gpa, mm0_src, auf_src);
+    compiler.tactics = tactics;
     const mmb = compiler.compileMmb(gpa) catch |err| {
         if (err == error.OutOfMemory) return err;
         // What the CLI prints: without a matching diagnostic it can only
@@ -83,8 +95,9 @@ pub fn checkPair(gpa: std.mem.Allocator, name: []const u8, mm0_src: []const u8, 
 }
 
 /// The first error the editor's analysis reports, if any.
-fn analyzeError(gpa: std.mem.Allocator, mm0_src: []const u8, auf_src: []const u8) !?anyerror {
+fn analyzeError(gpa: std.mem.Allocator, mm0_src: []const u8, auf_src: []const u8, tactics: ?*const Registry) !?anyerror {
     var compiler = mm0.Compiler.initWithProof(gpa, mm0_src, auf_src);
+    compiler.tactics = tactics;
     compiler.analyze() catch |err| {
         if (err == error.OutOfMemory) return err;
         return @as(?anyerror, err);
@@ -102,5 +115,5 @@ fn fail(name: []const u8, comptime format: []const u8, args: anytype) noreturn {
 // A proof may call tactics (`auto!`), each a search with its own budget, so
 // the limit is that of the search target.
 test "fuzz compile then verify" {
-    try harness.run("compile", .{ .time_limit_s = 120 }, try harness.seeds(), compileThenVerify);
+    try harness.run("compile", .{ .time_limit_s = 300 }, try harness.seeds(), compileThenVerify);
 }

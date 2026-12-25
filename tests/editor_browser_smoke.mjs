@@ -90,6 +90,12 @@ try {
     join(tempRoot, "lib", "smoke-base.mm0"),
     "provable sort wff;\nterm top: wff;\n",
   );
+  // Its tactics come with it.
+  await writeFile(
+    join(tempRoot, "lib", "smoke-base.lua"),
+    'tactic("reached", function(goal) return rule.top_i() end)\n',
+  );
+  await writeFile(join(tempRoot, "broken.lua"), "\nx = = 1\n");
   const smokeServer = createResultServer(tempRoot, {
     resultPath: "/__smoke_result",
   });
@@ -155,6 +161,7 @@ function smokePageSource() {
         lemma smoke: $ top $
         ----
         l1: $ top $ by easy!
+        l2: $ top $ by reached!
       </script>
     </aufbau-proof>
 
@@ -166,6 +173,22 @@ function smokePageSource() {
         main
         ----
         l1: $ top $ by smoke []
+      </script>
+    </aufbau-proof>
+
+    <aufbau-theory id="broken-theory" tactics="broken.lua">
+      <script type="text/mm0">
+        provable sort wff;
+        term top: wff;
+        axiom top_i: $ top $;
+      </script>
+    </aufbau-theory>
+
+    <aufbau-proof id="broken" theory="broken-theory" debounce="0" lsp="off">
+      <script type="text/auf">
+        lemma fine: $ top $
+        ----
+        l1: $ top $ by top_i
       </script>
     </aufbau-proof>
 
@@ -216,6 +239,17 @@ try {
       return state?.kind === "ok";
     }, label + " cell did not reach verified state");
   }
+
+  // A script named by the tactics attribute that does not load.
+  const broken = document.querySelector("#broken");
+  await waitFor(
+    () => broken.statusState()?.kind === "err",
+    "the cell of a theory with a broken script reported nothing",
+  );
+  check(
+    broken.statusState().text.startsWith("tactics error: "),
+    "a broken script shows as " + broken.statusState().text,
+  );
 
   // The language server sees the same chain: hovering the lemma's name in
   // the second cell resolves it across the cell boundary.

@@ -93,7 +93,7 @@ fn shapes(_: void, input: harness.Input) !void {
 
     var name_buf: [64]u8 = undefined;
     const name = std.fmt.bufPrint(&name_buf, "{t} {d}", .{ shape, size }) catch unreachable;
-    const compiled = try checkPair(gpa, name, mm0.written(), auf.written());
+    const compiled = try checkPair(gpa, name, mm0.written(), auf.written(), null);
     if (valid and size < must_compile_below and !compiled) {
         std.debug.print("{s}: a valid input does not compile\n", .{name});
         @panic("shapes oracle failed");
@@ -265,7 +265,7 @@ test "every shape generates a pair that compiles at size 2" {
         var auf: std.Io.Writer.Allocating = .init(gpa);
         defer auf.deinit();
         const valid = try generate(shape, 2, &mm0.writer, &auf.writer);
-        const compiled = try checkPair(gpa, @tagName(shape), mm0.written(), auf.written());
+        const compiled = try checkPair(gpa, @tagName(shape), mm0.written(), auf.written(), null);
         if (valid != compiled) {
             std.debug.print("{t}: valid {}, compiled {}\n", .{ shape, valid, compiled });
             return error.TestUnexpectedResult;

@@ -17,11 +17,11 @@ pub const ArgBinding = struct {
     span: Span,
 };
 
-/// One `name: INTEGER` entry in a search placeholder's argument list
-/// (`auto? (depth: 8, budget: 6)`). Purely syntactic here: which names are
-/// meaningful, and what their values mean, is the search layer's business
-/// (`tactic/tunables.zig`). Only placeholder applications accept this form;
-/// real rule applications keep the strict `name := $ math $` grammar.
+/// One `name: INTEGER` entry in the argument list of a search placeholder
+/// or a tactic call (`auto? (depth: 8, budget: 6)`). Purely syntactic here:
+/// which names are meaningful, and what their values mean, is the search
+/// layer's business (`tactic/tunables.zig`). Real rule applications do not
+/// accept this form: they keep the strict `name := $ math $` grammar.
 pub const SearchParam = struct {
     name: []const u8,
     name_span: Span,
@@ -80,8 +80,8 @@ pub const RuleApplication = struct {
     rule_span: Span,
     binding_list_span: ?Span = null,
     arg_bindings: []const ArgBinding = &.{},
-    /// Search-tunable parameters (`auto? (depth: 8)`); always empty on
-    /// non-placeholder applications.
+    /// The parameters of a search placeholder or a tactic call
+    /// (`auto? (depth: 8)`); always empty on other applications.
     search_params: []const SearchParam = &.{},
     refs_span: ?Span = null,
     refs: []const Ref = &.{},
@@ -1018,11 +1018,8 @@ pub const Parser = struct {
             return try self.parseRuleApplicationAfterName(rule_start, name);
         }
         var rule_name = try self.parseIdentifier();
-        if (self.peek() == '?') {
-            self.pos += 1;
-            rule_name = self.src[rule_start..self.pos];
-        } else if (self.peek() == '!') {
-            // A tactic call, or `sorry!`.
+        // A search placeholder, or a tactic call or `sorry!`.
+        if (self.peek() == '?' or self.peek() == '!') {
             self.pos += 1;
             rule_name = self.src[rule_start..self.pos];
         }

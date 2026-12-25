@@ -261,8 +261,9 @@ fn withdraw(
 }
 
 /// Replace the record for `root_uri`, clearing diagnostics on files the
-/// previous analysis published for but this one did not.
-fn storeReport(
+/// previous analysis published for but this one did not. Open files it no
+/// longer reads are left to `reportOnLetGo`.
+pub fn storeReport(
     self: *Handler,
     arena: std.mem.Allocator,
     root_uri: []const u8,
@@ -279,6 +280,12 @@ fn storeReport(
         for (gop.value_ptr.published) |old| {
             if (uriListContains(published, old)) continue;
             _ = try withdraw(self, arena, root_uri, old);
+        }
+        for (gop.value_ptr.deps) |old| {
+            if (uriListContains(deps, old) or !self.docs.contains(old)) continue;
+            const owned = try self.allocator.dupe(u8, old);
+            errdefer self.allocator.free(owned);
+            try self.let_go.append(self.allocator, owned);
         }
         gop.value_ptr.deinit(self.allocator);
     } else {

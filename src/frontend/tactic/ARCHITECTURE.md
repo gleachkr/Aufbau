@@ -62,6 +62,12 @@ returns is offered unchecked. A tactic picks the labels of its new lines
 fragment may stand for the line's whole application in place of the marker
 (`Fragment.whole_line`): the edit then replaces everything after `by`.
 
+Written `name!` the tactic is called by the checker instead: `call.zig` runs
+it on a copy of the walk and hands the line back with the proof in place
+(`land.zig` `first`), for the line's own check to judge. `indexes.zig` holds
+what a tactic wants to find facts and rules by. The top-level
+`ARCHITECTURE.md` describes both, and the scripts.
+
 A proof found for a line whose statement has holes fills them as that line
 needs, and a line that cites it may need them otherwise. `land` keeps such
 a suggestion only when the rest of the proof still checks with it

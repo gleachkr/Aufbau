@@ -29,6 +29,7 @@ const mm0_src =
     \\term im (a b: wff): wff; infixr im: $->$ prec 25;
     \\term an (a b: wff): wff; infixl an: $/\$ prec 30;
     \\term P (x: nat): wff;
+    \\term zero: nat;
     \\term all {x: nat} (p: wff x): wff;
     \\def np (a: wff) {.x: nat}: wff = $ all x (P x -> a) $;
     \\axiom mp (a b: wff): $ a -> b $ > $ a $ > $ b $;
@@ -226,6 +227,60 @@ test "what an index refuses" {
         try std.testing.expectEqualStrings(case[1], compiler.getDiagnostic().?.detail.tactic_failure.reason.?);
     }
     try expectBroken("return fact_index(function() end)", "t.lua:2: an index is made outside the tactics");
+}
+
+test "what a script may not build, and what it may leave open" {
+    try tactics.require("lua");
+    try expectBroken("return term.all(term.zero(), goal)", "t.lua:2: argument 1 of all is to be a bound variable: zero");
+    // A variable whose value has a hole is left to the checker.
+    try expectProof("return rule.an_i { cited[1], cited[2], a = term.an(hole \"wff\", goal[2]) }", "t! [l1, #h]");
+}
+
+test "the key of a fact is a part of it" {
+    try tactics.require("lua");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var compiler = try compilerFor(arena.allocator(), mm0_src, "t\n---\nl1: $ (a /\\ a) /\\ a $ by t!\n",
+        \\local wanted
+        \\local facts = fact_index(function(s) return wanted end)
+        \\tactic("t", function(goal) wanted = goal; facts(goal) end)
+    );
+    try std.testing.expectError(error.TacticBroken, compiler.compileMmb(arena.allocator()));
+    try std.testing.expectEqualStrings(
+        "t.lua:3: a term that is the key of a fact is to be a part of it",
+        compiler.getDiagnostic().?.detail.tactic_failure.reason.?,
+    );
+}
+
+test "a call's goal has the values earlier lines gave the unknowns in it" {
+    try tactics.require("lua");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var compiler = try compilerFor(arena.allocator(),
+        \\delimiter $ ( ) $;
+        \\--| @unknown ?
+        \\provable sort wff;
+        \\term an (a b: wff): wff; infixl an: $/\$ prec 30;
+        \\axiom an_i (a b: wff): $ a $ > $ b $ > $ a /\ b $;
+        \\axiom an_l (a b: wff): $ a /\ b $ > $ a $;
+        \\theorem t (a: wff) (h: $ a $): $ a $;
+    ,
+        \\t
+        \\---
+        \\l1: $ ?x /\ a $ by an_i [#h, #h]
+        \\l2: $ ?x /\ ?x $ by an_i [t! [#h], #h]
+        \\l3: $ a $ by an_l [l2]
+        \\
+    ,
+        \\tactic("t", function(goal, a)
+        \\  assert(goal == a, tostring(goal))
+        \\  return cited[1]
+        \\end)
+    );
+    _ = compiler.compileMmb(arena.allocator()) catch {
+        std.debug.print("{s}\n", .{compiler.getDiagnostic().?.detail.tactic_failure.reason orelse ""});
+        return error.TestUnexpectedResult;
+    };
 }
 
 test "a rule's term is of no use outside its index's function" {

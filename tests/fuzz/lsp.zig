@@ -11,7 +11,9 @@
 //! leak or hang, every message it sends must be JSON, a well-formed request
 //! must not fail, and every range it returns must lie inside its document
 //! on a code-point boundary of the negotiated encoding. A rename must
-//! replace one name, and leave the analysis's diagnostics as they were.
+//! replace one name, and leave the analysis's diagnostics as they were. And
+//! at the end the session must show the errors that a new server shows for
+//! the same documents: nothing it kept is out of date.
 const std = @import("std");
 const lsp = @import("lsp");
 const server = @import("lsp_server");
@@ -32,6 +34,8 @@ const case_mm0 = "file:///fuzz/case.mm0";
 const case_auf = "file:///fuzz/case.auf";
 const lib_mm0 = "file:///fuzz/lib.mm0";
 const lib_auf = "file:///fuzz/lib.auf";
+const case_lua = "file:///fuzz/case.lua";
+const lib_lua = "file:///fuzz/lib.lua";
 
 /// A document of the session and the text it was first opened with.
 const Document = struct { uri: []const u8, source: []const u8 };
@@ -82,6 +86,8 @@ const Session = struct {
     docs: []const Document = &.{},
     /// Messages to send before the next event: the documents still to open.
     queued: std.ArrayList([]u8) = .empty,
+    /// The errors the server last showed for each document.
+    published: Published = .{},
     /// Every client message, written out when replaying.
     log: std.ArrayList(u8) = .empty,
     /// The documents' texts.
@@ -98,6 +104,7 @@ const Session = struct {
         for (self.queued.items) |message| self.gpa.free(message);
         self.queued.deinit(self.gpa);
         self.log.deinit(self.gpa);
+        self.published.deinit(self.gpa);
     }
 
     fn readJsonMessage(transport: *lsp.Transport, _: std.Io, allocator: std.mem.Allocator) lsp.Transport.ReadError![]u8 {
@@ -133,7 +140,7 @@ const Session = struct {
                 self.stage = .events;
                 self.docs = try self.documents();
                 // Open them in a random order, maybe leaving one out.
-                var order: [4]usize = .{ 0, 1, 2, 3 };
+                var order: [5]usize = .{ 0, 1, 2, 3, 4 };
                 const count = self.docs.len;
                 var k = count;
                 while (k > 1) : (k -= 1) std.mem.swap(usize, &order[k - 1], &order[self.smith.index(k)]);
@@ -153,6 +160,7 @@ const Session = struct {
             },
             .shutdown => {
                 self.stage = .exit;
+                try self.compareWithNew();
                 return self.request(allocator, "shutdown", null, null);
             },
             .exit => {
@@ -164,17 +172,27 @@ const Session = struct {
     }
 
     /// The seed's documents, maybe edited: its own pair, or that pair
-    /// split at a statement into a `lib` pair the `case` pair imports.
+    /// split at a statement into a `lib` pair the `case` pair imports. A
+    /// script goes with either.
     fn documents(self: *Session) ![]const Document {
         const split = if (self.smith.value(bool)) try splitSeed(self.arena(), self.smith, self.seed) else null;
         const parts: []const Document = if (split) |pair| &pair else &.{
             .{ .uri = case_mm0, .source = self.seed.mm0 },
             .{ .uri = case_auf, .source = self.seed.auf },
         };
-        const out = try self.arena().alloc(Document, parts.len);
-        for (out, parts) |*doc, part| {
+        const scripted = self.seed.scripts.len != 0;
+        const out = try self.arena().alloc(Document, parts.len + @intFromBool(scripted));
+        for (out[0..parts.len], parts) |*doc, part| {
             const other = if (std.mem.endsWith(u8, part.uri, ".mm0")) self.seed.auf else self.seed.mm0;
-            doc.* = .{ .uri = part.uri, .source = try self.editedSeed(part.source, other) };
+            const text = try self.editedSeed(part.source, other);
+            doc.* = .{ .uri = part.uri, .source = try mutate.withSmallBudgets(self.arena(), text) };
+        }
+        if (scripted) {
+            const text = self.seed.scripts[0].text;
+            out[parts.len] = .{
+                .uri = if (split != null and self.smith.value(bool)) lib_lua else case_lua,
+                .source = if (self.smith.value(bool)) try mutate.mutateScript(self.arena(), self.smith, text, "") else text,
+            };
         }
         return out;
     }
@@ -410,8 +428,10 @@ const Session = struct {
 
         var context: []const u8 = "";
         if (root.get("method")) |method| {
-            if (std.mem.eql(u8, method.string, "textDocument/publishDiagnostics"))
+            if (std.mem.eql(u8, method.string, "textDocument/publishDiagnostics")) {
                 context = root.get("params").?.object.get("uri").?.string;
+                try self.published.put(self.gpa, root.get("params").?);
+            }
         } else if (self.pending) |pending| {
             if (root.get("id")) |id| if (id == .integer and id.integer == pending.id) {
                 if (root.get("error")) |err|
@@ -424,6 +444,54 @@ const Session = struct {
             if (std.mem.eql(u8, pending.method, "textDocument/codeAction")) try self.keepActionEdit(result);
             if (std.mem.eql(u8, pending.method, "textDocument/rename")) try self.checkRename(result);
         };
+    }
+
+    /// The errors shown are those a new server shows once it has been given
+    /// the open documents. The proof kept for a tactic call may stand where
+    /// the tactic would now fail (`kept_calls.zig`), so with calls the new
+    /// one may show more.
+    fn compareWithNew(self: *Session) !void {
+        const log = self.log.items;
+        var new: NewServer = .{ .gpa = self.gpa };
+        defer new.deinit();
+        // The first message, `initialize`, has the encoding.
+        try new.messages.append(self.gpa, try self.gpa.dupe(u8, log[0..std.mem.indexOfScalar(u8, log, '\n').?]));
+        try new.messages.append(self.gpa, try notification(self.gpa, "initialized", Empty{}));
+        var calls = false;
+        for (self.docs) |doc| {
+            const text = self.documentText(doc.uri) orelse continue;
+            if (!std.unicode.utf8ValidateSlice(text)) return;
+            calls = calls or mayCallTactic(text);
+            try new.messages.append(self.gpa, try open(self.gpa, doc.uri, text));
+        }
+        var handler = server.Handler.init(self.gpa, std.testing.io, &new.transport, .serial);
+        defer handler.deinit();
+        lsp.basic_server.run(std.testing.io, self.gpa, &new.transport, &handler, null) catch |err| switch (err) {
+            error.EndOfStream => {},
+            else => |other| std.debug.panic("a new server fails: {t}", .{other}),
+        };
+        for (self.docs) |doc| {
+            const old_errors = self.published.of(doc.uri);
+            const new_errors = new.published.of(doc.uri);
+            for (old_errors) |old| if (!contains(new_errors, old))
+                fail("{s} still shows an error a new server does not: {s}", .{ doc.uri, old });
+            if (calls) continue;
+            for (new_errors) |shown| if (!contains(old_errors, shown))
+                fail("{s} lacks an error a new server shows: {s}", .{ doc.uri, shown });
+        }
+    }
+
+    fn mayCallTactic(text: []const u8) bool {
+        var rest = text;
+        while (std.mem.indexOfScalar(u8, rest, '!')) |at| : (rest = rest[at + 1 ..]) {
+            if (at != 0 and !std.mem.endsWith(u8, rest[0..at], "sorry")) return true;
+        }
+        return false;
+    }
+
+    fn contains(errors: []const []const u8, wanted: []const u8) bool {
+        for (errors) |one| if (std.mem.eql(u8, one, wanted)) return true;
+        return false;
     }
 
     /// A rename replaces occurrences of one name, and the unit's analysis
@@ -591,6 +659,83 @@ const Session = struct {
     }
 };
 
+/// The errors a server last published, by document: each its range and
+/// message, as JSON.
+const Published = struct {
+    documents: std.StringHashMapUnmanaged([]const []const u8) = .empty,
+
+    fn deinit(self: *Published, gpa: std.mem.Allocator) void {
+        var it = self.documents.iterator();
+        while (it.next()) |entry| {
+            freeAll(gpa, entry.value_ptr.*);
+            gpa.free(entry.key_ptr.*);
+        }
+        self.documents.deinit(gpa);
+    }
+
+    fn freeAll(gpa: std.mem.Allocator, errors: []const []const u8) void {
+        for (errors) |one| gpa.free(one);
+        gpa.free(errors);
+    }
+
+    fn of(self: *const Published, uri: []const u8) []const []const u8 {
+        return self.documents.get(uri) orelse &.{};
+    }
+
+    /// Take in the `params` of a `publishDiagnostics`.
+    fn put(self: *Published, gpa: std.mem.Allocator, params: std.json.Value) !void {
+        var errors: std.ArrayList([]const u8) = .empty;
+        for (params.object.get("diagnostics").?.array.items) |diagnostic| {
+            const severity = diagnostic.object.get("severity") orelse continue;
+            if (severity != .integer or severity.integer != 1) continue;
+            try errors.append(gpa, try std.json.Stringify.valueAlloc(gpa, .{
+                .range = diagnostic.object.get("range").?,
+                .message = diagnostic.object.get("message").?,
+            }, .{}));
+        }
+        const uri = params.object.get("uri").?.string;
+        const entry = try self.documents.getOrPut(gpa, uri);
+        if (entry.found_existing) freeAll(gpa, entry.value_ptr.*) else entry.key_ptr.* = try gpa.dupe(u8, uri);
+        entry.value_ptr.* = try errors.toOwnedSlice(gpa);
+    }
+};
+
+/// The client of a second server: it sends `messages` and notes what is
+/// published.
+const NewServer = struct {
+    transport: lsp.Transport = .{ .vtable = &.{ .readJsonMessage = read, .writeJsonMessage = write } },
+    gpa: std.mem.Allocator,
+    messages: std.ArrayList([]const u8) = .empty,
+    sent: usize = 0,
+    published: Published = .{},
+
+    fn deinit(self: *NewServer) void {
+        for (self.messages.items) |message| self.gpa.free(message);
+        self.messages.deinit(self.gpa);
+        self.published.deinit(self.gpa);
+    }
+
+    fn read(transport: *lsp.Transport, _: std.Io, allocator: std.mem.Allocator) lsp.Transport.ReadError![]u8 {
+        const self: *NewServer = @fieldParentPtr("transport", transport);
+        if (self.sent == self.messages.items.len) return error.EndOfStream;
+        defer self.sent += 1;
+        return allocator.dupe(u8, self.messages.items[self.sent]);
+    }
+
+    fn write(transport: *lsp.Transport, _: std.Io, message: []const u8) lsp.Transport.WriteError!void {
+        const self: *NewServer = @fieldParentPtr("transport", transport);
+        self.note(message) catch @panic("out of memory checking a server message");
+    }
+
+    fn note(self: *NewServer, message: []const u8) !void {
+        if (std.mem.indexOf(u8, message, "publishDiagnostics") == null) return;
+        var parsed = try std.json.parseFromSlice(std.json.Value, self.gpa, message, .{});
+        defer parsed.deinit();
+        if (parsed.value.object.get("method") == null) return;
+        try self.published.put(self.gpa, parsed.value.object.get("params").?);
+    }
+};
+
 /// The analysis's diagnostics as sorted keys of kind, error, severity and
 /// document: what a rename must not change (their messages name names).
 fn diagnosticKeys(gpa: std.mem.Allocator, mm0_text: []const u8, auf_text: ?[]const u8) ![]u64 {
@@ -702,7 +847,12 @@ fn open(allocator: std.mem.Allocator, uri: []const u8, text: []const u8) ![]u8 {
     return notification(allocator, "textDocument/didOpen", .{
         .textDocument = .{
             .uri = uri,
-            .languageId = if (std.mem.endsWith(u8, uri, ".mm0")) "metamath-zero" else "aufbau",
+            .languageId = if (std.mem.endsWith(u8, uri, ".mm0"))
+                "metamath-zero"
+            else if (std.mem.endsWith(u8, uri, ".lua"))
+                "lua"
+            else
+                "aufbau",
             .version = 0,
             .text = text,
         },
@@ -734,5 +884,5 @@ fn session(seeds: []const harness.Seed, input: harness.Input) !void {
 }
 
 test "fuzz language server sessions" {
-    try harness.run("lsp", .{ .time_limit_s = 120 }, try harness.seeds(), session);
+    try harness.run("lsp", .{ .time_limit_s = 300 }, try harness.seeds(), session);
 }

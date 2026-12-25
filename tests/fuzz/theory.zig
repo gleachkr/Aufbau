@@ -286,7 +286,7 @@ fn generated(_: void, input: harness.Input) !void {
     input.dump("case.mm0", mm0_src);
     input.dump("case.auf", auf_src);
 
-    if (!try checkPair(input.gpa, "generated theory", mm0_src, auf_src))
+    if (!try checkPair(input.gpa, "generated theory", mm0_src, auf_src, null))
         fail("a theory valid by construction does not compile", .{});
     if (!mm0c.present()) return;
     var compiler = mm0.Compiler.initWithProof(input.gpa, mm0_src, auf_src);

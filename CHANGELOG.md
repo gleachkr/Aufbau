@@ -70,6 +70,9 @@ This file records notable user-facing changes to Aufbau. The project follows
 - The language server shows a library file's errors when the file is opened
   while a file that imports it is open. They were cleared at once, until the
   first edit.
+- The language server says that a proof file has no theory as soon as the
+  theory is closed, or the last file that includes it stops doing so. Beside
+  an open importer it said nothing until the next edit.
 - The language server notices a `.mm0`, `.auf` or `.lua` file that changes on
   disk while no editor has it open, in editors that report such changes. Only
   the next edit of a proof showed it before.

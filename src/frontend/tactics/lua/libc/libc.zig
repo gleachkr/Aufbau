@@ -4,7 +4,7 @@
 //! it declare what is here and in `libc.c`.
 //!
 //! Lua gets its memory through the allocator it is given
-//! (`../state.zig`), so `realloc` and `free` are never called. The build
+//! (`../host.zig`), so `realloc` and `free` are never called. The build
 //! renames them, since the wasm modules export a `free` of their own to
 //! JavaScript.
 
@@ -121,11 +121,11 @@ fn pow(x: f64, y: f64) callconv(.c) f64 {
 }
 
 fn strtod(text: Text, end: *Text) callconv(.c) f64 {
-    const all = std.mem.span(text);
+    const all = std.mem.trimStart(u8, std.mem.span(text), &std.ascii.whitespace);
     var len = std.mem.indexOfNone(u8, all, "0123456789abcdefxpABCDEFXP.+-") orelse all.len;
     while (len != 0) : (len -= 1) {
         const value = std.fmt.parseFloat(f64, all[0..len]) catch continue;
-        end.* = text + len;
+        end.* = @ptrCast(all.ptr + len);
         return value;
     }
     end.* = text;
@@ -199,8 +199,10 @@ fn formatPointer(to: [*]u8, len: usize, value: usize) callconv(.c) c_int {
     return print(to, len, "0x{x}", .{value});
 }
 
-/// `value` as C's "%.14g" writes it, so that a script makes the same text in
-/// the browser as elsewhere.
+/// `value` as C's "%.14g" writes it. Not to the last digit: C rounds the
+/// value, and this its shortest decimal form, so that one of fifteen digits
+/// that ends in 5 may differ (`pow` may too, in its last bit). Integers,
+/// which are what tactics count with, are exact in the browser as elsewhere.
 fn formatFloat(to: [*]u8, len: usize, value: f64) callconv(.c) c_int {
     var scratch: [64]u8 = undefined;
     if (std.math.isNan(value)) return print(to, len, "{s}", .{if (std.math.signbit(value)) "-nan" else "nan"});
@@ -229,6 +231,16 @@ fn formatFloat(to: [*]u8, len: usize, value: f64) callconv(.c) c_int {
     const whole: usize = @intCast(exponent + 1);
     if (kept.len <= whole) return print(to, len, "{s}{s}", .{ sign, digits[0..whole] });
     return print(to, len, "{s}{s}.{s}", .{ sign, kept[0..whole], kept[whole..] });
+}
+
+test strtod {
+    for ([_]struct { Text, f64, usize }{
+        .{ "1.5", 1.5, 3 }, .{ "  1.5x", 1.5, 5 }, .{ "\n-2e3 ", -2000, 5 }, .{ " x", 0, 0 },
+    }) |case| {
+        var end: Text = undefined;
+        try std.testing.expectEqual(case[1], strtod(case[0], &end));
+        try std.testing.expectEqual(case[2], end - case[0]);
+    }
 }
 
 test formatFloat {

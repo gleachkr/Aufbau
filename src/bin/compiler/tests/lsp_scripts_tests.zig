@@ -215,6 +215,85 @@ test "LSP runs a tactic again when the proof kept for its call no longer checks"
     try std.testing.expect(session.transport.lastPublishedNone(proof_uri));
 }
 
+test "LSP runs a tactic that failed again when the theory or a fact before it changes" {
+    try Tactics.require("lua");
+    var session: Session = undefined;
+    session.init();
+    defer session.deinit();
+    const arena = session.arena();
+    const theory = mm0_text ++ "axiom ab: $ b $ > $ a $;\ntheorem v: $ a $;\n";
+    try openAll(&session, "local facts = fact_index(function(s) return s.head end)\n" ++
+        "tactic(\"from\", function(goal)\n" ++
+        "  local s, p = facts('b')()\n" ++
+        "  return rule.extra and rule.extra() or s and rule.ab { p } or fail 'nothing gives it'\n" ++
+        "end)\n");
+    try session.change(mm0_uri, 2, theory);
+    var proof: TestTactic = .{ .session = &session };
+    const text = proved ++ "v\n---\nl1: $ a $ by pa\nl2: $ a $ by from!\n";
+    try std.testing.expectEqual(1, try proof.edit(text));
+    try std.testing.expect(session.transport.containsMessage("nothing gives it"));
+    try std.testing.expectEqual(0, try proof.edit(try with(arena, text, "l1: $ a $ by pa\nl2", "l1: $ a $  by pa\nl2")));
+
+    // The label is the same, and what the line says another.
+    try std.testing.expectEqual(1, try proof.edit(try with(arena, text, "v\n---\nl1: $ a $ by pa", "v\n---\nl1: $ b $ by pb")));
+    try std.testing.expect(session.transport.lastPublishedNone(proof_uri));
+    _ = try proof.edit(text);
+    try std.testing.expect(!session.transport.lastPublishedNone(proof_uri));
+
+    // A rule more.
+    session.transport.clearMessages();
+    try session.change(mm0_uri, 3, try with(arena, theory, "axiom ab", "axiom extra: $ a $;\naxiom ab"));
+    try std.testing.expect(session.transport.lastPublishedNone(proof_uri));
+}
+
+test "LSP drops what it kept for calls a proof that holds no longer has" {
+    try Tactics.require("lua");
+    var session: Session = undefined;
+    session.init();
+    defer session.deinit();
+    const arena = session.arena();
+    try openAll(&session, works ++ "tactic(\"never\", function(goal) fail 'no' end)\n");
+    var proof: TestTactic = .{ .session = &session };
+    const calls = &session.handler.check_memo.calls;
+    const text = "t\n---\nl1: $ a $ by easy!\nl2: $ b $ by never!\nl3: $ a $ by easy! [l1]\n\nu\n---\nl1: $ a $ by pa\n";
+    _ = try proof.edit(text);
+    try std.testing.expectEqual(.{ 2, 1 }, kept(calls));
+    // While it has an error everything stays, beside how the other two
+    // lines fail without the first.
+    _ = try proof.edit(try with(arena, text, "l1: $ a $ by easy!\n", ""));
+    try std.testing.expectEqual(.{ 2, 3 }, kept(calls));
+    _ = try proof.edit(try with(arena, text, "l2: $ b $ by never!\nl3: $ a $ by easy! [l1]\n", ""));
+    try std.testing.expect(session.transport.lastPublishedNone(proof_uri));
+    try std.testing.expectEqual(.{ 1, 0 }, kept(calls));
+}
+
+/// How many proofs and how many failures are kept, over all theorems.
+fn kept(calls: anytype) [2]usize {
+    var counts: [2]usize = .{ 0, 0 };
+    var it = calls.theorems.valueIterator();
+    while (it.next()) |theorem| {
+        counts[0] += theorem.*.proofs.count();
+        counts[1] += theorem.*.failures.count();
+    }
+    return counts;
+}
+
+test "LSP offers a proof whose own lines call tactics" {
+    try Tactics.require("lua");
+    var session: Session = undefined;
+    session.init();
+    defer session.deinit();
+    try session.handler.putDocument(script_uri, works ++
+        "tactic(\"steps\", function(goal) return rule.same { have(goal, call.easy {}) } end)\n", 1);
+    try session.handler.putDocument(mm0_uri, mm0_text ++ "axiom same (p: wff): $ p $ > $ p $;\ntheorem v: $ a $;\n", 1);
+    const text = proved ++ "v\n---\nl1: $ a $ by steps?\n";
+    try session.open(proof_uri, text);
+    const actions = try session.codeActions(proof_uri, text, "steps?");
+    const edit = support.codeActionSingleEdit(actions[0].code_action, proof_uri).?;
+    try std.testing.expect(std.mem.containsAtLeast(u8, edit.newText, 1, "by easy!"));
+    try std.testing.expect(std.mem.containsAtLeast(u8, edit.newText, 1, "by same ["));
+}
+
 test "LSP keeps the error of an open script when a file that reads it is closed" {
     try Tactics.require("lua");
     const user_mm0 = dir ++ "user.mm0";
@@ -250,6 +329,47 @@ test "LSP shows a library's errors when it is opened beside a file that reads it
     try session.open(proof_uri, "t\n---\nl1: $ a $ by pb\n\nu\n---\nl1: $ a $ by pa\n");
     try session.change(user_proof, 2, "w\n---\nl1: $ a $  by pa\n");
     try std.testing.expect(!session.transport.lastPublishedNone(proof_uri));
+}
+
+test "LSP clears a script's error when the theory it is for is closed" {
+    try Tactics.require("lua");
+    for ([_]bool{ true, false }) |serial| {
+        var session: Session = undefined;
+        if (serial) session.initSerial() else session.init();
+        defer session.deinit();
+        try openAll(&session, "x = term.a()\n");
+        try std.testing.expect(!session.transport.lastPublishedNone(script_uri));
+        try session.close(mm0_uri);
+        try std.testing.expect(session.transport.lastPublishedNone(script_uri));
+    }
+}
+
+test "LSP says a proof file has no theory once no root reads it any more" {
+    for ([_]bool{ true, false }) |serial| {
+        var session: Session = undefined;
+        if (serial) session.initSerial() else session.init();
+        defer session.deinit();
+        const user_mm0 = dir ++ "user.mm0";
+        const user_proof = dir ++ "user.auf";
+        // Its theory is closed.
+        try session.handler.putDocument(mm0_uri, mm0_text, 1);
+        try session.handler.putDocument(user_mm0, "import \"main.mm0\";\ntheorem w: $ a $;\n", 1);
+        try session.open(user_proof, "w\n---\nl1: $ a $ by pa\n");
+        try session.open(proof_uri, proved);
+        try std.testing.expect(session.transport.lastPublishedNone(proof_uri));
+        try session.close(mm0_uri);
+        try std.testing.expect(!session.transport.lastPublishedNone(proof_uri));
+
+        // The include of it is gone.
+        const lemmas = dir ++ "lemmas.auf";
+        try session.open(mm0_uri, mm0_text);
+        try session.open(lemmas, "lemma more: $ a $\n---\nl1: $ a $ by pa\n");
+        try session.change(proof_uri, 2, "include \"lemmas.auf\";\n\n" ++ proved);
+        try std.testing.expect(session.transport.lastPublishedNone(lemmas));
+        session.transport.clearMessages();
+        try session.change(proof_uri, 3, proved);
+        try std.testing.expect(!session.transport.lastPublishedNone(lemmas));
+    }
 }
 
 test "LSP asks to be told of files that change on disk, and checks what reads them" {

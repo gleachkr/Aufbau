@@ -402,7 +402,13 @@ Where:
 - `label` is a local proof-line label
 - `formula` is an MM0 math string, written as `$ ... $`
 - `rule-name` is an axiom, public theorem, or earlier lemma name
-  (possibly one that carries `@fallback` metadata)
+  (possibly one that carries `@fallback` metadata). In its place may stand:
+  - `name!`, a call of the tactic `name`, whose proof the compiler puts
+    there (see [Tactic calls](proof_search.md#tactic-calls-auto))
+  - `name?`, a search marker for the editor and `abc search`, which does
+    not compile
+  - `?`, an open goal, which does not compile either
+  - `sorry!`, for a line's whole proof only, which admits the line
 - `arg-bindings` is an optional comma-separated named argument list
 - `refs` is an optional comma-separated reference list
 

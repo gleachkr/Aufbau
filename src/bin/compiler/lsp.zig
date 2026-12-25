@@ -188,6 +188,10 @@ pub const Handler = struct {
     /// The documents whose diagnostics are out of date, by the URI whose
     /// analysis covers them, in the order they last changed (owned).
     pending: std.StringArrayHashMapUnmanaged(PendingAnalysis),
+    /// Open files that the root of the analysis that runs stopped reading
+    /// (owned): it is through with them, and `reportOnLetGo` sees who
+    /// reports on them now.
+    let_go: std.ArrayListUnmanaged([]const u8) = .empty,
     offset_encoding: lsp.offsets.Encoding,
     snippet_support: bool,
     /// Whether the client opens a document at a selection on request
@@ -216,6 +220,7 @@ pub const Handler = struct {
     pub const ownsDiagnostics = publish.ownsDiagnostics;
     pub const publishUnitDiagnostics = publish.publishUnitDiagnostics;
     pub const recordUnitFiles = publish.recordUnitFiles;
+    pub const storeReport = publish.storeReport;
     pub const forgetUnit = publish.forgetUnit;
     pub const isDependency = publish.isDependency;
     pub const dependentRoots = publish.dependentRoots;
@@ -277,6 +282,8 @@ pub const Handler = struct {
         self.reports.deinit(self.allocator);
         for (self.pending.keys()) |uri| self.allocator.free(uri);
         self.pending.deinit(self.allocator);
+        for (self.let_go.items) |uri| self.allocator.free(uri);
+        self.let_go.deinit(self.allocator);
         self.check_memo.deinit();
         self.* = undefined;
     }

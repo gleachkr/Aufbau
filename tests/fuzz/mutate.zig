@@ -12,14 +12,53 @@ const Smith = std.testing.Smith;
 /// Tokens worth inserting anywhere: punctuation, keywords, proof markers,
 /// annotations, and a few shapes that stress nesting.
 pub const dictionary = [_][]const u8{
-    "$",           "(",        ")",       "[",        "]",         ";",           ":",
-    ",",           "_",        "auto?",   "exact?",   "?",         "conversion?", "by",
-    "sorry!",      "theorem",  "axiom",   "term",     "def",       "sort",        "pure",
-    "strict",      "provable", "free",    "bound",    "infixl",    "infixr",      "prefix",
-    "notation",    "prec",     "max",     "=",        ">",         "@relation",   "@rewrite",
-    "@acui",       "@congr",   "@view",   "@recover", "@abstract", "@fresh",      "@auto",
-    "@conversion", "@compute", "@hole",   "\n",       " ",         "(((((((((",   ")))))))))",
-    "--",          "--|",      "include", "import",   "local",     "#",
+    "$",           "(",        ")",           "[",           "]",         ";",           ":",
+    ",",           "_",        "auto?",       "exact?",      "?",         "conversion?", "by",
+    "sorry!",      "theorem",  "axiom",       "term",        "def",       "sort",        "pure",
+    "strict",      "provable", "free",        "bound",       "infixl",    "infixr",      "prefix",
+    "notation",    "prec",     "max",         "=",           ">",         "@relation",   "@rewrite",
+    "@acui",       "@congr",   "@view",       "@recover",    "@abstract", "@fresh",      "@auto",
+    "@conversion", "@compute", "@hole",       "\n",          " ",         "(((((((((",   ")))))))))",
+    "--",          "--|",      "include",     "import",      "local",     "#",           "auto!",
+    "exact!",      "ref!",     "conversion!", "(budget: 1)",
+};
+
+/// The same for a Lua script: its keywords and the functions it is given.
+const script_dictionary = [_][]const u8{
+    "(",          ")",          "{",          "}",            "[",            "]",      ",",
+    ".",          ":",          "=",          "==",           "~=",           "..",     "#",
+    "nil",        "true",       "false",      "0",            "1",            "-1",     "2",
+    "1000000000", "\"\"",       "\"a\"",      "self",         "goal",         "local",  "function",
+    "return",     "end",        "if",         "then",         "else",         "for",    "in",
+    "do",         "while",      "repeat",     "until",        "not",          "and",    "or",
+    "have",       "try",        "match",      "statement",    "hole",         "fresh",  "depends",
+    "replace",    "unfold",     "parse",      "given",        "fail",         "print",  "tactic",
+    "cited",      "rule_index", "fact_index", "annotation",   "annotations",  "term",   "rule",
+    "call",       "string",     "table",      "pairs",        "ipairs",       "next",   "select",
+    "tostring",   "tonumber",   "type",       "setmetatable", "getmetatable", "rawset", "rawget",
+    "error",      "assert",     "format",     "sub",          "concat",       "insert", "sort",
+    "unpack",     "head",       "kind",       "bound",        "\n",           " ",      "%",
+};
+
+/// What kind of text is edited: what a token is, and what is worth adding.
+const Language = enum {
+    aufbau,
+    lua,
+
+    fn words(self: Language) []const []const u8 {
+        return switch (self) {
+            .aufbau => &dictionary,
+            .lua => &script_dictionary,
+        };
+    }
+
+    /// Bytes of one class stand together in a token; null for a byte that
+    /// is a token by itself.
+    fn class(self: Language, byte: u8) ?enum { space, word } {
+        if (std.ascii.isWhitespace(byte)) return .space;
+        if (self == .lua and !std.ascii.isAlphanumeric(byte) and byte != '_') return null;
+        return .word;
+    }
 };
 
 /// Pairs an edit can wrap around a run of tokens, so brackets stay balanced.
@@ -56,9 +95,19 @@ const Unit = enum { line, unit };
 /// proofs can name what the spec declares), or from `dictionary`. The
 /// caller owns the result.
 pub fn mutate(gpa: std.mem.Allocator, smith: *Smith, text: []const u8, other: []const u8) ![]u8 {
-    var tokens: std.ArrayList([]const u8) = .fromOwnedSlice(try tokenize(gpa, text));
+    return mutateIn(.aufbau, gpa, smith, text, other);
+}
+
+/// `mutate` for a Lua script.
+pub fn mutateScript(gpa: std.mem.Allocator, smith: *Smith, text: []const u8, other: []const u8) ![]u8 {
+    return mutateIn(.lua, gpa, smith, text, other);
+}
+
+fn mutateIn(language: Language, gpa: std.mem.Allocator, smith: *Smith, text: []const u8, other: []const u8) ![]u8 {
+    const words = language.words();
+    var tokens: std.ArrayList([]const u8) = .fromOwnedSlice(try tokenize(language, gpa, text));
     defer tokens.deinit(gpa);
-    const pool = try tokenize(gpa, other);
+    const pool = try tokenize(language, gpa, other);
     defer gpa.free(pool);
     const own = try gpa.dupe([]const u8, tokens.items);
     defer gpa.free(own);
@@ -91,7 +140,7 @@ pub fn mutate(gpa: std.mem.Allocator, smith: *Smith, text: []const u8, other: []
                 const source = if (from_other) pool else own;
                 try tokens.insert(gpa, at, source[smith.index(source.len)]);
             },
-            .insert_dictionary => try tokens.insert(gpa, at, dictionary[smith.index(dictionary.len)]),
+            .insert_dictionary => try tokens.insert(gpa, at, words[smith.index(words.len)]),
             .byte => {
                 const bytes = try gpa.dupe(u8, tokens.items[at]);
                 errdefer gpa.free(bytes);
@@ -129,6 +178,26 @@ pub fn mutate(gpa: std.mem.Allocator, smith: *Smith, text: []const u8, other: []
         }
     }
     return std.mem.concat(gpa, u8, tokens.items);
+}
+
+/// `text` with a small budget in every tactic call that sets no parameter:
+/// a proof that is damaged can make each search run to its limit.
+pub fn withSmallBudgets(gpa: std.mem.Allocator, text: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    var rest = text;
+    while (std.mem.findScalar(u8, rest, '!')) |at| {
+        try out.appendSlice(gpa, rest[0 .. at + 1]);
+        const name = rest[0..at];
+        rest = rest[at + 1 ..];
+        const called = for ([_][]const u8{ "auto", "exact", "conversion" }) |searched| {
+            if (std.mem.endsWith(u8, name, searched)) break true;
+        } else false;
+        const sets_any = std.mem.startsWith(u8, std.mem.trimStart(u8, rest, " "), "(");
+        if (called and !sets_any) try out.appendSlice(gpa, " (budget: 1)");
+    }
+    try out.appendSlice(gpa, rest);
+    return out.toOwnedSlice(gpa);
 }
 
 /// Insert a copy of `tokens[start..end]` at `dest`.
@@ -169,15 +238,15 @@ fn endsUnit(token: []const u8, kind: Unit) bool {
     };
 }
 
-/// Alternating runs of whitespace and non-whitespace; never an empty run.
-fn tokenize(gpa: std.mem.Allocator, text: []const u8) ![][]const u8 {
+/// `text` cut where the class of its bytes changes; never an empty token.
+fn tokenize(language: Language, gpa: std.mem.Allocator, text: []const u8) ![][]const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     errdefer out.deinit(gpa);
     var start: usize = 0;
     while (start < text.len) {
-        const space = std.ascii.isWhitespace(text[start]);
+        const class = language.class(text[start]);
         var end = start + 1;
-        while (end < text.len and std.ascii.isWhitespace(text[end]) == space) end += 1;
+        if (class != null) while (end < text.len and language.class(text[end]) == class) : (end += 1) {};
         try out.append(gpa, text[start..end]);
         start = end;
     }
@@ -186,12 +255,21 @@ fn tokenize(gpa: std.mem.Allocator, text: []const u8) ![][]const u8 {
 
 test "tokenize keeps every byte" {
     const text = "theorem a:  $ x $;\n";
-    const tokens = try tokenize(std.testing.allocator, text);
-    defer std.testing.allocator.free(tokens);
-    const joined = try std.mem.concat(std.testing.allocator, u8, tokens);
-    defer std.testing.allocator.free(joined);
-    try std.testing.expectEqualStrings(text, joined);
-    for (tokens) |token| try std.testing.expect(token.len != 0);
+    for ([_]Language{ .aufbau, .lua }, [_]usize{ 10, 12 }) |language, count| {
+        const tokens = try tokenize(language, std.testing.allocator, text);
+        defer std.testing.allocator.free(tokens);
+        const joined = try std.mem.concat(std.testing.allocator, u8, tokens);
+        defer std.testing.allocator.free(joined);
+        try std.testing.expectEqualStrings(text, joined);
+        for (tokens) |token| try std.testing.expect(token.len != 0);
+        try std.testing.expectEqual(count, tokens.len);
+    }
+}
+
+test withSmallBudgets {
+    const out = try withSmallBudgets(std.testing.allocator, "by mp [auto!, exact! (depth: 2)]\nby sorry! by auto!");
+    defer std.testing.allocator.free(out);
+    try std.testing.expectEqualStrings("by mp [auto! (budget: 1), exact! (depth: 2)]\nby sorry! by auto! (budget: 1)", out);
 }
 
 test "no edits leaves the text alone" {
@@ -204,7 +282,7 @@ test "no edits leaves the text alone" {
 
 test "lines and units cover the tokens around an index" {
     const text = "sort s; term t: s;\n\nl1: $ a $ by h\nl2: $ b $ by h\n";
-    const tokens = try tokenize(std.testing.allocator, text);
+    const tokens = try tokenize(.aufbau, std.testing.allocator, text);
     defer std.testing.allocator.free(tokens);
     const at = find(tokens, "term");
     const unit = unitAround(tokens, at, .unit);

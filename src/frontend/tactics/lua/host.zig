@@ -1092,10 +1092,17 @@ fn pushParsed(self: *Host, text: []const u8) !void {
 }
 
 fn parsed(site: *tactic.Site, allocator: std.mem.Allocator, text: []const u8) !ExprId {
+    // Only the interned term outlives this, and a script may parse for ever.
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const parser = site.context.parser;
+    const parser_allocator = parser.swapAllocator(arena.allocator());
+    defer _ = parser.swapAllocator(parser_allocator);
+
     const vars = &site.walk.theorem_vars;
-    var reader: MathReader = .init(allocator);
-    try Vars.readMath(site.context.parser, site.theorem, vars, site.context.sort_vars, &reader, text);
-    return try site.theorem.internParsedExpr(try site.context.parser.parseMathText(text, vars));
+    var reader: MathReader = .init(arena.allocator());
+    try Vars.readMath(parser, site.theorem, vars, site.context.sort_vars, &reader, text);
+    return try site.theorem.internParsedExpr(try parser.parseMathText(text, vars));
 }
 
 /// `given "inv"`: what the call binds with `(inv := $ .. $)`, or nil.

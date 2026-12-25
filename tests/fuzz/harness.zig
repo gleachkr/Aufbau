@@ -17,6 +17,7 @@ const std = @import("std");
 const mm0 = @import("mm0");
 
 const Smith = std.testing.Smith;
+const Tactics = mm0.CompilerSupport.Tactics;
 
 pub const Options = struct {
     /// Longest one input may run before the watchdog panics. The fuzz build
@@ -182,6 +183,10 @@ pub const Seed = struct {
     mm0: []const u8,
     /// Empty when the case has no proof file.
     auf: []const u8,
+    /// The scripts of the case and what it imports.
+    scripts: []const Tactics.Script,
+    /// The tactics it can call, those of its scripts among them.
+    tactics: *const mm0.CompilerSupport.Search.tactic.Registry,
 };
 
 var seed_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
@@ -212,6 +217,7 @@ pub fn compiledSeed(all: []const Seed, index: usize) !?[]const u8 {
         const gpa = std.heap.smp_allocator;
         const seed = all[index];
         var compiler = mm0.Compiler.initWithProof(gpa, seed.mm0, seed.auf);
+        compiler.tactics = seed.tactics;
         compiled[index] = if (compiler.compileMmb(gpa)) |mmb| verified: {
             mm0.verifyPair(gpa, seed.mm0, mmb) catch |err| {
                 gpa.free(mmb);
@@ -250,6 +256,8 @@ fn loadSeeds(arena: std.mem.Allocator) ![]const Seed {
             .stem = stem,
             .mm0 = pair.mm0.text,
             .auf = if (pair.proof) |proof| proof.text else "",
+            .scripts = pair.scripts,
+            .tactics = &(try Tactics.ofTheory(arena, pair.scripts)).registry,
         });
     }
     std.mem.sort(Seed, out.items, {}, struct {

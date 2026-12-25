@@ -9,17 +9,19 @@ toolchain and checks what comes back:
 | `compile` | a proof case with edits to its `.mm0`, its `.auf`, or both: tokens, lines, statements and blocks, brackets wrapped around runs | whatever compiles passes the trusted verifier, which admits exactly the statements `by sorry!` warned about; a failed compile has a diagnostic for its error; the editor's analysis reports an error exactly when the compile fails |
 | `kernel` | a proof case's `.mm0` with the binary this compiler makes for it, or the upstream tutorial pair (built by mm0-rs); the binary gets raw edits (bytes, words, cuts, copies) or structured ones (a header or table field, or one proof or unify command: its opcode, its operand, dropped or repeated), and the spec may get token edits | the verifier rejects bad input with an error; a changed pair it accepts must pass mm0-c too, when `mm0-c` is on PATH |
 | `parsers` | a proof case with token edits to its `.mm0` and its `.auf` | the compiler's MM0 parser and the trusted one give the same statements of the `.mm0` up to the first error, and then the same error; the math of the proof reads the same with one reader for all of it as with a reader for each text |
-| `lsp` | a language-server session over lsp-kit's own message loop: initialize with a random position encoding, open a proof case (maybe edited), then up to 32 events (insertions, deletions, whole-document replacements, typing a token a character at a time, hover, completion, definition, implementation, references, highlights, prepare-rename, rename to a fresh name, symbols, code actions, applying a returned code action's edit, closing, reopening, malformed messages) | every server message is JSON; a well-formed request never fails; every returned range lies inside its document, on a code-point boundary of the negotiated encoding; a rename replaces one name, and the analysis after it reports the same kinds of diagnostics as before |
+| `lsp` | a language-server session over lsp-kit's own message loop: initialize with a random position encoding, open a proof case (maybe edited), then up to 32 events (insertions, deletions, whole-document replacements, typing a token a character at a time, hover, completion, definition, implementation, references, highlights, prepare-rename, rename to a fresh name, symbols, code actions, applying a returned code action's edit, closing, reopening, malformed messages) | every server message is JSON; a well-formed request never fails; every returned range lies inside its document, on a code-point boundary of the negotiated encoding; a rename replaces one name, and the analysis after it reports the same kinds of diagnostics as before; at the end the session shows the errors a new server shows for the same documents (with tactic calls the new one may show more, since a proof kept for a call stands where its tactic would now fail) |
+| `scripts` | a proof case with a Lua script, with token edits to the script | the script loads or its error has a place inside it; the `compile` oracles hold with the tactics it still defines; two compiles give the same binary |
 | `search` | a proof case that compiles cleanly, with up to three proof steps (whole lines or inline sub-proofs, on lines without holes) replaced by `auto?`, `exact?` or `conversion?`, searched by the driver behind `abc search` with a small work budget | no marker's search fails; every suggestion comes back trimmed; each found proof in place of its marker, and the original proof back where none was found, compiles and verifies |
 | `shapes` | a generated pair of one shape at a fuzzer-chosen size: deep inline proofs, parentheses, prefix operators, conclusions grown behind holes, nested definitions, doubling chains (on holes, holey shapes, inline, through a definition, from an open goal), an ACU context of identical members | the `compile` oracles; too deep is a diagnostic, never a signal; time and memory stay within the limits at any size; a shape valid by construction compiles while it is small |
 | `allocator` | a script of up to 4096 calls to the search's work allocator (`src/frontend/reclaiming_allocator.zig`): allocations on both sides of its 64 KiB small/large boundary at alignments up to 4096, and frees, resizes and remaps of live blocks | every live block keeps its contents and alignment through every call, and `deinit` returns whatever the script left live |
 | `theory` | a generated theory: sorts, terms with random arities and infix or prefix notations, definitions, axioms with hypotheses, and theorems that are substitution instances of the axioms, proved in one step with some bindings left to inference | the `compile` oracles, and every pair compiles, since each is valid by construction; the binary also passes mm0-c when it is on PATH |
 
 Every target must also not panic, leak, write after free, run longer than
-10 seconds on one input (120 for `search`, `compile` and `lsp`, which run
-proof search: at a marker, or for a tactic call such as `auto!`; that allows
-for a few searches each spending its whole budget in a Debug build), or hold more
-than 1 GiB at once. The fuzzer checks the first three. `tests/fuzz/harness.zig` adds a watchdog thread and a
+10 seconds on one input (120 for `search` and `scripts` and 300 for `compile`
+and `lsp`, which run proof search or scripts: at a marker, or for a tactic
+call such as `auto!`; that allows for a few of them each spending its whole
+budget in a Debug build), or hold more than 1 GiB at once. The fuzzer checks
+the first three. `tests/fuzz/harness.zig` adds a watchdog thread and a
 capped allocator for the last two, and both panic so the fuzzer saves the
 input like any other crash. A few known costs would trip the time limit at
 large sizes; the `shapes` target keeps those shapes small until the tasks
@@ -27,7 +29,7 @@ named in `tests/fuzz/shapes.zig` fix them.
 
 The targets that edit proof cases seed from every case under
 `tests/proof_cases/` that joins, with `import`s and `include`s already
-joined into single texts.
+joined into single texts, and with the tactics of its Lua script.
 
 ## Running
 
@@ -75,6 +77,7 @@ generated to `.zig-cache/f/crash.<target>/`:
 - `compile`: case.mm0 and case.auf;
 - `kernel`: case.mm0 and case.mmb;
 - `parsers`: case.mm0 and case.auf;
+- `scripts`: case.mm0, case.auf and case.lua;
 - `lsp`: the client's messages, one per line, in session.jsonl;
 - `search`: case.mm0, the proof with markers as case.auf, and with the
   found proofs in place as filled.auf;

@@ -238,7 +238,6 @@ fn prove(
     own.labels.base = &walk.labels;
     own.fact_indexes.base = &walk.fact_indexes;
     own.fact_indexes.first = walk.factCount();
-    own.last = walk.last;
     // Read only: a tactic's lines have no holes.
     own.unknowns = walk.unknowns;
     own.theorem_vars = try walk.theorem_vars.cloneWithAllocator(work);

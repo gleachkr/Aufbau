@@ -7,6 +7,7 @@ const std = @import("std");
 const tactic = @import("./tactic/api.zig");
 const imports = @import("./imports.zig");
 const Span = imports.Span;
+const KeyHasher = @import("./compiler/kept_calls.zig").KeyHasher;
 pub const Script = imports.Script;
 const selected: []const []const u8 = @import("build_options").providers;
 
@@ -77,13 +78,13 @@ pub fn ofTheory(arena: std.mem.Allocator, scripts: []const Script) !*OfTheory {
     self.* = .{ .registry = try .initBuiltin(arena) };
     if (!has("lua") or scripts.len == 0) return self;
     const loaded = try lua.Scripts.load(arena, scripts, &self.registry);
-    var hash = std.hash.Wyhash.init(0);
-    for (scripts) |script| for ([_][]const u8{ script.label, script.text }) |part| {
-        hash.update(std.mem.asBytes(&@as(u64, part.len)));
-        hash.update(part);
-    };
+    var hasher: KeyHasher = .{};
+    for (scripts) |script| {
+        hasher.text(script.label);
+        hasher.text(script.text);
+    }
     // 0 stands for no scripts.
-    self.registry.scripts = @max(hash.final(), 1);
+    self.registry.scripts = @max(hasher.final(), 1);
     switch (loaded) {
         .scripts => |found| {
             const kept = try arena.create(lua.Scripts);

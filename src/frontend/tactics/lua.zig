@@ -21,6 +21,7 @@ const Host = host_mod.Host;
 const Script = @import("../tactics.zig").Script;
 const Problem = @import("../tactics.zig").Problem;
 const tunables = @import("../tactic/tunables.zig");
+const ReclaimingAllocator = @import("../reclaiming_allocator.zig").ReclaimingAllocator;
 
 /// A theory's scripts, compiled, and the tactics they define.
 pub const Scripts = struct {
@@ -46,19 +47,25 @@ pub const Scripts = struct {
     pub fn load(arena: std.mem.Allocator, files: []const Script, registry: *const tactic.Registry) !Loaded {
         const chunks = try arena.alloc(Chunk, files.len);
         for (files, chunks) |file, *chunk| chunk.* = .{ .label = file.label, .code = file.text };
-        var host: Host = .{ .work = arena, .taken = registry, .work_left = default_work * work_unit };
+        // The run's garbage goes with it.
+        var work_state: ReclaimingAllocator = .init(std.heap.page_allocator);
+        defer work_state.deinit();
+        var host: Host = .{ .work = work_state.allocator(), .taken = registry, .work_left = default_work * work_unit };
         const message = switch (try host.load(chunks)) {
             .done => {
+                for (chunks) |*chunk| chunk.code = try arena.dupe(u8, chunk.code);
+                const annotations = try arena.alloc([]const u8, host.declared.items.len);
+                for (host.declared.items, annotations) |name, *kept| kept.* = try arena.dupe(u8, name);
                 const markers = try arena.alloc([]const u8, host.defined.items.len);
                 for (host.defined.items, markers) |name, *marker| {
                     marker.* = try std.mem.concat(arena, u8, &.{ name, "?" });
                 }
-                return .{ .scripts = .{ .chunks = chunks, .tactics = markers, .annotations = host.declared.items } };
+                return .{ .scripts = .{ .chunks = chunks, .tactics = markers, .annotations = annotations } };
             },
             .broken => |place| return .{ .broken = .{
                 .script = place.chunk orelse host.running,
                 .line = place.line,
-                .message = place.message,
+                .message = try arena.dupe(u8, place.message),
             } },
             .stopped => |stop| switch (stop) {
                 .work => "it does too much work outside its tactics",

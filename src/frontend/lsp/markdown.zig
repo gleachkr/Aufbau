@@ -258,8 +258,8 @@ pub const sorry_markdown =
 
 /// Hover text for a tactic call, `name!`, which resolves to no rule.
 pub const tactic_call_markdown =
-    \\A tactic call: the compiler runs the search each time it checks this
-    \\line, and goes on with the proof found.
+    \\A tactic call: the compiler runs the tactic and goes on with the
+    \\proof it finds.
     \\
     \\To see that proof, write `?` for the `!` and ask for code actions.
 ;

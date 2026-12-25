@@ -257,6 +257,21 @@ fn analyzePendingAt(self: *Handler, index: usize) !void {
         .own_checked => entry.own_checked = true,
         .checked => try removePendingAt(self, index),
     }
+    try reportOnLetGo(self, arena_state.allocator());
+}
+
+/// Have the open files that a root's analysis stopped reading report on
+/// themselves, those no other root reads. While one did, their own analysis
+/// said nothing of a missing theory (`publishTheoryUnreadable`).
+fn reportOnLetGo(self: *Handler, arena: std.mem.Allocator) !void {
+    while (self.let_go.pop()) |uri| {
+        defer self.allocator.free(uri);
+        if (!self.docs.contains(uri) or self.ownsDiagnostics(arena, uri) or self.isDependency(uri)) continue;
+        if (self.pending.contains(uri)) continue;
+        const owned = try self.allocator.dupe(u8, uri);
+        errdefer self.allocator.free(owned);
+        try self.pending.put(self.allocator, owned, .{});
+    }
 }
 
 fn now(self: *const Handler) i96 {
@@ -588,6 +603,8 @@ fn publishTheoryUnreadable(
     proof_text: []const u8,
     err: anyerror,
 ) !void {
+    // What it published and read while it had its theory is no longer so.
+    try self.storeReport(arena, roots.proof_uri, &.{}, &.{});
     // A proof file without a theory of its own that some root
     // includes: that root's analysis reports on it.
     if (err == error.FileNotFound and self.isDependency(roots.proof_uri)) return;

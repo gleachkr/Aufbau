@@ -34,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [compile, kernel, parsers, lsp, search, shapes, theory, allocator]
+        target: [compile, kernel, parsers, lsp, scripts, search, shapes, theory, allocator]
 
     steps:
       - name: Checkout
@@ -65,8 +65,9 @@ jobs:
         run: |
           set -o pipefail
           rm -rf .cache/zig-local/f/crash .cache/zig-local/f/crash.*
+          # An input of `scripts` runs a dozen tactics, so it gets fewer.
           nix develop .#ci --command zig build fuzz \
-            -Dfuzz-target=${{ matrix.target }} --fuzz=$INPUTS \
+            -Dfuzz-target=${{ matrix.target }} --fuzz=${{ matrix.target == 'scripts' && !inputs.per_target && '10K' || '$INPUTS' }} \
             --cache-dir .cache/zig-local 2>&1 | tee fuzz.log
           {
             echo "### ${{ matrix.target }}"

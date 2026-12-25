@@ -80,7 +80,7 @@ fn search(seeds: []const harness.Seed, input: harness.Input) !void {
         .{ .tactic = "auto?", .param = .{ .name = "depth", .name_span = zero, .value = smith.valueRangeAtMost(u8, 1, 4), .value_span = zero, .span = zero } },
         .{ .tactic = "auto?", .param = .{ .name = "budget", .name_span = zero, .value = 1, .value_span = zero, .span = zero } },
     };
-    var result = try SearchDriver.run(gpa, seed.mm0, text.items, .{ .params = &params });
+    var result = try SearchDriver.run(gpa, seed.mm0, text.items, .{ .params = &params, .tactics = seed.tactics });
     defer result.deinit();
 
     for (result.markers) |marker| {
@@ -124,6 +124,7 @@ fn search(seeds: []const harness.Seed, input: harness.Input) !void {
     input.dump("filled.auf", filled.items);
 
     var compiler = mm0.Compiler.initWithProof(gpa, seed.mm0, filled.items);
+    compiler.tactics = seed.tactics;
     const mmb = compiler.compileMmb(gpa) catch |err| {
         if (err == error.OutOfMemory) return err;
         fail(seed, "the found proofs do not compile: {t}", .{err});

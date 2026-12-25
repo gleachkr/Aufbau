@@ -1,0 +1,6 @@
+-- A theory with a tactic of its own (build.zig test-cli).
+delimiter $ ( ) $;
+provable sort wff;
+term P: wff;
+axiom p: $ P $;
+theorem called: $ P $;

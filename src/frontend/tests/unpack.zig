@@ -206,6 +206,16 @@ test "unpack offers nothing on a line containing a search placeholder" {
     try expectNoTarget(auf, std.mem.indexOf(u8, auf, "by weaken").?);
 }
 
+test "unpack offers nothing on a line containing a tactic call" {
+    const auf =
+        \\t1
+        \\---
+        \\l1: $ b -> top $ by weaken (b := $ b $) [exact!]
+        \\
+    ;
+    try expectNoTarget(auf, std.mem.indexOf(u8, auf, "by weaken").?);
+}
+
 test "unpack offers nothing in a block with a line that does not parse" {
     const auf =
         \\t1

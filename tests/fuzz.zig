@@ -8,6 +8,7 @@ test {
     _ = @import("fuzz/kernel.zig");
     _ = @import("fuzz/parsers.zig");
     _ = @import("fuzz/lsp.zig");
+    _ = @import("fuzz/scripts.zig");
     _ = @import("fuzz/search.zig");
     _ = @import("fuzz/shapes.zig");
     _ = @import("fuzz/theory.zig");
