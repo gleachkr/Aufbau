@@ -1262,12 +1262,14 @@ pub fn processAssertion(
 }
 
 /// The allocator for one theorem's or lemma's own work: the per-theorem
-/// arena (`CompilerContext.theorem_scratch`), else the run's.
+/// arena (`CompilerContext.theorem_scratch`), else the run's. The
+/// diagnostics its check drops go there too.
 fn theoremAllocator(
     self: *const CompilerContext,
     allocator: std.mem.Allocator,
 ) std.mem.Allocator {
     const arena = self.theorem_scratch orelse return allocator;
+    self.diagnostics.passing = arena.allocator();
     return arena.allocator();
 }
 
@@ -1276,6 +1278,7 @@ fn theoremAllocator(
 /// the memory back so that a pointer outliving its theorem faults.
 fn releaseTheoremScratch(self: *const CompilerContext) void {
     const arena = self.theorem_scratch orelse return;
+    self.diagnostics.endPassing();
     _ = arena.reset(if (std.debug.runtime_safety) .free_all else .retain_capacity);
 }
 

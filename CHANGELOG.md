@@ -22,7 +22,10 @@ This file records notable user-facing changes to Aufbau. The project follows
   language server and the browser packages all load scripts; in the editor
   component a theory names its own with `tactics="x.lua"`. What a call may do
   is limited (`work:`, in millions of Lua instructions), so a script that
-  never ends does not stop the editor. After an edit the editor runs again
+  never ends does not stop the editor. An error in a script is reported with
+  its line, and one in the proof it returns with the line of that proof. What
+  a tactic prints is shown when it fails, or always with
+  `abc --debug tactics`. After an edit the editor runs again
   only the tactic calls, `auto!` among them, that the edit affects.
 
 ### Changed
@@ -47,6 +50,9 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Fixed
 
+- A long file with many errors, or a proof whose check tries a lot, no longer
+  gives messages that say only `<diagnostic string truncated>`. A very long
+  term in a message is cut instead.
 - `conversion?` finds more goals over an idempotent `+`, among them some as
   plain as `a = a + a + a + a + (a + a) * 1`. It proved the equation but
   could not write out a step `p + p = p` that left other members of the sum

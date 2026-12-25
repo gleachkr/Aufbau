@@ -234,7 +234,8 @@ pub const DiagnosticDetail = union(enum) {
     tactic_failure: struct {
         /// The goal of a call in a reference slot, with `_` for what the
         /// line does not fix; null when it fixes none of it, and for a call
-        /// that justifies its line.
+        /// that justifies its line: when that line is a tactic's own, a
+        /// note shows it (`found_line`).
         goal: ?[]const u8 = null,
         /// The tactic's own words for it, or what is wrong with the script
         /// (`error.TacticBroken`) or keeps the theory's scripts from having
@@ -373,6 +374,15 @@ pub const NoteMessage = union(enum) {
         binder_name: []const u8,
     },
     already_matched: struct {
+        text: []const u8,
+    },
+    /// The line that failed is not in the source: a tactic's proof has it.
+    found_line: struct {
+        text: []const u8,
+    },
+    /// The line that failed is the source's, with the proofs its tactic
+    /// calls found in their places: what it is then justified `by`.
+    found_justification: struct {
         text: []const u8,
     },
     in_the_statement: struct {
@@ -1904,6 +1914,8 @@ pub fn renderNoteMessage(writer: anytype, message: NoteMessage) !void {
         .conclusion_head_clash_with_variable => |info| try printT(writer, "note_conclusion_head_clash_with_variable", .{info.expected_term}),
         .rule_var_two_values => |info| try printT(writer, "note_rule_var_two_values", .{info.binder_name}),
         .already_matched => |info| try printT(writer, "note_already_matched", .{info.text}),
+        .found_line => |info| try printT(writer, "note_found_line", .{info.text}),
+        .found_justification => |info| try printT(writer, "note_found_justification", .{info.text}),
         .in_the_statement => |info| try printT(writer, "note_in_the_statement", .{info.text}),
         .at_the_mismatch => |info| try printT(writer, "note_at_the_mismatch", .{info.text}),
         .hole_sort_mismatch => |info| try printT(writer, "note_hole_sort_mismatch", .{ info.token, info.expected_sort, info.actual_sort }),
@@ -1964,6 +1976,16 @@ pub fn relatedHeading() []const u8 {
 /// The sink's "omitted N additional warning(s)" line body.
 pub fn writeOmittedWarningsSummary(writer: anytype, count: usize) !void {
     try printT(writer, "omitted_warnings", .{count});
+}
+
+/// Why the proof a tactic found does not check: `diag`, with its notes.
+pub fn renderRefusedProof(writer: *std.Io.Writer, diag: Diagnostic) !void {
+    try writer.writeAll(t("detail_proof_refused"));
+    try renderDiagnostic(writer, diag, "\n    ");
+    for (diag.noteSlice()) |note| {
+        try writer.writeAll("\n    ");
+        try renderNoteMessage(writer, note.message);
+    }
 }
 
 /// Notes and related spans are not rendered here: the CLI interleaves

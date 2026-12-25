@@ -8,10 +8,12 @@ pub const DebugChannel = enum {
     freshen,
     normalization,
     boundary,
+    /// What scripts print.
+    tactics,
 };
 
 pub const advertised_channel_list =
-    "inference,views,dependency,freshen,normalization,boundary,all";
+    "inference,views,dependency,freshen,normalization,boundary,tactics,all";
 
 fn parseChannelFlag(flag: []const u8) ?DebugChannel {
     if (std.mem.eql(u8, flag, "inference") or
@@ -39,6 +41,9 @@ fn parseChannelFlag(flag: []const u8) ?DebugChannel {
     {
         return .boundary;
     }
+    if (std.mem.eql(u8, flag, "tactics")) {
+        return .tactics;
+    }
     return null;
 }
 
@@ -51,6 +56,7 @@ pub const DebugConfig = struct {
     freshen: bool = false,
     normalization: bool = false,
     boundary: bool = false,
+    tactics: bool = false,
 
     pub const none = DebugConfig{};
 
@@ -81,12 +87,13 @@ pub const DebugConfig = struct {
             .freshen = true,
             .normalization = true,
             .boundary = true,
+            .tactics = true,
         };
     }
 
     pub fn any(self: DebugConfig) bool {
         return self.inference or self.views or self.dependency or
-            self.freshen or self.normalization or self.boundary;
+            self.freshen or self.normalization or self.boundary or self.tactics;
     }
 
     pub fn enabled(
@@ -100,6 +107,7 @@ pub const DebugConfig = struct {
             .freshen => self.freshen,
             .normalization => self.normalization,
             .boundary => self.boundary,
+            .tactics => self.tactics,
         };
     }
 
@@ -111,6 +119,7 @@ pub const DebugConfig = struct {
             .freshen => self.freshen = true,
             .normalization => self.normalization = true,
             .boundary => self.boundary = true,
+            .tactics => self.tactics = true,
         }
     }
 };
@@ -123,6 +132,7 @@ pub fn channelName(comptime channel: DebugChannel) []const u8 {
         .freshen => "freshen",
         .normalization => "normalization",
         .boundary => "boundary",
+        .tactics => "tactics",
     };
 }
 
@@ -188,10 +198,19 @@ pub fn traceBoundary(
     trace(.boundary, config, fmt, args);
 }
 
+pub fn traceTactics(
+    config: DebugConfig,
+    comptime fmt: []const u8,
+    args: anytype,
+) void {
+    trace(.tactics, config, fmt, args);
+}
+
 test "debug config parses maintained channels" {
     const config = try DebugConfig.parse(
-        "inference,views,dependency,freshen,normalization,boundary",
+        "inference,views,dependency,freshen,normalization,boundary,tactics",
     );
+    try std.testing.expect(config.tactics);
     try std.testing.expect(config.inference);
     try std.testing.expect(config.views);
     try std.testing.expect(config.dependency);

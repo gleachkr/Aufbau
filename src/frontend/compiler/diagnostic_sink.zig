@@ -7,12 +7,11 @@ const DiagnosticSource = CompilerDiag.DiagnosticSource;
 const GlobalEnv = @import("../env.zig").GlobalEnv;
 const Span = @import("../proof_script.zig").Span;
 const Imports = @import("../imports.zig");
+const text_util = @import("../text_util.zig");
 
 pub const DiagnosticSink = struct {
     pub const max_warnings = 32;
     pub const max_primary_diagnostics = 256;
-    const diagnostic_storage_size = 32768;
-    const truncated_diagnostic_string = "<diagnostic string truncated>";
 
     source: []const u8,
     proof_source: ?[]const u8,
@@ -31,8 +30,14 @@ pub const DiagnosticSink = struct {
     warning_count: usize = 0,
     dropped_warning_count: usize = 0,
     warnings_as_errors: bool = false,
-    diagnostic_storage: [diagnostic_storage_size]u8 = undefined,
-    diagnostic_storage_len: usize = 0,
+    /// The texts of the primary diagnostics and the warnings.
+    reported_texts: Texts = .{},
+    /// The texts of the last diagnostic, when `passing` does not have them.
+    last_texts: Texts = .{},
+    /// While a theorem is checked, where the texts of the last diagnostic
+    /// go: a check sets many that it puts aside again or drops, and their
+    /// texts are to last as long as the check, and no longer.
+    passing: ?std.mem.Allocator = null,
 
     pub fn init(
         source: []const u8,
@@ -46,7 +51,8 @@ pub const DiagnosticSink = struct {
     }
 
     pub fn clear(self: *DiagnosticSink) void {
-        self.diagnostic_storage_len = 0;
+        self.reported_texts.len = 0;
+        self.last_texts.len = 0;
         self.last_diagnostic = null;
         self.primary_diagnostic_count = 0;
         self.dropped_primary_diagnostic_count = 0;
@@ -86,7 +92,7 @@ pub const DiagnosticSink = struct {
         self: *DiagnosticSink,
         diag: Diagnostic,
     ) void {
-        const primary = self.stableDiagnostic(diag);
+        const primary = self.stableDiagnostic(.reported, diag);
         if (self.primary_diagnostic_count >=
             self.primary_diagnostic_storage.len)
         {
@@ -113,7 +119,7 @@ pub const DiagnosticSink = struct {
     }
 
     pub fn addWarning(self: *DiagnosticSink, diag: Diagnostic) void {
-        var warning = self.stableDiagnostic(diag);
+        var warning = self.stableDiagnostic(.reported, diag);
         warning.severity = .warning;
         if (self.warning_count >= self.warning_storage.len) {
             self.dropped_warning_count += 1;
@@ -343,7 +349,18 @@ pub const DiagnosticSink = struct {
     }
 
     pub fn setDiagnostic(self: *DiagnosticSink, diag: Diagnostic) void {
-        self.last_diagnostic = self.stableDiagnostic(diag);
+        self.last_diagnostic = self.stableDiagnostic(.last, diag);
+    }
+
+    /// The theorem whose check had `passing` is done, and what is there
+    /// about to be freed: keep the last diagnostic.
+    pub fn endPassing(self: *DiagnosticSink) void {
+        self.passing = null;
+        const last = self.last_diagnostic orelse return;
+        // Texts that are in `last_texts` already move towards its start, in
+        // the order they are in.
+        self.last_texts.len = 0;
+        self.last_diagnostic = self.stableDiagnostic(.last, last);
     }
 
     pub fn setIfMissing(self: *DiagnosticSink, diag: Diagnostic) void {
@@ -372,18 +389,21 @@ pub const DiagnosticSink = struct {
         self.last_diagnostic = diag;
     }
 
-    fn stableDiagnostic(self: *DiagnosticSink, diag: Diagnostic) Diagnostic {
+    /// Which diagnostic a text is of.
+    const Of = enum { reported, last };
+
+    fn stableDiagnostic(self: *DiagnosticSink, of: Of, diag: Diagnostic) Diagnostic {
         var stable = diag;
-        stable.theorem_name = self.stableString(diag.theorem_name);
-        stable.block_name = self.stableString(diag.block_name);
-        stable.line_label = self.stableString(diag.line_label);
-        stable.rule_name = self.stableString(diag.rule_name);
-        stable.name = self.stableString(diag.name);
-        stable.expected_name = self.stableString(diag.expected_name);
-        stable.detail = self.stableDiagnosticDetail(diag.detail);
+        stable.theorem_name = self.stableString(of, diag.theorem_name);
+        stable.block_name = self.stableString(of, diag.block_name);
+        stable.line_label = self.stableString(of, diag.line_label);
+        stable.rule_name = self.stableString(of, diag.rule_name);
+        stable.name = self.stableString(of, diag.name);
+        stable.expected_name = self.stableString(of, diag.expected_name);
+        stable.detail = self.stableDiagnosticDetail(of, diag.detail);
         for (diag.noteSlice(), 0..) |note, idx| {
             stable.notes[idx] = .{
-                .message = self.stableNoteMessage(note.message),
+                .message = self.stableNoteMessage(of, note.message),
                 .source = note.source,
                 .span = note.span,
             };
@@ -398,6 +418,7 @@ pub const DiagnosticSink = struct {
     /// `NoteMessage` variants get the copy for free.
     fn stableNoteMessage(
         self: *DiagnosticSink,
+        of: Of,
         message: CompilerDiag.NoteMessage,
     ) CompilerDiag.NoteMessage {
         switch (message) {
@@ -410,6 +431,7 @@ pub const DiagnosticSink = struct {
                     if (field_type == []const u8) {
                         @field(stable_payload, name) =
                             self.stableRequiredString(
+                                of,
                                 @field(payload, name),
                             );
                     }
@@ -425,6 +447,7 @@ pub const DiagnosticSink = struct {
 
     fn stableDiagnosticDetail(
         self: *DiagnosticSink,
+        of: Of,
         detail: DiagnosticDetail,
     ) DiagnosticDetail {
         return switch (detail) {
@@ -432,28 +455,29 @@ pub const DiagnosticSink = struct {
             .omitted_diagnostics => |info| .{ .omitted_diagnostics = info },
             .proof_heap => |info| .{ .proof_heap = info },
             .unknown_math_token => |info| .{ .unknown_math_token = .{
-                .token = self.stableRequiredString(info.token),
+                .token = self.stableRequiredString(of, info.token),
             } },
             .name_suggestion => |info| .{ .name_suggestion = .{
-                .suggestion = self.stableRequiredString(info.suggestion),
+                .suggestion = self.stableRequiredString(of, info.suggestion),
             } },
             .missing_binder_assignment => |info| .{
                 .missing_binder_assignment = .{
-                    .binder_name = self.stableRequiredString(info.binder_name),
+                    .binder_name = self.stableRequiredString(of, info.binder_name),
                     .path = info.path,
                 },
             },
             .inference_failure => |info| .{ .inference_failure = .{
                 .path = info.path,
                 .first_unsolved_binder_name = self.stableString(
+                    of,
                     info.first_unsolved_binder_name,
                 ),
             } },
             .dep_violation => |info| .{ .dep_violation = .{
                 .first_arg_idx = info.first_arg_idx,
                 .second_arg_idx = info.second_arg_idx,
-                .first_arg_name = self.stableString(info.first_arg_name),
-                .second_arg_name = self.stableString(info.second_arg_name),
+                .first_arg_name = self.stableString(of, info.first_arg_name),
+                .second_arg_name = self.stableString(of, info.second_arg_name),
                 .first_deps = info.first_deps,
                 .second_deps = info.second_deps,
                 .first_bound = info.first_bound,
@@ -461,17 +485,21 @@ pub const DiagnosticSink = struct {
                 .first_rule_bound = info.first_rule_bound,
                 .second_rule_bound = info.second_rule_bound,
                 .first_binding_text = self.stableString(
+                    of,
                     info.first_binding_text,
                 ),
                 .second_binding_text = self.stableString(
+                    of,
                     info.second_binding_text,
                 ),
             } },
             .definition_body => |info| .{ .definition_body = .{
                 .declared_sort_name = self.stableRequiredString(
+                    of,
                     info.declared_sort_name,
                 ),
                 .actual_sort_name = self.stableRequiredString(
+                    of,
                     info.actual_sort_name,
                 ),
                 .body_deps = info.body_deps,
@@ -479,73 +507,77 @@ pub const DiagnosticSink = struct {
             } },
             .missing_congruence_rule => |info| .{ .missing_congruence_rule = .{
                 .reason = info.reason,
-                .term_name = self.stableString(info.term_name),
-                .sort_name = self.stableString(info.sort_name),
+                .term_name = self.stableString(of, info.term_name),
+                .sort_name = self.stableString(of, info.sort_name),
                 .arg_index = info.arg_index,
             } },
             .hypothesis_ref => |info| .{ .hypothesis_ref = .{
                 .index = info.index,
-                .name = self.stableString(info.name),
+                .name = self.stableString(of, info.name),
             } },
             .premise_mismatch => |info| .{ .premise_mismatch = .{
                 .premise = info.premise,
                 .hypothesis_index = info.hypothesis_index,
-                .hypothesis_name = self.stableString(info.hypothesis_name),
+                .hypothesis_name = self.stableString(of, info.hypothesis_name),
             } },
             .unused_parameter => |info| .{ .unused_parameter = .{
                 .parameter_name = self.stableRequiredString(
+                    of,
                     info.parameter_name,
                 ),
             } },
             .rewrite_cycle => |info| .{ .rewrite_cycle = .{
-                .rule_name = self.stableRequiredString(info.rule_name),
+                .rule_name = self.stableRequiredString(of, info.rule_name),
             } },
             .rewrite_step_limit => |info| .{ .rewrite_step_limit = .{
-                .rule_name = self.stableRequiredString(info.rule_name),
+                .rule_name = self.stableRequiredString(of, info.rule_name),
             } },
             .missing_transport => |info| .{ .missing_transport = .{
-                .sort_name = self.stableRequiredString(info.sort_name),
+                .sort_name = self.stableRequiredString(of, info.sort_name),
             } },
             .local_term_reference => |info| .{ .local_term_reference = .{
-                .term_name = self.stableRequiredString(info.term_name),
+                .term_name = self.stableRequiredString(of, info.term_name),
             } },
             .expected_char => |info| .{ .expected_char = info },
             .open_goal => |info| .{ .open_goal = .{
-                .goal = self.stableString(info.goal),
+                .goal = self.stableString(of, info.goal),
             } },
             .tactic_failure => |info| .{ .tactic_failure = .{
-                .goal = self.stableString(info.goal),
-                .reason = self.stableString(info.reason),
-                .stop = self.stableString(info.stop),
+                .goal = self.stableString(of, info.goal),
+                .reason = self.stableString(of, info.reason),
+                .stop = self.stableString(of, info.stop),
                 .exhaustive = info.exhaustive,
             } },
             .tactic_parameter => |info| .{ .tactic_parameter = .{
-                .problem = self.stableRequiredString(info.problem),
+                .problem = self.stableRequiredString(of, info.problem),
             } },
         };
     }
 
     fn stableString(
         self: *DiagnosticSink,
+        of: Of,
         value: ?[]const u8,
     ) ?[]const u8 {
         const actual = value orelse return null;
-        return self.stableRequiredString(actual);
+        return self.stableRequiredString(of, actual);
     }
 
     fn stableRequiredString(
         self: *DiagnosticSink,
+        of: Of,
         value: []const u8,
     ) []const u8 {
-        if (self.isStableSourceSlice(value)) return value;
-        const remaining = diagnostic_storage_size - self.diagnostic_storage_len;
-        if (value.len > remaining) return truncated_diagnostic_string;
-
-        const start = self.diagnostic_storage_len;
-        const end = start + value.len;
-        @memcpy(self.diagnostic_storage[start..end], value);
-        self.diagnostic_storage_len = end;
-        return self.diagnostic_storage[start..end];
+        switch (of) {
+            // One that a source has too: a replay (`check_memo.zig`) reports
+            // a copy of it, and is to cut the texts where the check does.
+            .reported => return self.reported_texts.copy(value),
+            .last => {
+                if (self.isStableSourceSlice(value)) return value;
+                const passing = self.passing orelse return self.last_texts.copy(value);
+                return passing.dupe(u8, value) catch ellipsis;
+            },
+        }
     }
 
     fn isStableSourceSlice(
@@ -605,6 +637,34 @@ fn writeSpanLocation(
     try stderr.writeByte('\n');
 }
 
+const ellipsis = "…";
+
+/// Room for the texts of diagnostics.
+const Texts = struct {
+    const size = 32768;
+
+    bytes: [size]u8 = undefined,
+    len: usize = 0,
+
+    /// `text`, or as much of it as fits in an eighth of the room left, so
+    /// that a long one leaves some for those after it.
+    fn copy(self: *Texts, text: []const u8) []const u8 {
+        const room = (size - self.len) / 8;
+        const cut = text.len > room;
+        if (cut and room < ellipsis.len) return ellipsis;
+        const kept = if (cut) text_util.truncateUtf8(text, room - ellipsis.len) else text;
+        const start = self.len;
+        // `endPassing` moves texts within the room.
+        @memmove(self.bytes[start..][0..kept.len], kept);
+        self.len += kept.len;
+        if (cut) {
+            @memcpy(self.bytes[self.len..][0..ellipsis.len], ellipsis);
+            self.len += ellipsis.len;
+        }
+        return self.bytes[start..self.len];
+    }
+};
+
 const SourceInfo = struct {
     label: []const u8,
     text: []const u8,
@@ -651,4 +711,34 @@ fn lineCol(src: []const u8, pos_raw: usize) LineCol {
         .line_start = line_start,
         .line_end = line_end,
     };
+}
+
+test "a long text is cut, and leaves room for others" {
+    var sink = DiagnosticSink.init("", null);
+    const long = try std.testing.allocator.alloc(u8, 100_000);
+    defer std.testing.allocator.free(long);
+    @memset(long, 'x');
+    for (0..100) |_| sink.addPrimaryDiagnostic(.{ .kind = .generic, .err = error.UnifyMismatch, .name = long });
+    const shown = sink.primaryDiagnostics();
+    try std.testing.expectEqual(4096, shown[0].name.?.len);
+    try std.testing.expect(std.mem.endsWith(u8, shown[0].name.?, "x…"));
+    try std.testing.expectEqualStrings("…", shown[99].name.?);
+}
+
+test "what a check puts aside takes no room from its last diagnostic" {
+    var sink = DiagnosticSink.init("", null);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    sink.passing = arena.allocator();
+    sink.setDiagnostic(.{ .kind = .generic, .err = error.UnifyMismatch, .name = "first" });
+    const first = sink.getDiagnostic();
+    for (0..10_000) |_| {
+        sink.setDiagnostic(.{ .kind = .generic, .err = error.UnifyMismatch, .name = "another" });
+    }
+    sink.restoreDiagnostic(first);
+    sink.endPassing();
+    arena.deinit();
+    try std.testing.expectEqualStrings("first", sink.getDiagnostic().?.name.?);
+    // Again, from where it is now.
+    sink.endPassing();
+    try std.testing.expectEqualStrings("first", sink.getDiagnostic().?.name.?);
 }

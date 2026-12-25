@@ -24,6 +24,8 @@ const RuleApplication = ProofScript.RuleApplication;
 const Ref = ProofScript.Ref;
 const Span = ProofScript.Span;
 const CheckedIr = @import("../../checked_ir.zig");
+const Diag = @import("../../diag.zig");
+const text_util = @import("../../text_util.zig");
 const ViewTrace = @import("../../view_trace.zig");
 const Check = @import("../../compiler/check.zig");
 const TheoremContext = @import("../../expr.zig").TheoremContext;
@@ -87,7 +89,8 @@ pub fn land(site: *Site, outcome: tactic.Outcome) !SourceSuggestions {
     }
     result.status = outcome.miss;
     result.end = outcome.end;
-    result.status_detail = outcome.broken orelse outcome.detail;
+    result.status_detail = outcome.broken orelse outcome.detail orelse
+        try refusal(site, outcome);
     if (outcome.retry.len != 0) {
         result.retry = try report_mod.retrySuggestion(work, site.proof_src, site.marker, outcome.retry);
     }
@@ -153,6 +156,69 @@ fn stand(
     return true;
 }
 
+/// Why the proof a script's tactic found does not check, for its author.
+fn refusal(site: *Site, outcome: tactic.Outcome) !?[]const u8 {
+    if (outcome.fragments.len == 0) return null;
+    const run = site.context.provider_states.registry.find(site.marker.rule_name) orelse return null;
+    if (!run.scripted) return null;
+    const fragment = outcome.fragments[0];
+    const work = site.work;
+    const mark = site.walk.mark();
+    defer site.walk.rewind(mark);
+    // The search has used up the sink's own room, and wants none here.
+    const passing = &site.compiler.diagnostics.passing;
+    const passed = passing.*;
+    passing.* = work;
+    defer passing.* = passed;
+    const note: Diag.NoteMessage = for (try written(site, fragment.lines) orelse return null) |line| {
+        if (!try stepsAsLine(site, line)) break .{ .found_line = .{ .text = try lineText(work, line) } };
+    } else note: {
+        const line = try replacedLine(site, fragment) orelse return null;
+        // Refused for something else around it: another marker, say.
+        if (try stepsAsLine(site, line)) return null;
+        break :note .{ .found_justification = .{ .text = try applicationText(work, line.application) } };
+    };
+    var diag = site.compiler.getDiagnostic() orelse return null;
+    site.compiler.restoreDiagnostic(null);
+    diag.theorem_name = null;
+    Diag.addNote(&diag, note, .proof, null);
+    var out: std.Io.Writer.Allocating = .init(work);
+    Diag.renderRefusedProof(&out.writer, diag) catch return error.OutOfMemory;
+    return out.written();
+}
+
+/// The marker's line with `fragment` in its place. Null when a citation is
+/// to justify it.
+fn replacedLine(site: *const Site, fragment: tactic.Fragment) !?ProofScript.ProofLine {
+    var line = site.line;
+    line.application = if (site.path.len != 0 and !fragment.whole_line)
+        try applicationWithReplacedRef(site.work, line.application, site.path, fragment.by)
+    else switch (fragment.by) {
+        .application => |app| app,
+        .hyp, .line => return null,
+    };
+    return line;
+}
+
+/// The most of a line of a tactic's proof that a message shows.
+const max_shown = 1000;
+
+/// `line` as text, for a message.
+pub fn lineText(allocator: std.mem.Allocator, line: ProofScript.ProofLine) ![]const u8 {
+    return try std.fmt.allocPrint(allocator, "{s}: $ {s} $ by {s}", .{
+        line.label,
+        try text_util.shortened(allocator, line.assertion.text, max_shown),
+        try applicationText(allocator, line.application),
+    });
+}
+
+/// `application` as text, for a message.
+pub fn applicationText(allocator: std.mem.Allocator, application: RuleApplication) ![]const u8 {
+    var text: std.ArrayListUnmanaged(u8) = .empty;
+    try renderApplication(allocator, &text, application);
+    return try text_util.shortened(allocator, text.items, max_shown);
+}
+
 /// `lines` as lines of the proof. Null when no text states one of them.
 fn written(site: *Site, lines: []const tactic.NewLine) !?[]const ProofScript.ProofLine {
     if (lines.len == 0) return &.{};
@@ -205,10 +271,18 @@ fn offer(site: *Site, landing: SuggestionSite, fragment: tactic.Fragment) !?Sour
     }
 
     const where = landing.forFragment(fragment);
-    if (!try where.validatesRef(work, fragment.by)) return null;
-    const by: Ref = switch (fragment.by) {
-        .application => |app| .{ .application = try trim_mod.withNeededBindings(work, where, app) },
-        .hyp, .line => fragment.by,
+    const by: Ref = if (try callingLine(site, fragment)) |line| by: {
+        // Its calls run, as they will where the edit puts them. Its bindings
+        // stay as they are: to find those it can do without, they would run
+        // for each.
+        if (!try checksAsLine(site, line)) return null;
+        break :by fragment.by;
+    } else by: {
+        if (!try where.validatesRef(work, fragment.by)) return null;
+        break :by switch (fragment.by) {
+            .application => |app| .{ .application = try trim_mod.withNeededBindings(work, where, app) },
+            .hyp, .line => fragment.by,
+        };
     };
     var replacement: std.ArrayListUnmanaged(u8) = .empty;
     if (where.path.len == 0) {
@@ -241,6 +315,15 @@ fn offer(site: *Site, landing: SuggestionSite, fragment: tactic.Fragment) !?Sour
         .replacement = text.items,
         .replace_span = site.line.span,
     };
+}
+
+/// The marker's line with `fragment` in its place, when that calls tactics
+/// and the line has no other marker, whose goal could depend on them.
+fn callingLine(site: *const Site, fragment: tactic.Fragment) !?ProofScript.ProofLine {
+    if (fragment.by != .application) return null;
+    if (!ProofScript.applicationHasTacticCall(fragment.by.application)) return null;
+    const line = (try replacedLine(site, fragment)).?;
+    return if (ProofScript.applicationHasSearchPlaceholder(line.application)) null else line;
 }
 
 /// The checker's walk at a marker, for a tactic that wants each line it
@@ -346,6 +429,14 @@ fn onOneLine(allocator: std.mem.Allocator, text: []const u8) ![]const u8 {
 /// Whether `line` checks as the next line of the proof. A line that checks
 /// stays in the walk (`LineWalk.rewind`).
 fn checksAsLine(site: *Site, line: ProofScript.ProofLine) !bool {
+    if (try stepsAsLine(site, line)) return true;
+    site.compiler.restoreDiagnostic(null);
+    return false;
+}
+
+/// `checksAsLine`, which leaves the diagnostic of a line that does not
+/// check.
+fn stepsAsLine(site: *Site, line: ProofScript.ProofLine) !bool {
     const compiler = site.compiler;
     // A marker is admitted in the lines of the proof, not in a tactic's.
     const admits = compiler.allow_search_placeholders;
@@ -357,10 +448,7 @@ fn checksAsLine(site: *Site, line: ProofScript.ProofLine) !bool {
     defer compiler.run_tactics = runs;
     const next = site.walk.step(line) catch |err| switch (err) {
         error.OutOfMemory => return err,
-        else => {
-            compiler.restoreDiagnostic(null);
-            return false;
-        },
+        else => return false,
     };
     return next == .next;
 }

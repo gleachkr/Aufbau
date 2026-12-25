@@ -44,7 +44,7 @@ pub const Scripts = struct {
     pub fn load(arena: std.mem.Allocator, files: []const Script, registry: *const tactic.Registry) !Loaded {
         const chunks = try arena.alloc(Chunk, files.len);
         for (files, chunks) |file, *chunk| chunk.* = .{ .label = file.label, .code = file.text };
-        var host: Host = .{ .work = arena, .taken = registry };
+        var host: Host = .{ .work = arena, .taken = registry, .work_left = default_work * work_unit };
         const message = switch (try host.load(chunks)) {
             .done => {
                 const markers = try arena.alloc([]const u8, host.defined.items.len);
@@ -76,6 +76,7 @@ pub fn provider(scripts: *const Scripts) tactic.Provider {
 const params = [_]tactic.ParamSpec{.{ .name = "work", .min = 1, .max = 1_000_000 }};
 /// `work:` counts in this many Lua instructions.
 const work_unit = 1_000_000;
+const default_work = 100;
 
 fn register(registry: *tactic.Registry, ctx: ?*anyopaque) tactic.RegisterError!void {
     const scripts: *const Scripts = @ptrCast(@alignCast(ctx.?));
@@ -95,33 +96,56 @@ fn register(registry: *tactic.Registry, ctx: ?*anyopaque) tactic.RegisterError!v
 fn run(ctx: ?*anyopaque, site: *tactic.Site) anyerror!tactic.Outcome {
     const scripts: *const Scripts = @ptrCast(@alignCast(ctx.?));
     const marker = site.marker.rule_name;
-    var host: Host = .{ .work = site.work, .site = site };
+    var work: u64 = default_work;
     for (site.params) |param| {
-        if (!tunables.accepted(&params, param)) continue;
-        host.work_left = param.value * work_unit;
+        if (tunables.accepted(&params, param)) work = param.value;
     }
+    var host: Host = .{ .work = site.work, .site = site, .work_left = work * work_unit };
     switch (try host.call(scripts.chunks, marker[0 .. marker.len - 1])) {
         .done => {
             const fragments = try site.work.alloc(tactic.Fragment, 1);
             fragments[0] = .{ .by = host.result.?, .lines = host.lines.items };
             return .{ .fragments = fragments };
         },
-        .miss => return .{},
-        .failed => |why| return .{ .detail = why },
-        .broken => |place| return .{ .broken = if (place.chunk) |chunk|
+        .miss => return .{ .detail = try withOutput(&host, null) },
+        .failed => |why| return .{ .detail = try withOutput(&host, why) },
+        .broken => |place| return .{ .broken = try withOutput(&host, if (place.chunk) |chunk|
             try std.fmt.allocPrint(site.work, "{s}:{d}: {s}", .{
                 scripts.chunks[chunk].label,
                 place.line.?,
                 place.message,
             })
         else
-            place.message },
+            place.message) },
         .stopped => |stop| return .{
             .miss = .budget_exhausted,
+            .detail = try withOutput(&host, switch (stop) {
+                .work => try std.fmt.allocPrint(
+                    site.work,
+                    "it may take {d} million steps; give it more with (work: {d})",
+                    .{ work, @min(10 * work, params[0].max) },
+                ),
+                .memory => std.fmt.comptimePrint(
+                    "it may hold {d} MB in its variables",
+                    .{host_mod.max_memory / (1024 * 1024)},
+                ),
+            }),
             .end = .{ .stop = switch (stop) {
                 .work => .work,
                 .memory => .memory,
             } },
         },
     }
+}
+
+/// `reason`, and what the tactic printed on its way there.
+fn withOutput(host: *const Host, reason: ?[]const u8) !?[]const u8 {
+    const output = std.mem.trimEnd(u8, host.output(), "\n");
+    if (output.len == 0) return reason;
+    return try std.mem.concat(host.work, u8, &.{
+        reason orelse "",
+        if (reason == null) "" else "\n",
+        "it printed:\n",
+        output,
+    });
 }

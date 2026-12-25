@@ -223,6 +223,7 @@ fn prove(
     // The line's other calls stand as markers, admitted as their goals.
     compiler.allow_search_placeholders = true;
     compiler.run_tactics = false;
+    compiler.debug.tactics = outer.debug.tactics;
 
     var theorem = try walk.theorem.fork(work);
     var own = try Check.LineWalk.init(&compiler, work, theory, walk.assertion, walk.block, &theorem);
@@ -337,7 +338,12 @@ fn prove(
         expected.query,
     ) else null;
     const reason = outcome.broken orelse outcome.detail;
-    const err = fail(walk, line, marker, if (outcome.broken == null) error.TacticFailed else error.TacticBroken, .{ .tactic_failure = .{
+    var called = marker;
+    called.rule_name = try std.mem.concat(walk.allocator, u8, &.{
+        marker.rule_name[0 .. marker.rule_name.len - 1],
+        "!",
+    });
+    const err = fail(walk, line, called, if (outcome.broken == null) error.TacticFailed else error.TacticBroken, .{ .tactic_failure = .{
         .goal = if (goal) |text| try walk.allocator.dupe(u8, text) else null,
         .reason = if (reason) |text| try walk.allocator.dupe(u8, text) else null,
         .stop = if (outcome.end.stop) |stop| @tagName(stop) else null,
@@ -362,16 +368,11 @@ fn fail(
         .err = err,
         .theorem_name = walk.assertion.name,
         .line_label = line.label,
-        // As written: a marker's name differs from its call's in the mark.
-        .rule_name = proofText(walk, call.rule_span),
+        .rule_name = call.rule_name,
         .span = span,
         .detail = detail,
     }, .theorem_application));
     return err;
-}
-
-fn proofText(walk: *const Check.LineWalk, span: Span) []const u8 {
-    return walk.compiler.proof_source.?[span.start..span.end];
 }
 
 /// A copy of `proof`, whose spans mean nothing, on `allocator`.

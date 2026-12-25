@@ -38,6 +38,7 @@ comptime {
     _ = @import("./frontend/text_util.zig");
     _ = @import("./frontend/view_trace.zig");
     _ = @import("./frontend/compiler/check_memo.zig");
+    _ = @import("./frontend/compiler/diagnostic_sink.zig");
     // Files whose inline tests would otherwise run only because something
     // here happens to reference them (scripts/check-test-wiring.mjs).
     _ = @import("./frontend/acui_support.zig");

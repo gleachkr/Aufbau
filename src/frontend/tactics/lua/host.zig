@@ -36,6 +36,8 @@ const Holes = @import("../../compiler/holes.zig");
 const OpenTerms = @import("../../compiler/inference/open_terms.zig");
 const Vars = @import("../../compiler/vars.zig");
 const MathReader = @import("../../math_reader.zig").MathReader;
+const Debug = @import("../../debug.zig");
+const text_util = @import("../../text_util.zig");
 
 /// A script file, compiled.
 pub const Chunk = struct {
@@ -44,6 +46,8 @@ pub const Chunk = struct {
     code: []const u8,
 };
 
+/// The bytes a run may hold in Lua.
+pub const max_memory = 128 * 1024 * 1024;
 /// Lua instructions between two charges for them.
 const work_interval = 1000;
 /// What a call of a host function costs, in instructions.
@@ -60,6 +64,10 @@ const rule_bit: usize = 1 << (@bitSizeOf(usize) - 1);
 const max_short_string = 40;
 /// What Lua puts in front of a string's bytes, and after them.
 const string_overhead = 8 + 2 * @sizeOf(usize) + 1;
+/// How much of what a tactic printed is shown: the end of it.
+const max_shown_output = 2000;
+/// How much of a term or of a text the host's messages show.
+const max_shown_term = 400;
 /// The bytes a string may take for the work of an instruction.
 const bytes_per_work = 16;
 
@@ -98,10 +106,10 @@ pub const Host = struct {
     /// Null while the scripts are loaded, when there is no theory.
     site: ?*tactic.Site = null,
     /// Lua instructions the run may still take.
-    work_left: u64 = 100_000_000,
+    work_left: u64,
     /// Bytes the run may still hold in Lua. A recursion without end meets
     /// Lua's own limit first, whose error names its line.
-    memory_left: usize = 128 * 1024 * 1024,
+    memory_left: usize = max_memory,
     /// Lua was refused memory because no work was left to fill it.
     starved: bool = false,
     /// An error ends the run: making its message is no more of its work.
@@ -110,6 +118,8 @@ pub const Host = struct {
     /// While the scripts are loaded: the tactics there are without them.
     taken: ?*const tactic.Registry = null,
 
+    /// The chunks that are run, by which `placeOf` knows a place.
+    chunks: usize = 0,
     /// The chunk that runs, or ran last, outside a tactic.
     running: usize = 0,
     /// The tactics the scripts defined, by name.
@@ -117,6 +127,8 @@ pub const Host = struct {
     /// What `call` proved the goal with, and the lines in front of it.
     result: ?Ref = null,
     lines: std.ArrayListUnmanaged(tactic.NewLine) = .empty,
+    /// What the tactic printed, or the end of it: `output`.
+    printed: std.ArrayListUnmanaged(u8) = .empty,
 
     lua: *State = undefined,
     message: []const u8 = "",
@@ -164,7 +176,7 @@ pub const Host = struct {
     /// Compile `chunks`, whose code is their source, and run them for the
     /// names of the tactics they define.
     pub fn load(self: *Host, chunks: []Chunk) !End {
-        try self.open();
+        try self.open(chunks.len);
         const l = self.lua;
         for (chunks, 0..) |*chunk, index| {
             self.running = index;
@@ -174,7 +186,7 @@ pub const Host = struct {
             var name: [24]u8 = undefined;
             const shown = std.fmt.bufPrintSentinel(&name, "={d}", .{index}, 0) catch unreachable;
             if (c.luaL_loadbufferx(l, chunk.code.ptr, chunk.code.len, shown.ptr, "t") != c.ok) {
-                return .{ .broken = try self.placed(c.string(l, -1).?, chunks.len) };
+                return .{ .broken = try self.placed(c.string(l, -1).?) };
             }
             var code: Dump = .{ .allocator = self.work };
             if (c.lua_dump(l, Dump.write, &code, 0) != 0) return error.OutOfMemory;
@@ -186,11 +198,12 @@ pub const Host = struct {
 
     /// Run the tactic `name` of `chunks`, which `load` compiled.
     pub fn call(self: *Host, chunks: []const Chunk, name: []const u8) !End {
-        try self.open();
+        try self.open(chunks.len);
         return try self.protected(chunks, name);
     }
 
-    fn open(self: *Host) !void {
+    fn open(self: *Host, chunks: usize) !void {
+        self.chunks = chunks;
         self.lua = c.lua_newstate(allocate, self) orelse return error.OutOfMemory;
         c.extra(self.lua).* = self;
         c.lua_sethook(self.lua, countWork, c.mask_count, work_interval);
@@ -200,32 +213,44 @@ pub const Host = struct {
     fn protected(self: *Host, chunks: []const Chunk, name: ?[]const u8) !End {
         const l = self.lua;
         var program: Program = .{ .chunks = chunks, .tactic = name };
+        c.lua_pushcclosure(l, explain, 0);
         c.lua_pushcclosure(l, wrapped(Program.run), 0);
         c.lua_pushlightuserdata(l, &program);
-        const status = c.lua_pcallk(l, 1, 0, 0, 0, null);
+        const status = c.lua_pcallk(l, 1, 0, 1, 0, null);
         if (status == c.ok) return self.end orelse .done;
         if (self.fault) |err| return err;
         if (self.end) |end| return end;
         if (status == c.error_memory) return self.outOfMemory();
-        const why = c.string(l, -1) orelse
-            try std.fmt.allocPrint(self.work, "an error that is a {s}, not a message", .{c.typeName(l, -1)});
-        return .{ .broken = try self.placed(why, chunks.len) };
+        return .{ .broken = try self.placed(c.string(l, -1).?) };
     }
 
     fn outOfMemory(self: *const Host) End {
         return .{ .stopped = if (self.starved) .work else .memory };
     }
 
-    /// `text`, Lua's message, with the place it starts with, if any, taken
-    /// apart: `1:12: ..` is of line 12 of the second chunk.
-    fn placed(self: *Host, text: []const u8, chunks: usize) !Place {
+    fn placed(self: *Host, text: []const u8) !Place {
         const message = try self.work.dupe(u8, text);
-        var parts = std.mem.splitScalar(u8, message, ':');
-        const chunk = std.fmt.parseInt(usize, parts.first(), 10) catch return .{ .message = message };
-        const line = std.fmt.parseInt(usize, parts.next() orelse "", 10) catch return .{ .message = message };
+        return self.placeOf(message) orelse .{ .message = message };
+    }
+
+    /// `text`, Lua's message, with the place it starts with taken apart:
+    /// `1:12: ..` is of line 12 of the second chunk. Null when it has none.
+    fn placeOf(self: *const Host, text: []const u8) ?Place {
+        var parts = std.mem.splitScalar(u8, text, ':');
+        const chunk = std.fmt.parseInt(usize, parts.first(), 10) catch return null;
+        const line = std.fmt.parseInt(usize, parts.next() orelse "", 10) catch return null;
         // A script can raise any text.
-        if (chunk >= chunks or line == 0) return .{ .message = message };
+        if (chunk >= self.chunks or line == 0) return null;
         return .{ .chunk = chunk, .line = line, .message = std.mem.trimStart(u8, parts.rest(), " ") };
+    }
+
+    /// What the tactic printed, or as much of its end as is shown.
+    pub fn output(self: *const Host) []const u8 {
+        const all = self.printed.items;
+        if (all.len <= max_shown_output) return all;
+        const end = all[all.len - max_shown_output ..];
+        // From the start of a line, if one starts there.
+        return if (std.mem.findScalar(u8, end[0 .. end.len - 1], '\n')) |at| end[at + 1 ..] else end;
     }
 
     /// The theory a tactic runs in.
@@ -272,7 +297,12 @@ pub const Host = struct {
         if (c.lua_checkstack(self.lua, slots) == 0) return self.wrong("stack overflow", .{});
     }
 
-    /// `expr` for a message.
+    /// `show`, cut short: a long term would bury the message it is in.
+    fn brief(self: *Host, expr: ExprId) ![]const u8 {
+        return text_util.shortened(self.work, try self.show(expr), max_shown_term);
+    }
+
+    /// `expr` for the user.
     fn show(self: *Host, expr: ExprId) ![]const u8 {
         const site = try self.theory();
         return try ViewTrace.formatExprNamed(self.work, site.theorem, site.context.env, try self.diagNames(), expr);
@@ -334,7 +364,10 @@ pub const Host = struct {
             self.names = .{ .parser = site.context.parser };
             self.named = 0;
         }
-        const status = c.lua_pcallk(self.lua, @intCast(count), 1, 0, 0, null);
+        const function = c.lua_gettop(self.lua) - @as(c_int, @intCast(count));
+        c.lua_pushcclosure(self.lua, explain, 0);
+        c.lua_insert(self.lua, function);
+        const status = c.lua_pcallk(self.lua, @intCast(count), 1, function, 0, null);
         const key: anyerror!?indexes_mod.Key = if (status == c.ok) self.keyAt(-1) else null;
         const outside = self.indexing.?;
         self.indexing = null;
@@ -528,6 +561,7 @@ const Program = struct {
         };
         c.lua_callk(l, @intCast(1 + refs.len), 1, 0, null);
         if (c.lua_type(l, -1) == .nil) return self.finish(.miss);
+        if (!self.isProof()) return self.wrong("{s} returned a {s}, not a proof", .{ name, c.typeName(l, -1) });
         const found = try self.proof(0);
         if (site.path.len == 0 and found != .application) {
             return self.wrong("{s} proved a line with a citation; a line needs a rule", .{name});
@@ -555,10 +589,10 @@ fn setUp(self: *Host) !void {
     c.luaL_requiref(l, "table", c.luaopen_table, 1);
     c.pop(l, 2);
     // Left out of the base library: what reads files and compiles code, what
-    // writes to the terminal, what shows the garbage collector at work, and
-    // what goes on after an error, a spent limit among them.
-    // `setMetatable` and `charged` see to the rest of what it has.
-    inline for (.{ "collectgarbage", "dofile", "load", "loadfile", "pcall", "print", "warn", "xpcall" }) |name| {
+    // writes to the terminal (`print` is the host's), what shows the garbage
+    // collector at work, and what goes on after an error, a spent limit among
+    // them. `setMetatable` and `charged` see to the rest of what it has.
+    inline for (.{ "collectgarbage", "dofile", "load", "loadfile", "pcall", "warn", "xpcall" }) |name| {
         c.lua_pushnil(l);
         c.lua_setglobal(l, name);
     }
@@ -571,6 +605,7 @@ fn setUp(self: *Host) !void {
         .{ "next", next },
         .{ "pairs", pairs },
         .{ "parse", parse },
+        .{ "print", print },
         .{ "rule_index", makeIndex(.rules) },
         .{ "tactic", define },
         .{ "tostring", toText },
@@ -628,7 +663,7 @@ fn wrapped(comptime f: anytype) c.Function {
     return struct {
         fn run(l: *State) callconv(.c) c_int {
             const self = hostOf(l);
-            return attempt(self) catch |err| raise(self, err, 1);
+            return attempt(self) catch |err| raise(self, err);
         }
         fn attempt(self: *Host) !c_int {
             try self.reserve(0);
@@ -638,18 +673,13 @@ fn wrapped(comptime f: anytype) c.Function {
     }.run;
 }
 
-/// Raise `err` in Lua, as from the line the function `level` calls up the
-/// stack is at. No Zig frame between here and the protected call may
-/// have anything left to do.
-fn raise(self: *Host, err: anyerror, level: c_int) c_int {
+/// Raise `err` in Lua; `explain` says where. No Zig frame between here and
+/// the protected call may have anything left to do.
+fn raise(self: *Host, err: anyerror) c_int {
     const l = self.lua;
     self.raised = true;
     switch (err) {
-        Error.Script => {
-            c.luaL_where(l, level);
-            c.pushString(l, self.message);
-            c.lua_concat(l, 2);
-        },
+        Error.Script => c.pushString(l, self.message),
         Error.Ended => c.lua_pushnil(l),
         else => {
             self.fault = err;
@@ -659,10 +689,47 @@ fn raise(self: *Host, err: anyerror, level: c_int) c_int {
     return c.lua_error(l);
 }
 
+/// The message handler of every protected call, which runs where the error
+/// was raised: the error as a message that starts with a place. An error
+/// raised in a function that is not the script's own has none, nor has one
+/// raised with no level; it gets the line the script had come to.
+fn explain(l: *State) callconv(.c) c_int {
+    const self = hostOf(l);
+    // It ends the run, whoever raised it.
+    self.raised = true;
+    if (self.end != null or self.fault != null) return 1;
+    const message = explained(self) catch |err| {
+        self.fault = err;
+        return 1;
+    };
+    c.lua_settop(l, 0);
+    if (self.placeOf(message) == null) {
+        var call: c.Debug = undefined;
+        var level: c_int = 1;
+        while (c.lua_getstack(l, level, &call) != 0) : (level += 1) {
+            c.luaL_where(l, level);
+            if (c.string(l, 1).?.len != 0) break;
+            c.lua_settop(l, 0);
+        }
+    }
+    c.pushString(l, message);
+    c.lua_concat(l, c.lua_gettop(l));
+    return 1;
+}
+
+/// The error at 1 as a message.
+fn explained(self: *Host) ![]const u8 {
+    const l = self.lua;
+    const message = c.string(l, 1) orelse
+        return try std.fmt.allocPrint(self.work, "an error that is a {s}, not a message", .{c.typeName(l, 1)});
+    // Lua's name for the type of terms, of which scripts have no other value.
+    return try std.mem.replaceOwned(u8, self.work, message, "userdata value", "term value");
+}
+
 fn countWork(l: *State, _: *anyopaque) callconv(.c) void {
     const self = hostOf(l);
     self.spend(work_interval) catch |err| {
-        _ = raise(self, err, 0);
+        _ = raise(self, err);
     };
 }
 
@@ -796,11 +863,11 @@ fn build(self: *Host) !c_int {
         const sort = try self.sortOf(arg.*);
         if (!std.mem.eql(u8, sort, info.sort_name)) return self.wrong(
             "argument {d} of {s} is of sort {s}, not {s}: {s}",
-            .{ place, decl.name, sort, info.sort_name, try self.show(arg.*) },
+            .{ place, decl.name, sort, info.sort_name, try self.brief(arg.*) },
         );
         if (info.bound and site.theorem.interner.node(arg.*).* == .app) return self.wrong(
             "argument {d} of {s} is to be a variable: {s}",
-            .{ place, decl.name, try self.show(arg.*) },
+            .{ place, decl.name, try self.brief(arg.*) },
         );
     }
     self.pushTerm(try site.theorem.interner.internAppOwned(id, args));
@@ -819,7 +886,10 @@ fn pushParsed(self: *Host, text: []const u8) !void {
     try self.spend(text.len);
     const expr = parsed(site, self.work, text) catch |err| switch (err) {
         error.OutOfMemory => return err,
-        else => return self.wrong("cannot read $ {s} $: {s}", .{ text, Diag.errorSummary(err) }),
+        else => return self.wrong("cannot read $ {s} $: {s}", .{
+            try text_util.shortened(self.work, text, max_shown_term),
+            Diag.errorSummary(err),
+        }),
     };
     self.pushTerm(expr);
 }
@@ -997,7 +1067,7 @@ fn have(self: *Host) !c_int {
     };
     if (try self.source(assertion) == null) return self.wrong(
         "a line cannot state this: it is too long, or has a hole or a variable with no name: {s}",
-        .{try self.show(assertion)},
+        .{try self.brief(assertion)},
     );
     if (self.labels == null) self.labels = .{ .base = site.line.label, .used = try site.walk.blockLabels() };
     const label = try self.labels.?.next(self.work);
@@ -1198,6 +1268,31 @@ fn fail(self: *Host) !c_int {
     return self.finish(.{ .failed = try self.work.dupe(u8, try self.textAt(1, "the reason")) });
 }
 
+/// `print(..)`: for the author of a tactic. What it printed is shown when it
+/// finds no proof, and all of it by `--debug tactics`.
+fn print(self: *Host) !c_int {
+    const l = self.lua;
+    if (self.indexing != null) return self.onlyGiven();
+    if (!self.in_tactic) return self.wrong("print is for tactics", .{});
+    const count = c.lua_gettop(l);
+    const start = self.printed.items.len;
+    var at: c_int = 1;
+    while (at <= count) : (at += 1) {
+        if (at != 1) try self.printed.append(self.work, '\t');
+        pushText(l, at);
+        const text = c.string(l, -1).?;
+        try self.spend(text.len);
+        try self.printed.appendSlice(self.work, text);
+        c.pop(l, 1);
+    }
+    Debug.traceTactics(self.site.?.compiler.debug, "{s} {s}", .{ self.site.?.marker.rule_name, self.printed.items[start..] });
+    try self.printed.append(self.work, '\n');
+    if (self.printed.items.len > 100 * max_shown_output) {
+        self.printed.replaceRangeAssumeCapacity(0, self.printed.items.len - max_shown_output, "");
+    }
+    return 0;
+}
+
 /// Lua's `next`, but for the one thing it would do differently in another
 /// run: a table or a function as a key is ordered by its address.
 fn next(self: *Host) !c_int {
@@ -1290,17 +1385,20 @@ fn placesIn(first: i64, last: i64) u64 {
     return if (last < first) 0 else @as(u64, @bitCast(last -% first)) +| 1;
 }
 
-/// Lua's `tostring`, but for the address it would show of a table or a
-/// function.
 fn toText(self: *Host) !c_int {
-    const l = self.lua;
-    switch (c.lua_type(l, 1)) {
-        .table, .function => if (c.luaL_getmetafield(l, 1, "__tostring") == .nil) {
-            c.pushString(l, c.typeName(l, 1));
-            return 1;
+    pushText(self.lua, 1);
+    return 1;
+}
+
+/// Push the text of the value at `at`, as Lua's `tostring` gives it but for
+/// the address it would show of a table or a function.
+fn pushText(l: *State, at: c_int) void {
+    switch (c.lua_type(l, at)) {
+        .table, .function => {
+            if (c.luaL_getmetafield(l, at, "__tostring") == .nil) return c.pushString(l, c.typeName(l, at));
+            c.pop(l, 1);
         },
         else => {},
     }
-    _ = c.luaL_tolstring(l, 1, null);
-    return 1;
+    _ = c.luaL_tolstring(l, at, null);
 }

@@ -32,6 +32,9 @@ pub const Type = enum(c_int) {
     _,
 };
 
+/// `lua_Debug`: about a call on the stack. Nothing here reads it.
+pub const Debug = extern struct { bytes: [256]u8 align(16) };
+
 pub const ok = 0;
 pub const error_memory = 4;
 pub const mask_count = 1 << 3;
@@ -49,12 +52,15 @@ pub extern fn lua_pcallk(
     k: ?*anyopaque,
 ) c_int;
 pub extern fn lua_error(*State) c_int;
+/// 0 when there is no such level.
+pub extern fn lua_getstack(*State, level: c_int, *Debug) c_int;
 pub extern fn lua_dump(*State, Writer, ?*anyopaque, strip: c_int) c_int;
 
 pub extern fn lua_gettop(*State) c_int;
 pub extern fn lua_settop(*State, c_int) void;
 pub extern fn lua_checkstack(*State, c_int) c_int;
 pub extern fn lua_pushvalue(*State, c_int) void;
+pub extern fn lua_rotate(*State, c_int, c_int) void;
 pub extern fn lua_concat(*State, c_int) void;
 
 pub extern fn lua_type(*State, c_int) Type;
@@ -110,6 +116,11 @@ pub fn extra(l: *State) *?*anyopaque {
     return @ptrFromInt(@intFromPtr(l) - @sizeOf(?*anyopaque));
 }
 
+/// Move the value on top of the stack to `at`.
+pub fn lua_insert(l: *State, at: c_int) void {
+    lua_rotate(l, at, 1);
+}
+
 pub fn pop(l: *State, n: c_int) void {
     lua_settop(l, -n - 1);
 }
@@ -127,6 +138,9 @@ pub fn string(l: *State, at: c_int) ?[]const u8 {
     return text[0..len];
 }
 
+/// What a script's author calls the type of the value at `at`: a light
+/// userdata is a term.
 pub fn typeName(l: *State, at: c_int) []const u8 {
-    return @import("std").mem.span(lua_typename(l, lua_type(l, at)));
+    const of = lua_type(l, at);
+    return if (of == .light_userdata) "term" else @import("std").mem.span(lua_typename(l, of));
 }

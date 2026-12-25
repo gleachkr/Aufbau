@@ -1414,7 +1414,12 @@ each rule or fact. An index of rules is a provider state of the theory; one
 of facts belongs to the line walk, forks with it and is cut back when the
 walk rewinds. The function that gives the keys sees one rule or fact, can
 make no terms, and has a work limit of its own, so an entry does not depend
-on the call that makes it. Lua
+on the call that makes it. An error gets the line the script had come to from
+a message handler, which runs where it was raised; what a script prints goes
+with the reason a call failed, and to stderr with `--debug tactics`. When the
+proof of a call does not check, the diagnostic shows the line of it that
+failed, which no source has (`LineWalk.noteFound`; for a marker,
+`refusal` in `tactic/source/land.zig`). Lua
 itself is a dependency in `build.zig.zon`, built as a static library
 (`linkLua` in `build.zig`), which only code that calls it takes anything
 from. In wasm it gets the few C functions it needs from

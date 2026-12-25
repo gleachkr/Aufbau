@@ -13,6 +13,12 @@ pub fn truncateUtf8(text: []const u8, limit: usize) []const u8 {
     return text[0..end];
 }
 
+/// `text`, or its start and an ellipsis when it is longer than `limit`.
+pub fn shortened(allocator: std.mem.Allocator, text: []const u8, limit: usize) ![]const u8 {
+    if (text.len <= limit) return text;
+    return try std.mem.concat(allocator, u8, &.{ truncateUtf8(text, limit), "…" });
+}
+
 /// The text `render(writer, args...)` writes, as a slice owned by
 /// `allocator`. An allocating writer fails only when its allocator does, so a
 /// write failure comes back as `error.OutOfMemory`; callers that tell OOM

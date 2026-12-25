@@ -736,7 +736,7 @@ pub fn build(b: *std.Build) void {
         "  -V, --version    Show the version and exit\n" ++
         "  --debug SYSTEMS  Enable debug output (comma-separated:\n" ++
         "                   inference,views,dependency,freshen," ++
-        "normalization,boundary,all)\n" ++
+        "normalization,boundary,tactics,all)\n" ++
         "  -Werror          Treat compiler warnings as errors\n" ++
         "  --fill           Write INPUT.auf to standard output with every proof\n" ++
         "                   found put in place; the report goes to standard error\n" ++

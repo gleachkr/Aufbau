@@ -60,6 +60,7 @@ const findSearchPlaceholder = @import("./check/suggest.zig").findSearchPlacehold
 const OpenGoals = @import("./check/open_goals.zig");
 const AcuiBag = @import("../acui_bag.zig");
 const TacticCall = @import("../tactic/call.zig");
+const Land = @import("../tactic/source/land.zig");
 const NamedUnknowns = @import("./check/unknowns.zig");
 const UnknownsSolve = @import("./check/unknowns_solve.zig");
 const Apply = @import("./check/apply.zig");
@@ -907,14 +908,30 @@ pub const LineWalk = struct {
         defer self.compiler.found_depth -= 1;
         const start = self.mark();
         errdefer self.rewind(start);
-        for (found.lines) |new| _ = try self.checkLine(new, null);
+        for (found.lines) |new| _ = self.checkLine(new, null) catch |err| {
+            if (err != error.OutOfMemory) try self.noteFound(.{ .found_line = .{ .text = try Land.lineText(self.allocator, new) } });
+            return err;
+        };
         var proved = line;
         proved.application = found.application;
-        const next = try self.checkLine(proved, written);
+        const next = self.checkLine(proved, written) catch |err| {
+            if (err != error.OutOfMemory) try self.noteFound(.{ .found_justification = .{
+                .text = try Land.applicationText(self.allocator, found.application),
+            } });
+            return err;
+        };
         const admitted = self.labels.get(line.label);
         self.forgetLabels(start.labels);
         if (admitted) |idx| try self.labels.put(line.label, idx);
         return next;
+    }
+
+    /// Show on the diagnostic of a proof that failed what in it did: the
+    /// source has only the calls that found it.
+    fn noteFound(self: *LineWalk, note: CompilerDiag.NoteMessage) !void {
+        var diag = self.compiler.getDiagnostic() orelse return;
+        CompilerDiag.addNote(&diag, note, .proof, null);
+        self.compiler.setDiagnostic(diag);
     }
 
     /// Solve the block's named unknowns from all its lines before the walk

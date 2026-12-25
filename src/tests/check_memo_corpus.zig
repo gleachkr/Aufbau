@@ -851,9 +851,8 @@ test "check memo replays a proof checked after the run's diagnostics ran out as 
     const long_last = try std.fmt.bufPrint(&long_last_buffer, "l1: $ ~ {s} $ by dn [?]\n", .{long});
     var long_statement_buffer: [1205]u8 = undefined;
     const long_statement = try std.fmt.bufPrint(&long_statement_buffer, "~ {s}", .{long});
-    // How the dump shows a string the sink truncated.
-    const truncated = try std.fmt.allocPrint(allocator, "{any}", .{@as([]const u8, "<diagnostic string truncated>")});
-    defer allocator.free(truncated);
+    // How the dump shows a string the sink cut, which ends in `…`.
+    const truncated = ", 226, 128, 166 }";
     const short_mm0 =
         \\provable sort wff;
         \\term top: wff;

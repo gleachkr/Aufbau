@@ -5,6 +5,8 @@ const std = @import("std");
 const tactics = @import("../../tactics.zig");
 const Compiler = @import("../../compiler.zig").Compiler;
 const Diag = @import("../../diag.zig");
+const suggestionsAtSourceOffset = @import("../../tactic/source.zig").suggestionsAtSourceOffset;
+const SourceSuggestions = @import("../../tactic/types.zig").SourceSuggestions;
 const kept_calls = @import("../../compiler/kept_calls.zig");
 
 const Allocator = std.mem.Allocator;
@@ -369,11 +371,11 @@ test "an error in a script is reported with its place" {
     try expectBroken("return call.auto(call.auto())", "t.lua:2: auto! got one proof; write auto! { p }");
     try expectBroken("return rule.an_l { call.t {}, c = goal }", "t.lua:2: an_l has no variable c");
     try expectBroken("return rule.an_l { call.t {}, a = 1 }", "t.lua:2: a is a number, not a term");
-    try expectBroken("return goal", "a userdata is no proof");
+    try expectBroken("return goal", "t returned a term, not a proof");
     try expectBroken("return { [0] = 7 }", "this is no proof");
     try expectBroken("return { [0] = -1 }", "this is no proof");
     try expectBroken("return { [0] = goal }", "this is no proof");
-    try expectBroken("return setmetatable({}, { __index = function() return rule end })", "a table is no proof");
+    try expectBroken("return setmetatable({}, { __index = function() return rule end })", "t returned a table, not a proof");
     try expectBroken("return match(\"no\", goal)", "t.lua:2: there is no rule no here");
     try expectBroken("return parse \"a ->\"", "t.lua:2: cannot read $ a -> $: expected token in math string");
     try expectBroken("for k in pairs { [{}] = 1 } do end", "t.lua:2: the pairs of a table with a table as a key have no fixed order");
@@ -385,6 +387,12 @@ test "an error in a script is reported with its place" {
     try expectBroken("table.insert(1, 1)", "t.lua:2: bad argument #1 to 'insert' (table expected, got number)");
     try expectBroken("table.insert(setmetatable({}, { __len = function() return 1e9 end }), 1, 1)", "t.lua:2: table.insert takes no table with a __len");
     try expectBroken("local f f = function() return 1 + f() end f()", "t.lua:2: stack overflow");
+    // Raised outside the script's own functions, or with no level.
+    try expectBroken("return tostring(setmetatable({}, { __tostring = fail }))", "t.lua:2: the reason is a table, not a string");
+    try expectBroken("table.sort { goal, goal[1] }", "t.lua:2: attempt to compare two term values");
+    try expectBroken("return goal + 1", "t.lua:2: attempt to perform arithmetic on a term value (local 'goal')");
+    try expectBroken("error(\"why\", 0)", "t.lua:2: why");
+    try expectBroken("error {}", "t.lua:2: an error that is a table, not a message");
     try expectBroken("local p = call.t {} p[1] = p return p", "the proof nests more than 1024 steps; give some a line of their own with have");
 }
 
@@ -392,7 +400,7 @@ test "scripts cannot read files, compile code, catch errors or see addresses" {
     try tactics.require("lua");
     try expectFailure(
         \\for _, name in ipairs { "io", "os", "debug", "load", "loadfile", "dofile", "require", "pcall", "xpcall",
-        \\  "coroutine", "print", "warn", "collectgarbage", "string", "math", "package" } do
+        \\  "coroutine", "warn", "collectgarbage", "string", "math", "package" } do
         \\  if _G[name] then fail(name) end
         \\end
         \\for _, x in ipairs { goal, term, rule, call } do assert(getmetatable(x) == false) end
@@ -420,6 +428,10 @@ test "a call ends at its limit of work or of memory" {
         const diag = (try run(arena.allocator(), case.body, "t! (work: 20) [#h]")).?;
         try std.testing.expectEqual(error.TacticFailed, diag.err);
         try std.testing.expectEqualStrings(case.stop, diag.detail.tactic_failure.stop.?);
+        try std.testing.expectEqualStrings(if (std.mem.eql(u8, case.stop, "work"))
+            "it may take 20 million steps; give it more with (work: 200)"
+        else
+            "it may hold 128 MB in its variables", diag.detail.tactic_failure.reason.?);
     }
 }
 
@@ -431,19 +443,135 @@ test "a tactic that calls itself for ever is stopped" {
     try std.testing.expectEqual(error.TacticNesting, diag.err);
 }
 
-test "the checker's error for a wrong proof is reported at the call" {
+test "the checker's error for a wrong proof is reported at the call, with what the tactic wrote" {
     try tactics.require("lua");
     // On its line, and on a line of the proof's own.
-    for ([_][]const u8{
-        "return rule.an_l { cited[1] }",
-        "return rule.an_i { have(goal[1], rule.an_l { cited[1] }), cited[1] }",
-    }) |body| {
+    for ([_][2][]const u8{
+        .{ "return rule.an_l { cited[1] }", "with the proof the tactic found: by an_l [#h]" },
+        .{
+            "return rule.an_i { have(goal[1], rule.an_l { cited[1] }), cited[1] }",
+            "in the proof the tactic found: l2_1!1: $ a /\\ a $ by an_l [#h]",
+        },
+    }) |case| {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena.deinit();
-        const diag = (try run(arena.allocator(), body, "t! [#h]")).?;
+        const diag = (try run(arena.allocator(), case[0], "t! [#h]")).?;
         try std.testing.expectEqualStrings("an_l", diag.rule_name.?);
         try std.testing.expectEqual(error.ExpectedTermApp, diag.err);
+        try expectLastNote(arena.allocator(), case[1], diag);
     }
+}
+
+fn expectLastNote(arena: Allocator, expected: []const u8, diag: Diag.Diagnostic) !void {
+    var text: std.Io.Writer.Allocating = .init(arena);
+    const notes = diag.noteSlice();
+    try Diag.renderNoteMessage(&text.writer, notes[notes.len - 1].message);
+    try std.testing.expectEqualStrings(expected, text.written());
+}
+
+test "a call in a tactic's proof that fails is named, with the line it is on" {
+    try tactics.require("lua");
+    const Case = struct { body: []const u8, err: anyerror, name: []const u8, note: []const u8 };
+    for ([_]Case{
+        .{
+            .body = "return rule.an_i { have(goal[1], call.nope { cited[1] }), cited[1] }",
+            .err = error.UnknownTactic,
+            .name = "nope!",
+            .note = "in the proof the tactic found: l2_1!1: $ a /\\ a $ by nope! [#h]",
+        },
+        .{
+            .body = "if goal.kind == \"var\" then return end return rule.an_i { rule.an_i { cited[1], call.t {} }, cited[1] }",
+            .err = error.TacticFailed,
+            .name = "t!",
+            .note = "with the proof the tactic found: by an_i [an_i [#h, t! []], #h]",
+        },
+    }) |case| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const diag = (try run(arena.allocator(), case.body, "t! [#h]")).?;
+        try std.testing.expectEqual(case.err, diag.err);
+        try std.testing.expectEqualStrings(case.name, diag.rule_name.?);
+        try expectLastNote(arena.allocator(), case.note, diag);
+    }
+}
+
+test "what a tactic printed is shown with its failure, the end of it when it is long" {
+    try tactics.require("lua");
+    try expectFailure("print(goal, 1, {}) print() print(nil) fail \"no\"", "t!", error.TacticFailed, "no\nit printed:\na /\\ a /\\ a\t1\ttable\n\nnil");
+    try expectFailure("print \"x\"", "t!", error.TacticFailed, "it printed:\nx");
+    try expectBroken("print \"x\" goal()", "t.lua:2: attempt to call a term value (local 'goal')\nit printed:\nx");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const diag = (try run(arena.allocator(), "for i = 1, 1e5 do print(\"line\", i) end", "t!")).?;
+    const shown = diag.detail.tactic_failure.reason.?;
+    try std.testing.expect(shown.len < 2100);
+    try std.testing.expect(std.mem.startsWith(u8, shown, "it printed:\nline\t99"));
+    try std.testing.expect(std.mem.endsWith(u8, shown, "\nline\t100000"));
+}
+
+test "a long reason and a long term in a message are cut" {
+    try tactics.require("lua");
+    const grow = "local t = goal for i = 1, 12 do t = term.an(t, t) end ";
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const reason = (try run(arena.allocator(), grow ++ "fail(tostring(t))", "t!")).?.detail.tactic_failure.reason.?;
+    try std.testing.expect(std.mem.startsWith(u8, reason, "a /\\ a") and std.mem.endsWith(u8, reason, "…"));
+    const message = (try run(arena.allocator(), grow ++ "term.P(t)", "t!")).?.detail.tactic_failure.reason.?;
+    try std.testing.expect(std.mem.startsWith(u8, message, "t.lua:2: argument 1 of P") and std.mem.endsWith(u8, message, "…"));
+    try std.testing.expect(message.len < 600);
+}
+
+/// What the marker that is the proof of the last line comes to, with the
+/// tactics of `script`.
+fn search(arena: Allocator, script: []const u8, marker: []const u8) !SourceSuggestions {
+    const loaded = try tactics.ofTheory(arena, &.{.{ .label = "t.lua", .text = script }});
+    const auf = try std.fmt.allocPrint(arena, "t\n---\nl1: $ (a /\\ a) /\\ a $ by {s}\n", .{marker});
+    return try suggestionsAtSourceOffset(arena, mm0_src, auf, std.mem.findScalar(u8, auf, '?').?, .{ .tactics = &loaded.registry });
+}
+
+test "a search says why the proof its tactic found does not check" {
+    try tactics.require("lua");
+    const Case = struct { body: []const u8, why: []const u8 };
+    for ([_]Case{
+        .{
+            .body = "return rule.an_i { have(goal[1], rule.an_l { cited[1] }), cited[1] }",
+            .why = "\n    in the proof the tactic found: l1_1: $ a /\\ a $ by an_l [#h]",
+        },
+        .{
+            .body = "return rule.an_l { cited[1] }",
+            .why = "\n    with the proof the tactic found: by an_l [#h]",
+        },
+        .{
+            .body = "if goal.kind == \"var\" then fail \"never\" end return rule.an_i { have(goal[1], call.t { cited[1] }), cited[1] }",
+            .why = "\n    never\n    in the proof the tactic found: l1_1_1!1: $ a $ by t! [#h]\n    in the proof the tactic found: l1_1: $ a /\\ a $ by t! [#h]",
+        },
+    }) |case| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const script = try std.fmt.allocPrint(arena.allocator(), "tactic(\"t\", function(goal) {s} end)", .{case.body});
+        const missed = try search(arena.allocator(), script, "t? [#h]");
+        try std.testing.expectEqual(0, missed.items.len);
+        const why = missed.status_detail.?;
+        try std.testing.expect(std.mem.startsWith(u8, why, "the proof it found does not check: "));
+        std.testing.expect(std.mem.endsWith(u8, why, case.why)) catch |err| {
+            std.debug.print("{s}\n", .{why});
+            return err;
+        };
+    }
+}
+
+test "a search offers a proof that calls tactics, once they have proved their part" {
+    try tactics.require("lua");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const script =
+        \\tactic("t", function(goal)
+        \\  if goal.kind == "var" then return cited[1] end
+        \\  return rule.an_i { call.t { cited[1] }, call.t { cited[1] } }
+        \\end)
+    ;
+    const found = try search(arena.allocator(), script, "t? [#h]");
+    try std.testing.expectEqualStrings("an_i [t! [#h], t! [#h]]", found.items[0].replacement);
 }
 
 test "a wrong proof is reported before what a call after it comes to" {
@@ -473,7 +601,7 @@ test "scripts that do not load" {
         .{ .files = &.{.{ .label = "a.lua", .text = "x.y = 1" }}, .why = "a.lua:1: attempt to index a nil value (global 'x')" },
         .{ .files = &.{.{ .label = "a.lua", .text = "local t = term.add()" }}, .why = "a.lua:1: the theory can be used only inside a tactic" },
         .{ .files = &.{.{ .label = "a.lua", .text = "tactic(\"a b\", print)" }}, .why = "a.lua:1: a b cannot name a tactic" },
-        .{ .files = &.{.{ .label = "a.lua", .text = "error(\"0:0: x\", 0)" }}, .why = "a.lua: 0:0: x" },
+        .{ .files = &.{.{ .label = "a.lua", .text = "error(\"0:0: x\", 0)" }}, .why = "a.lua:1: 0:0: x" },
         .{ .files = &.{.{ .label = "a.lua", .text = "while true do end" }}, .why = "a.lua: it does too much work outside its tactics" },
         .{ .files = &.{
             .{ .label = "a.lua", .text = "tactic(\"t\", fail)" },
