@@ -1,0 +1,11 @@
+before
+------
+l1: $ ⊢ ?p → ?p $ by id []
+l2: $ ⊢ a ∊ cab x ?p $ by with_no [#1, #2]
+l3: $ ⊢ yes → yes $ by id []
+
+after
+-----
+l1: $ ⊢ ?p → ?p $ by id []
+l2: $ ⊢ a ∊ cab x ?p $ by no_with [#2, #1]
+l3: $ ⊢ yes → yes $ by id []

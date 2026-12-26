@@ -96,6 +96,9 @@ This file records notable user-facing changes to Aufbau. The project follows
 - When a compile fails, `abc compile` reports the errors of each theorem once
   it is checked, not all of them at the end: a run that is stopped has shown
   what it found.
+- A compile, or the check in an editor, could run for ever on a proof with a
+  hole for a context (an `@acui` sum) that must hold a definition with a
+  hidden variable.
 
 ## [0.0.22] - 2026-12-22
 

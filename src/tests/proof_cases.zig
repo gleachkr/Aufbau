@@ -1149,7 +1149,9 @@ const proof_cases = [_]ProofCase{
     // Names inside `@acui` contexts, under each law: weakening, `and_l`
     // with one name, a context-sorted name; two names a symmetric split
     // leaves open are left to the walk (`andl2`).
+    .{ .stem = "pass_hole_bag_def_hidden", .outcome = .pass },
     .{ .stem = "pass_unknown_bag_set", .outcome = .pass },
+    .{ .stem = "pass_unknown_fallback_def_hidden", .outcome = .pass },
     .{ .stem = "pass_unknown_bag_multiset", .outcome = .pass },
     .{ .stem = "pass_unknown_bag_sequence", .outcome = .pass },
     // A unit no unit law removes is a member (`G , emp` stays); one unit

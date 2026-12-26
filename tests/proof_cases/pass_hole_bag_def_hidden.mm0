@@ -1,0 +1,37 @@
+delimiter $ ( ) $;
+strict provable sort jud;
+sort wff;
+--| @vars x y
+sort obj;
+sort cls;
+--| @hole _G
+sort ctx;
+term emp: ctx; notation emp: ctx = ($∅$:max);
+term hyp: wff > ctx; coercion hyp: wff > ctx;
+--| @acui join_assoc join_comm emp join_idem
+term join: ctx > ctx > ctx; infixl join: $,$ prec 5;
+term nd: ctx > wff > jud; infixl nd: $⊢$ prec 0;
+term ctx_eq: ctx > ctx > jud; infixl ctx_eq: $≡$ prec 0;
+term cab {x: obj} (p: wff x): cls;
+term mem: obj > cls > wff; infixl mem: $∊$ prec 40;
+term R (x y: obj): wff;
+term ok: obj > wff;
+def D (a: obj) {.x: obj}: cls = $ cab x (R x a) $;
+--| @relation ctx ctx_eq ctx_refl ctx_trans ctx_sym _
+axiom ctx_refl (G: ctx): $ G ≡ G $;
+axiom ctx_trans (G H I: ctx): $ G ≡ H $ > $ H ≡ I $ > $ G ≡ I $;
+axiom ctx_sym (G H: ctx): $ G ≡ H $ > $ H ≡ G $;
+axiom join_assoc (G H I: ctx): $ (G , H) , I ≡ G , (H , I) $;
+axiom join_comm (G H: ctx): $ G , H ≡ H , G $;
+axiom join_unit (G: ctx): $ ∅ , G ≡ G $;
+axiom join_idem (G: ctx): $ G , G ≡ G $;
+--| @congr
+axiom join_congr (G H I J: ctx): $ G ≡ H $ > $ I ≡ J $ > $ G , I ≡ H , J $;
+axiom ax (G: ctx) (p: wff): $ G , p ⊢ p $;
+axiom cab_ok {x: obj} (G: ctx) (t: obj) (p: wff x): $ G ⊢ t ∊ cab x p $ > $ G ⊢ ok t $;
+
+-- The hole of `l1` is a context that must hold `t ∊ cab x p`, with `x` and
+-- `p` open, and equal `G , a ∊ D a`. That waits for how the context splits,
+-- and is tried again whenever one of its unknowns is bound: `x` is, to the
+-- variable `D` hides, which must not be a new one each time.
+theorem t (G: ctx) (a: obj): $ G , a ∊ D a ⊢ ok a $;

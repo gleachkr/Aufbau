@@ -1,0 +1,28 @@
+delimiter $ ( ) $;
+strict provable sort wff;
+--| @unknown ?
+sort fml;
+sort obj;
+sort cls;
+term nd: fml > wff; prefix nd: $⊢$ prec 0;
+term imp (p q: fml): fml; infixr imp: $→$ prec 25;
+term cab {x: obj} (p: fml x): cls;
+term mem: obj > cls > fml; infixl mem: $∊$ prec 40;
+term R (x y: obj): fml;
+term yes: fml;
+term no: fml;
+def D (a: obj) {.x: obj}: cls = $ cab x (R x a) $;
+axiom id (p: fml): $ ⊢ p → p $;
+axiom with_yes (a: obj) (A: cls): $ ⊢ yes $ > $ ⊢ a ∊ A $ > $ ⊢ a ∊ A $;
+--| @fallback with_yes
+axiom with_no (a: obj) (A: cls): $ ⊢ no $ > $ ⊢ a ∊ A $ > $ ⊢ a ∊ A $;
+axiom yes_with (a: obj) (A: cls): $ ⊢ a ∊ A $ > $ ⊢ yes $ > $ ⊢ a ∊ A $;
+--| @fallback yes_with
+axiom no_with (a: obj) (A: cls): $ ⊢ a ∊ A $ > $ ⊢ no $ > $ ⊢ a ∊ A $;
+
+-- `l2` gives `?p` by unfolding `D`, by either rule of its chain. The first
+-- rule tried does not apply, and what it unfolded is taken back with it:
+-- the second must unfold it again. In both orders of the premises, so that
+-- one of them unfolds before it fails.
+theorem before {x: obj} (a: obj): $ ⊢ yes $ > $ ⊢ a ∊ D a $ > $ ⊢ yes → yes $;
+theorem after {x: obj} (a: obj): $ ⊢ yes $ > $ ⊢ a ∊ D a $ > $ ⊢ yes → yes $;

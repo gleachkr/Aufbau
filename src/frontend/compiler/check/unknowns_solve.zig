@@ -351,6 +351,9 @@ const Solver = struct {
     /// The two terms of the clash, when it was between two terms that
     /// cannot be equal.
     clash_terms: ?[2]ExprId = null,
+    /// The equations a definition was unfolded for (`definitionPair`), in
+    /// order, so that a trial's can be dropped.
+    unfolded: std.AutoArrayHashMapUnmanaged([2]ExprId, void) = .empty,
     /// Equations a rewrite step was committed for, so it is not again.
     steps_done: std.ArrayListUnmanaged([2]ExprId) = .empty,
     /// Scratch of `statementBinders`.
@@ -429,6 +432,7 @@ const Solver = struct {
         self.trail.deinit(allocator);
         for (self.choices.items) |choice| allocator.free(choice.rules);
         self.choices.deinit(allocator);
+        self.unfolded.deinit(allocator);
         self.steps_done.deinit(allocator);
         self.renamed_binders.deinit(allocator);
         if (self.canonicalizer) |*canonicalizer| canonicalizer.deinit();
@@ -861,6 +865,7 @@ const Solver = struct {
         const first_new: ExprId = @intCast(self.inputs.theorem.interner.count());
         const trail_mark = self.trail.items.len;
         const progress_mark = self.progress;
+        const unfolded_mark = self.unfolded.count();
         // Trials do not nest, so one saved copy serves them all.
         self.postponed_saved.clearRetainingCapacity();
         try self.postponed_saved.appendSlice(allocator, self.postponed.items);
@@ -874,6 +879,7 @@ const Solver = struct {
             // Restores what was copied out; capacity is already there.
             self.postponed.appendSliceAssumeCapacity(self.postponed_saved.items);
             self.progress = progress_mark;
+            self.unfolded.shrinkRetainingCapacity(unfolded_mark);
             self.in_trial = false;
         }
         self.in_trial = true;
@@ -1317,6 +1323,12 @@ const Solver = struct {
     /// forces nothing a solution lacks. The body's hidden variables must
     /// stay out of the arguments, which the pass does not check: a value
     /// that breaks that leaves no solution at all, and the walk reports it.
+    ///
+    /// An equation met before adds nothing: what its body forced is bound
+    /// or waits. A bag equation that waits meets those of its members each
+    /// time it is retried, and must not unfold them again: the variables
+    /// minted for the last body would be bound to the new ones, and those
+    /// bindings wake it for the next, without end.
     fn definitionPair(self: *Solver, lhs: ExprId, rhs: ExprId) !void {
         const lhs_def = self.definitionHead(lhs);
         const rhs_def = self.definitionHead(rhs);
@@ -1333,6 +1345,8 @@ const Solver = struct {
                 return;
             }
         }
+        const met = try self.unfolded.getOrPut(self.inputs.allocator, .{ self.resolve(lhs), self.resolve(rhs) });
+        if (met.found_existing) return;
         const unfold_lhs = lhs_def != null and (rhs_def == null or lhs_def.? >= rhs_def.?);
         if (unfold_lhs) {
             try self.equate(try self.unfoldDefinition(lhs), rhs);
