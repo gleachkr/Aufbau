@@ -3,7 +3,8 @@
 //!
 //! What a state holds is full of addresses, so a run does not get a copy of
 //! it but the memory itself, with the bytes put back. Only one run at a time
-//! can have it.
+//! can have it. The state can be kept at several points while it is made, and
+//! a run starts from any of them.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -16,16 +17,22 @@ pub const Image = struct {
     blocks: std.ArrayListUnmanaged(Block) = .empty,
     /// Gives the memory out. Its own bookkeeping is put back too.
     memory: ReclaimingAllocator,
-    kept: ReclaimingAllocator = undefined,
-    /// What a run asks for beyond the blocks is from here; null until `keep`.
+    /// What a run asks for beyond the blocks is from here; null while the
+    /// state is made.
     work: ?Allocator = null,
 
     const Block = struct {
         live: []align(alignment.toByteUnits()) u8,
-        kept: []const u8 = &.{},
-        /// Until `keep`: it was freed, and can be given out again.
+        /// While the state is made: it was freed, and can be given out again.
         free: bool = false,
     };
+
+    /// The memory as it was at one point.
+    pub const Kept = struct {
+        blocks: []const KeptBlock,
+        memory: ReclaimingAllocator,
+    };
+    const KeptBlock = struct { live: []u8, bytes: []const u8 };
     const alignment: Alignment = .@"16";
 
     /// `self` is not to move from here on.
@@ -43,22 +50,21 @@ pub const Image = struct {
         return self.memory.allocator();
     }
 
-    /// What is there now is what `restore` puts back.
-    pub fn keep(self: *Image) Allocator.Error!void {
-        var count: usize = 0;
+    /// What is there now, for `restore`.
+    pub fn keep(self: *Image) Allocator.Error!Kept {
+        var blocks: std.ArrayListUnmanaged(KeptBlock) = .empty;
         for (self.blocks.items) |block| {
             if (block.free) continue;
-            self.blocks.items[count] = .{ .live = block.live, .kept = try self.keeper.dupe(u8, block.live) };
-            count += 1;
+            try blocks.append(self.keeper, .{ .live = block.live, .bytes = try self.keeper.dupe(u8, block.live) });
         }
-        self.blocks.shrinkRetainingCapacity(count);
-        self.kept = self.memory;
+        return .{ .blocks = blocks.items, .memory = self.memory };
     }
 
-    /// Start a run, whose further memory is from `work` and goes with it.
-    pub fn restore(self: *Image, work: Allocator) void {
-        for (self.blocks.items) |block| @memcpy(block.live, block.kept);
-        self.memory = self.kept;
+    /// Start a run from `kept`, whose further memory is from `work` and goes
+    /// with it. No more of the state is made after that.
+    pub fn restore(self: *Image, kept: Kept, work: Allocator) void {
+        for (kept.blocks) |block| @memcpy(block.live, block.bytes);
+        self.memory = kept.memory;
         self.work = work;
     }
 
@@ -121,12 +127,27 @@ test Image {
         try std.testing.expect(after <= before + 2);
         @memset(memory.*, @intCast(n + 1));
     }
-    try image.keep();
+    const kept = try image.keep();
+    // More is made of it after that, in the memory it had among others.
+    a.free(made[1]);
+    @memset(try a.alloc(u8, 100), 0xdd);
+    @memset(made[2], 0xee);
+    const later = try a.alloc(u8, 200_000);
+    @memset(later, 0x77);
+    const kept_later = try image.keep();
 
     for (0..3) |_| {
+        {
+            var work = std.heap.ArenaAllocator.init(std.testing.allocator);
+            defer work.deinit();
+            image.restore(kept_later, work.allocator());
+            for (made[2]) |each| try std.testing.expectEqual(0xee, each);
+            for (later) |each| try std.testing.expectEqual(0x77, each);
+            @memset(later, 0);
+        }
         var work = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer work.deinit();
-        image.restore(work.allocator());
+        image.restore(kept, work.allocator());
         for (made, sizes, 1..) |memory, size, byte| {
             try std.testing.expectEqual(size, memory.len);
             for (memory) |each| try std.testing.expectEqual(@as(u8, @intCast(byte)), each);

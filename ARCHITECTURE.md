@@ -1409,7 +1409,10 @@ not load, no annotation of an assertion is reported as unknown.
 loaded, and every call starts from the state they left: its memory is put
 back first (`tactics/lua/image.zig`), so that a call depends on nothing but
 its site. A script cannot reach the theory outside its tactics, so the state
-is the same for all calls. A call made while another runs (through `try`)
+is the same for all calls. It is kept after each script, and a call starts
+from the one its proof's own theory left (`Script.from`): what a script
+changes is for its theory and those that import it, not for the proofs of
+what it imports. A call made while another runs (through `try`)
 gets a state of its own, which goes with the outer call. The host counts
 instructions and bytes, and what one instruction may do at length (long
 strings, the table library), ends the run at a limit, and keeps from scripts

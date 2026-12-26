@@ -37,7 +37,7 @@
 //! and the entries of an edit's other roots stay for their next run.
 //!
 //! A proof with a tactic call also depends on the theory's scripts
-//! (`TacticRegistry.scripts`), which its key takes in; no other proof does.
+//! (`TacticRegistry.scriptsAt`), which its key takes in; no other proof does.
 //! When such a proof is checked again, what its calls found before is
 //! tried first (`kept_calls.zig`).
 //!
@@ -76,6 +76,7 @@ const Context = @import("./context.zig");
 const CompilerContext = Context.CompilerContext;
 const HoleInference = Context.HoleInference;
 const KeptCalls = @import("./kept_calls.zig").KeptCalls;
+const TacticRegistry = Context.TacticRegistry;
 
 pub const CheckMemo = struct {
     pub const Key = struct {
@@ -184,8 +185,8 @@ pub const CheckMemo = struct {
     latest_runs: std.AutoHashMapUnmanaged(u64, u32) = .empty,
     active: bool = false,
     fingerprint: u64 = 0,
-    /// The hash of the run's scripts, 0 without any.
-    scripts: u64 = 0,
+    /// The run's tactics, for the hash of the scripts a proof has.
+    tactics: ?*const TacticRegistry = null,
     mm0_cursor: usize = 0,
     proof_cursor: usize = 0,
     hits: usize = 0,
@@ -271,7 +272,7 @@ pub const CheckMemo = struct {
         self.run +%= 1;
         self.active = replayable(ctx);
         self.fingerprint = 0;
-        self.scripts = if (ctx.tactics) |tactics| tactics.scripts else 0;
+        self.tactics = ctx.tactics;
         self.mm0_cursor = 0;
         self.proof_cursor = 0;
         self.recording = false;
@@ -356,11 +357,17 @@ pub const CheckMemo = struct {
         }
         const block_end = @min(block.span.end, proof.len);
         if (block_end > self.proof_cursor) self.proof_cursor = block_end;
-        const calls = self.scripts != 0 and mayCallTactic(proof[header_end..block_end]);
+        const scripts = self.scriptsAt(block);
+        const calls = scripts != 0 and mayCallTactic(proof[header_end..block_end]);
         return .{
-            .fingerprint = if (calls) self.fingerprint ^ self.scripts else self.fingerprint,
+            .fingerprint = if (calls) self.fingerprint ^ scripts else self.fingerprint,
             .body = block.body(proof).hash,
         };
+    }
+
+    /// The hash of the scripts the proof `block` has, 0 without any.
+    pub fn scriptsAt(self: *const CheckMemo, block: ProofBlock) u64 {
+        return if (self.tactics) |tactics| tactics.scriptsAt(block.span.start) else 0;
     }
 
     /// Whether a proof's text may have a tactic call: an identifier with a

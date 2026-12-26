@@ -964,10 +964,18 @@ test "a later file uses what an earlier one defines" {
     defer arena.deinit();
     const loaded = try tactics.ofTheory(arena.allocator(), &.{
         .{ .label = "a.lua", .text = "function helper() end" },
-        .{ .label = "b.lua", .text = "helper() tactic(\"u\", fail) tactic(\"v\", fail)" },
+        .{ .label = "b.lua", .text = "helper() tactic(\"u\", fail) tactic(\"v\", fail)", .from = 10 },
     });
-    try std.testing.expect(loaded.registry.find("u?") != null);
-    try std.testing.expect(loaded.registry.find("v?") != null);
+    const registry = &loaded.registry;
+    try std.testing.expect(registry.findAt("u?", 10) != null);
+    try std.testing.expect(registry.findAt("v?", 11) != null);
+    // Not for a proof that comes before, which does not depend on `b.lua`.
+    try std.testing.expect(registry.findAt("u?", 9) == null);
+    const alone = try tactics.ofTheory(arena.allocator(), &.{
+        .{ .label = "a.lua", .text = "function helper() end" },
+    });
+    try std.testing.expectEqual(alone.registry.scriptsAt(0), registry.scriptsAt(9));
+    try std.testing.expect(registry.scriptsAt(9) != registry.scriptsAt(10));
 }
 
 const annotated_src =

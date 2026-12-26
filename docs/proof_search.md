@@ -423,7 +423,11 @@ condition. Keep in mind:
   worked out from the rules the proof names, before any search runs.
 
 A theory can define tactics of its own, in a Lua script beside its `.mm0`
-file; they are called the same way.
+file; they are called the same way. The scripts of the theories it imports
+run before its own, in the same environment, so it can use and change what
+they define. That does not reach the proofs of the imported theories, whose
+tactics do the same whichever file is compiled. But two theories imported
+side by side share the environment: give their globals different names.
 
 `sorry!` is not a tactic. It admits its line without a proof.
 

@@ -1,0 +1,4 @@
+provable sort wff;
+term P: wff;
+axiom p: $ P $;
+theorem early: $ P $;

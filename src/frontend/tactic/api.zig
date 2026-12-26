@@ -64,6 +64,9 @@ pub const Tactic = struct {
     takes_arguments: bool = false,
     /// One of the theory's scripts defines it (`Registry.scripts`).
     scripted: bool = false,
+    /// The offset in the proof text from which it can be called: a script
+    /// is not for the proofs of the theories its own imports.
+    from: usize = 0,
     /// Handed back to `run`; a provider's own state.
     ctx: ?*anyopaque = null,
     /// Search at `site`. The result is allocated on `site.work`.
@@ -288,12 +291,27 @@ pub const Registry = struct {
     tactics: std.ArrayListUnmanaged(Tactic) = .empty,
     directives: std.ArrayListUnmanaged(Directive) = .empty,
     states: std.ArrayListUnmanaged(*const StateSpec) = .empty,
-    /// What a tactic finds depends on this besides its site: a hash of the
-    /// theory's scripts, 0 without any. For whoever keeps what calls found.
-    scripts: u64 = 0,
+    /// The theory's scripts, in the order they run.
+    scripts: []const ScriptsFrom = &.{},
     /// Why the theory's scripts gave no tactics, when they are broken: what
     /// is said of a tactic that is missing.
     broken_scripts: ?[]const u8 = null,
+
+    /// From the offset `from` in the proof text on, proofs have one script
+    /// more; `hash` is of it and those before it.
+    pub const ScriptsFrom = struct { from: usize, hash: u64 };
+
+    /// What a tactic finds in the proof at `at` depends on this besides its
+    /// site: a hash of the scripts that proof has, 0 without any. For
+    /// whoever keeps what calls found.
+    pub fn scriptsAt(self: *const Registry, at: usize) u64 {
+        var hash: u64 = 0;
+        for (self.scripts) |script| {
+            if (script.from > at) break;
+            hash = script.hash;
+        }
+        return hash;
+    }
 
     pub fn init(
         allocator: std.mem.Allocator,
@@ -329,6 +347,12 @@ pub const Registry = struct {
             if (std.mem.eql(u8, tactic.marker, marker)) return tactic;
         }
         return null;
+    }
+
+    /// The tactic written `marker`, if the proof at `at` can call it.
+    pub fn findAt(self: *const Registry, marker: []const u8, at: usize) ?*const Tactic {
+        const tactic = self.find(marker) orelse return null;
+        return if (tactic.from <= at) tactic else null;
     }
 
     pub fn addDirective(self: *Registry, directive: Directive) RegisterError!void {

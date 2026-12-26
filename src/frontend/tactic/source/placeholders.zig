@@ -173,7 +173,7 @@ pub fn placeholderNotices(
         break :blk &builtin;
     };
     for (placeholders) |placeholder| {
-        const tactic = registry.find(placeholder.marker) orelse {
+        const tactic = registry.findAt(placeholder.marker, placeholder.span.start) orelse {
             try out.append(allocator, .{
                 .kind = .unknown_tactic,
                 .placeholder = placeholder,

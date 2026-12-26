@@ -5,8 +5,9 @@
 //! applications, which the checker reads as if the user had written it. So
 //! no script is trusted, and nothing here knows of any logic.
 //!
-//! Every call starts clean, from Lua as the theory's scripts left it when
-//! they were loaded, so no call can depend on an earlier one. (`Scripts` has
+//! Every call starts clean, from Lua as the scripts of its proof's theory
+//! left it when they were loaded, so no call can depend on an earlier one, nor
+//! a proof on the scripts of a theory that imports its own. (`Scripts` has
 //! the state, and puts its memory back.) What a script does is counted, in
 //! instructions and in bytes, and never timed, and what differs between two
 //! runs of one program (addresses, the clock) is kept from it: a compile
@@ -27,13 +28,16 @@ const ReclaimingAllocator = @import("../reclaiming_allocator.zig").ReclaimingAll
 /// A theory's scripts, loaded, and the tactics they define.
 pub const Scripts = struct {
     /// In the order they run, all in one environment, so that a later file
-    /// can use what an earlier one defines.
+    /// can use what an earlier one defines. Those of a proof's theory and
+    /// what that imports are the first ones (`Script.from`).
     files: []const Script,
     prepared: *Prepared,
     /// As markers: `rw?`.
-    tactics: []const []const u8 = &.{},
+    tactics: []const Defined = &.{},
     /// The annotations they read that nothing else does: `@simp`.
     annotations: []const []const u8 = &.{},
+
+    const Defined = struct { marker: []const u8, from: usize };
 
     pub const Loaded = union(enum) {
         scripts: Scripts,
@@ -48,6 +52,7 @@ pub const Scripts = struct {
         for (files, kept_files) |file, *kept| kept.* = .{
             .label = try arena.dupe(u8, file.label),
             .text = try arena.dupe(u8, file.text),
+            .from = file.from,
         };
         const prepared = try arena.create(Prepared);
         // The run's garbage goes with it.
@@ -58,14 +63,19 @@ pub const Scripts = struct {
             .done => {
                 const annotations = try arena.alloc([]const u8, host.declared.items.len);
                 for (host.declared.items, annotations) |name, *kept| kept.* = try arena.dupe(u8, name);
-                const markers = try arena.alloc([]const u8, host.defined.items.len);
-                for (host.defined.items, markers) |name, *marker| {
-                    marker.* = try std.mem.concat(arena, u8, &.{ name, "?" });
+                const defined = try arena.alloc(Defined, host.defined.items.len);
+                var script: usize = 0;
+                for (host.defined.items, defined, 0..) |name, *each, index| {
+                    while (index >= prepared.stages[script].defined) script += 1;
+                    each.* = .{
+                        .marker = try std.mem.concat(arena, u8, &.{ name, "?" }),
+                        .from = files[script].from,
+                    };
                 }
                 return .{ .scripts = .{
                     .files = kept_files,
                     .prepared = prepared,
-                    .tactics = markers,
+                    .tactics = defined,
                     .annotations = annotations,
                 } };
             },
@@ -84,17 +94,25 @@ pub const Scripts = struct {
         return .{ .broken = .{ .script = host.running, .line = null, .message = message } };
     }
 
-    /// What a call can start from: the state of the scripts, or, inside
-    /// other calls, one that the innermost of them has for it. Nothing is
-    /// allocated on the theory's arena, which may have moved since `load`.
-    fn idle(self: *const Scripts) !*Prepared {
+    /// How many of the files the proof at `at` has.
+    fn countAt(self: *const Scripts, at: usize) usize {
+        for (self.files, 0..) |file, index| if (file.from > at) return index;
+        return self.files.len;
+    }
+
+    /// What a call can start from that has the first `count` files: the
+    /// state of the scripts, or, inside other calls, one that the innermost
+    /// of them has for it. Those are in the same proof, and have the same
+    /// files. Nothing is allocated on the theory's arena, which may have
+    /// moved since `load`.
+    fn idle(self: *const Scripts, count: usize) !*Prepared {
         var prepared = self.prepared;
         while (prepared.running) |outer| {
             prepared = prepared.inner orelse inner: {
                 const inner = try outer.create(Prepared);
                 var host: Host = .{ .work = outer, .work_left = default_work * work_unit };
                 // They have been loaded before, and do the same each time.
-                if (try host.load(self.files, outer, inner) != .done) return error.OutOfMemory;
+                if (try host.load(self.files[0..count], outer, inner) != .done) return error.OutOfMemory;
                 prepared.inner = inner;
                 break :inner inner;
             };
@@ -123,8 +141,9 @@ const default_budget = 10;
 fn register(registry: *tactic.Registry, ctx: ?*anyopaque) tactic.RegisterError!void {
     const scripts: *const Scripts = @ptrCast(@alignCast(ctx.?));
     try registry.addState(&host_mod.RuleIndexes.state_spec);
-    for (scripts.tactics) |marker| try registry.add(.{
-        .marker = marker,
+    for (scripts.tactics) |defined| try registry.add(.{
+        .marker = defined.marker,
+        .from = defined.from,
         .summary = "a tactic of this theory",
         .doc = "A tactic this theory defines in Lua.",
         .params = &params,
@@ -158,7 +177,8 @@ fn run(ctx: ?*anyopaque, site: *tactic.Site) anyerror!tactic.Outcome {
         .work_left = work * work_unit,
         .tries_limit = budget * budget_unit,
     };
-    switch (try host.call(try scripts.idle())) {
+    const count = scripts.countAt(site.block.span.start);
+    switch (try host.call(try scripts.idle(count), count)) {
         .done => {
             const fragments = try site.work.alloc(tactic.Fragment, 1);
             fragments[0] = .{ .by = host.result.?, .lines = host.lines.items };

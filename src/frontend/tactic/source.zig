@@ -215,7 +215,7 @@ pub fn suggestionsAtSourceOffset(
         const registry = fixture.theory.provider_states.registry;
         // A marker that names no tactic is not a search target; the
         // placeholder notices report it.
-        const tactic = registry.find(target_application.rule_name) orelse
+        const tactic = registry.findAt(target_application.rule_name, target.block.span.start) orelse
             return no_target;
         var site: Site = .{
             .work = work,

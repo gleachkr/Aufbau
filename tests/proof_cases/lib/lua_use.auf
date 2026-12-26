@@ -1,0 +1,11 @@
+use_p
+----
+l: $ P $ by use!
+
+use_index
+----
+l: $ P $ by first!
+
+use_nested
+----
+l: $ P $ by nested!

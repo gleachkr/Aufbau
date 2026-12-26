@@ -376,15 +376,16 @@ pub fn join(
         try recordJoinFailure(arena, &loader, &failures, info);
     }
     const scripts = try arena.alloc(Imports.Script, unit.scripts.len);
-    for (unit.scripts, scripts) |file, *script| script.* = .{
-        .label = std.fs.path.basenamePosix(file.key),
-        .text = file.text,
+    for (unit.scripts, scripts) |found, *script| script.* = .{
+        .label = std.fs.path.basenamePosix(found.file.key),
+        .text = found.file.text,
+        .from = found.from,
     };
     const tactics = try Tactics.ofTheory(arena, scripts);
     if (tactics.problem) |problem| {
         const span = problem.lineSpan(scripts[problem.script].text);
         try failures.append(arena, .{
-            .file = loader.found(unit.scripts[problem.script].key).?,
+            .file = loader.found(unit.scripts[problem.script].file.key).?,
             .span = .{ .start = span.start, .end = span.end },
             .message = problem.message,
         });

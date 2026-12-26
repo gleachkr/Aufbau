@@ -13,25 +13,26 @@ This file records notable user-facing changes to Aufbau. The project follows
   A call that finds none is an error that gives its goal and how the search
   ended, also as data (`tactic_failure`).
 
-- Tactics written by a theory, in Lua (experimental: the functions a script
-  can use may change). A file `x.lua` beside `x.mm0` defines them, with
+- Tactics written by a theory, in Lua (experimental: the functions a script can
+  use may change). A file `x.lua` beside `x.mm0` defines them, with
   `tactic("rw", function(goal, ...) .. end)`, and `x.auf` and every file that
   imports `x.mm0` can use them, as `rw! [fact, l1]` in a proof or as `rw?` in
-  the editor. A tactic returns a proof made of rule applications, which is
-  checked like any other, so a script need not be trusted. `abc`, the
-  language server and the browser packages all load scripts; in the editor
-  component a theory names its own with `tactics="x.lua"`. A script can read
-  what the theory's rules state and how they are annotated, look up rules and
-  facts, and try a proof, other tactics included, and go on when it does not
-  hold. An annotation of its own, such as `--| @simp`, it declares with
-  `annotations "simp"` and reads with `annotation(rule, "simp")`. What a call
-  may do is limited (`work:`, in millions of Lua instructions, and `budget:`,
-  in seconds, for all it tries), so a script that never ends does not stop
-  the editor. An error in a script is reported with its line, and one in the
-  proof it returns with the line of that proof. What a tactic prints is shown
-  when it fails, or always with `abc --debug tactics`. After an edit the
-  editor runs again only the tactic calls, `auto!` among them, that the edit
-  affects.
+  the editor. A script can use and change what those of imported theories
+  define, but not for the proofs of these. A tactic returns a proof made of
+  rule applications, which is checked like any other, so a script need not be
+  trusted. `abc`, the language server and the browser packages all load
+  scripts; in the editor component a theory names its own with
+  `tactics="x.lua"`. A script can read what the theory's rules state and how
+  they are annotated, look up rules and facts, and try a proof, other tactics
+  included, and go on when it does not hold. An annotation of its own, such as
+  `--| @simp`, it declares with `annotations "simp"` and reads with
+  `annotation(rule, "simp")`. What a call may do is limited (`work:`, in
+  millions of Lua instructions, and `budget:`, in seconds, for all it tries),
+  so a script that never ends does not stop the editor. An error in a script is
+  reported with its line, and one in the proof it returns with the line of that
+  proof. What a tactic prints is shown when it fails, or always with `abc
+  --debug tactics`. After an edit the editor runs again only the tactic calls,
+  `auto!` among them, that the edit affects.
 
 ### Changed
 

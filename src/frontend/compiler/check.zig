@@ -887,7 +887,7 @@ pub const LineWalk = struct {
         }
         var key = self.facts_hash;
         key.number(memo.fingerprint);
-        key.number(memo.scripts);
+        key.number(memo.scriptsAt(self.block));
         key.text(line.label);
         key.text(line.assertion.text);
         // With its spans, which its error has too.

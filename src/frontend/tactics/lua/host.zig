@@ -55,13 +55,21 @@ const Image = @import("./image.zig").Image;
 pub const Prepared = struct {
     image: Image,
     lua: *State,
-    memory_left: usize,
-    /// How many scripts there are.
-    chunks: usize,
+    /// By script, what there was when it had run. A call starts from the
+    /// last script its proof has, so that no script changes what the
+    /// tactics do in the theories its own imports.
+    stages: []Stage,
     /// The memory of the call that runs in it, if one does. One that this
     /// call starts needs another state, `inner`, which goes with that memory.
     running: ?std.mem.Allocator = null,
     inner: ?*Prepared = null,
+
+    const Stage = struct {
+        kept: Image.Kept,
+        memory_left: usize,
+        /// How many tactics there were.
+        defined: usize,
+    };
 };
 
 /// The bytes a run may hold in Lua.
@@ -109,6 +117,9 @@ const Error = error{
 /// copy starts empty: it is filled in again when a call asks.
 pub const RuleIndexes = struct {
     indexes: ?Indexes = null,
+    /// How many scripts there were for the calls it was filled in for. With
+    /// another one an index's function may do something else.
+    scripts: usize = 0,
 
     pub const state_spec = tactic.stateSpec(RuleIndexes);
 
@@ -116,8 +127,13 @@ pub const RuleIndexes = struct {
         return .{};
     }
 
-    fn of(states: *const tactic.States) *Indexes {
+    fn of(states: *const tactic.States, scripts: usize) *Indexes {
         const self = states.get(RuleIndexes).?;
+        if (self.scripts != scripts) {
+            if (self.indexes) |*indexes| indexes.deinit();
+            self.indexes = null;
+            self.scripts = scripts;
+        }
         if (self.indexes == null) self.indexes = .{ .allocator = states.allocator };
         return &self.indexes.?;
     }
@@ -215,14 +231,17 @@ pub const Host = struct {
     /// define and for `prepared`, whose memory is from `keeper`.
     pub fn load(self: *Host, scripts: []const Script, keeper: std.mem.Allocator, prepared: *Prepared) !End {
         prepared.image.init(keeper);
+        prepared.stages = try keeper.alloc(Prepared.Stage, scripts.len);
         self.chunks = scripts.len;
         self.lua_memory = prepared.image.allocator();
         const l = c.lua_newstate(allocate, self) orelse return error.OutOfMemory;
         self.lua = l;
         c.extra(l).* = self;
         c.lua_sethook(l, countWork, c.mask_count, work_interval);
-        try self.reserve(scripts.len);
-        for (scripts, 0..) |script, index| {
+        const start = try self.protected(setUp);
+        if (start != .done) return start;
+        c.lua_settop(l, 0);
+        for (scripts, prepared.stages, 0..) |script, *stage, index| {
             self.running = index;
             // Lua starts a message with the name of the chunk and the line.
             // The name is the chunk's index, which `placed` reads back; a
@@ -232,30 +251,33 @@ pub const Host = struct {
             if (c.luaL_loadbufferx(l, script.text.ptr, script.text.len, shown.ptr, "t") != c.ok) {
                 return .{ .broken = try self.placed(c.string(l, -1).?) };
             }
+            const end = try self.protected(runChunk);
+            if (end != .done) return end;
+            c.lua_settop(l, 0);
+            stage.* = .{
+                .kept = try prepared.image.keep(),
+                .memory_left = self.memory_left,
+                .defined = self.defined.items.len,
+            };
         }
-        const end = try self.protected(runChunks);
-        if (end != .done) return end;
-        c.lua_settop(l, 0);
         prepared.lua = l;
-        prepared.memory_left = self.memory_left;
-        prepared.chunks = self.chunks;
         prepared.running = null;
         prepared.inner = null;
-        try prepared.image.keep();
         return .done;
     }
 
     /// Run the tactic the site's marker names in `prepared`, which no other
-    /// run has.
-    pub fn call(self: *Host, prepared: *Prepared) !End {
+    /// run has, as the first `scripts` of its scripts left it.
+    pub fn call(self: *Host, prepared: *Prepared, scripts: usize) !End {
         prepared.running = self.work;
         defer {
             prepared.running = null;
             prepared.inner = null;
         }
-        prepared.image.restore(self.work);
-        self.chunks = prepared.chunks;
-        self.memory_left = prepared.memory_left;
+        const stage = &prepared.stages[scripts - 1];
+        prepared.image.restore(stage.kept, self.work);
+        self.chunks = scripts;
+        self.memory_left = stage.memory_left;
         self.lua_memory = prepared.image.allocator();
         self.lua = prepared.lua;
         c.extra(self.lua).* = self;
@@ -716,15 +738,9 @@ pub const Host = struct {
 
 const no_span: ProofScript.Span = .{ .start = 0, .end = 0 };
 
-/// Run the scripts, whose compiled chunks are the arguments.
-fn runChunks(self: *Host) !c_int {
-    const l = self.lua;
-    try setUp(self);
-    for (0..self.chunks) |index| {
-        self.running = index;
-        c.lua_pushvalue(l, @intCast(index + 1));
-        c.lua_callk(l, 0, 0, 0, null);
-    }
+/// Run a script, whose compiled chunk is the argument.
+fn runChunk(self: *Host) !c_int {
+    c.lua_callk(self.lua, 0, 0, 0, null);
     return 0;
 }
 
@@ -777,7 +793,8 @@ fn goalOf(site: *tactic.Site) !?ExprId {
 /// The registry's table of the tactics defined so far, by name.
 const tactics_key = "aufbau.tactics";
 
-fn setUp(self: *Host) !void {
+/// Make what a script finds: the libraries and the host's functions.
+fn setUp(self: *Host) !c_int {
     const l = self.lua;
     c.luaL_requiref(l, "_G", c.luaopen_base, 1);
     c.luaL_requiref(l, "table", c.luaopen_table, 1);
@@ -864,6 +881,7 @@ fn setUp(self: *Host) !void {
     lock(l);
     _ = c.lua_setmetatable(l, -2);
     c.pop(l, 1);
+    return 0;
 }
 
 /// Keep the metatable on top of the stack from scripts.
@@ -1336,7 +1354,7 @@ fn tacticNamed(self: *Host) !c_int {
     const name = try self.textAt(2, "the name of a tactic");
     if (self.site) |site| if (!std.mem.eql(u8, name, "sorry")) {
         const marker = try std.mem.concat(self.work, u8, &.{ name, "?" });
-        if (site.context.provider_states.registry.find(marker) == null) return 0;
+        if (site.context.provider_states.registry.findAt(marker, site.block.span.start) == null) return 0;
     };
     c.pushString(l, try std.mem.concat(self.work, u8, &.{ name, "!" }));
     return keepNamed(self, applyTactic);
@@ -1670,7 +1688,7 @@ fn makeIndex(comptime of: Indexed) fn (*Host) anyerror!c_int {
                 return self.wrong("an index is asked for {s}", .{c.typeName(l, 1)});
             const which: usize = @intCast(c.lua_tointegerx(l, c.upvalue(1), null));
             const indexes = switch (of) {
-                .rules => RuleIndexes.of(site.context.provider_states),
+                .rules => RuleIndexes.of(site.context.provider_states, self.chunks),
                 .facts => &site.walk.fact_indexes,
             };
             const count = switch (of) {

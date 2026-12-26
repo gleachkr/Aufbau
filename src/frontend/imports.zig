@@ -493,6 +493,8 @@ pub const Joined = struct {
     map: SourceMap,
     /// Post-order file list; `map` file indices point into it.
     files: []const File,
+    /// Where the text of each root starts, with what it imports.
+    root_starts: []const usize,
 
     /// Is the joined text exactly the root text (one root, no imports)?
     pub fn isPassthrough(self: Joined) bool {
@@ -539,7 +541,7 @@ pub fn single(
         .file_index = 0,
         .file_offset = 0,
     };
-    return .{ .text = text, .map = .{ .segments = segments }, .files = files };
+    return .{ .text = text, .map = .{ .segments = segments }, .files = files, .root_starts = &.{0} };
 }
 
 /// Join `root_text` (identified by `root_key`) with everything it imports.
@@ -583,8 +585,10 @@ pub fn joinAll(
         .passthrough = roots.len == 1,
     };
     defer joiner.deinit();
-    for (roots, 0..) |root, index| {
+    const root_starts = try allocator.alloc(usize, roots.len);
+    for (roots, root_starts, 0..) |root, *start, index| {
         if (index != 0 and !joiner.endsLine()) try joiner.emitSeparator();
+        start.* = joiner.len;
         try joiner.write(root.key, root.text, true);
     }
     const files = try joiner.files.toOwnedSlice(allocator);
@@ -596,6 +600,7 @@ pub fn joinAll(
             try std.mem.concat(allocator, u8, joiner.runs.items),
         .map = .{ .segments = segments },
         .files = files,
+        .root_starts = root_starts,
     };
 }
 
@@ -1026,6 +1031,8 @@ pub const LoadedPair = struct {
 pub const Script = struct {
     label: []const u8,
     text: []const u8,
+    /// `UnitScript.from`.
+    from: usize = 0,
 };
 
 pub const LoadPairError = JoinError || error{ReadFailed};
@@ -1184,9 +1191,17 @@ pub const Unit = struct {
     /// Null when no file of the join has a proof file.
     proof: ?Joined,
     /// The `<stem>.lua` siblings of the joined `.mm0` files, in their order.
-    scripts: []const File,
+    scripts: []const UnitScript,
     /// The joins that failed under `.degrade`, at most one per side.
     failures: []const JoinFailure,
+};
+
+pub const UnitScript = struct {
+    file: File,
+    /// The offset in the joined proof text from which proofs have it: where
+    /// those of its own theory start, or would. A proof before that is of a
+    /// theory that does not import the script's.
+    from: usize,
 };
 
 /// The one way every host loads a unit: join `root` with its imports,
@@ -1214,23 +1229,17 @@ pub fn loadUnit(
         &failures,
         failure,
     );
-    var scripts = std.ArrayListUnmanaged(File).empty;
-    for (mm0.files) |file| {
-        const script = try sibling(allocator, resolver, file.key, ".lua", failure);
-        try scripts.append(allocator, script orelse continue);
-    }
-    if (proof == .none) {
-        return .{
-            .mm0 = mm0,
-            .proof = null,
-            .scripts = scripts.items,
-            .failures = try failures.toOwnedSlice(allocator),
-        };
-    }
-
+    var scripts = std.ArrayListUnmanaged(UnitScript).empty;
+    // By script, how many of the proof files belong to theories before it.
+    var proofs_before = std.ArrayListUnmanaged(usize).empty;
     // The root comes last in the post-order file list.
     var roots = std.ArrayListUnmanaged(File).empty;
     for (mm0.files, 0..) |file, index| {
+        if (try sibling(allocator, resolver, file.key, ".lua", failure)) |script| {
+            try scripts.append(allocator, .{ .file = script, .from = 0 });
+            try proofs_before.append(allocator, roots.items.len);
+        }
+        if (proof == .none) continue;
         if (index + 1 == mm0.files.len and proof == .file) {
             try roots.append(allocator, proof.file);
             continue;
@@ -1247,6 +1256,14 @@ pub fn loadUnit(
         &failures,
         failure,
     );
+    if (proof_joined) |joined| for (scripts.items, proofs_before.items) |*script, before| {
+        // A join that failed has the last root alone.
+        const missing = roots.items.len - joined.root_starts.len;
+        script.from = if (before == roots.items.len)
+            joined.text.len
+        else
+            joined.root_starts[before -| missing];
+    };
     return .{
         .mm0 = mm0,
         .proof = proof_joined,
@@ -1319,9 +1336,10 @@ fn labelPair(
     proof_ctx: *anyopaque,
 ) std.mem.Allocator.Error!LoadedPair {
     const scripts = try allocator.alloc(Script, unit.scripts.len);
-    for (unit.scripts, scripts) |file, *script| script.* = .{
-        .label = labelFn(mm0_ctx, file.key),
-        .text = file.text,
+    for (unit.scripts, scripts) |found, *script| script.* = .{
+        .label = labelFn(mm0_ctx, found.file.key),
+        .text = found.file.text,
+        .from = found.from,
     };
     return .{
         .scripts = scripts,
@@ -1514,6 +1532,41 @@ test "table loader reports missing files and unresolved imports" {
     try std.testing.expectEqualStrings("/d/b.auf", failure.?.read.path);
 }
 
+test "a script is for the proofs of its theory and later ones" {
+    var arena = ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const files = [_]File{
+        .{ .key = "/d/a.mm0", .text = "sort s;\n" },
+        .{ .key = "/d/a.lua", .text = "" },
+        .{ .key = "/d/a.auf", .text = "include \"more.auf\";\nof_a\n" },
+        .{ .key = "/d/more.auf", .text = "of_more\n" },
+        .{ .key = "/d/b.mm0", .text = "import \"a.mm0\";\n" },
+        .{ .key = "/d/b.lua", .text = "" },
+        .{ .key = "/d/c.mm0", .text = "import \"b.mm0\";\n" },
+        .{ .key = "/d/c.lua", .text = "" },
+        .{ .key = "/d/c.auf", .text = "of_c\n" },
+        .{ .key = "/d/d.mm0", .text = "import \"c.mm0\";\n" },
+        .{ .key = "/d/d.lua", .text = "" },
+        .{ .key = "/d/d.auf", .text = "include \"gone.auf\";\nof_d\n" },
+    };
+    var table = TableResolver{ .files = &files };
+    var failure: ?LoadFailure = null;
+    const unit = try loadUnit(allocator, table.resolver(), files[9], .none, .fail, &failure);
+    try std.testing.expectEqual(4, unit.scripts.len);
+
+    // Without proofs of its own theory, `b`'s is there from `c`'s on.
+    const joined = try loadUnit(allocator, table.resolver(), files[6], .sibling, .fail, &failure);
+    const of_c = std.mem.indexOf(u8, joined.proof.?.text, "of_c").?;
+    for ([_]usize{ 0, of_c, of_c }, joined.scripts) |from, script| {
+        try std.testing.expectEqual(from, script.from);
+    }
+    // What is left of a join that failed is the root's proof file.
+    const degraded = try loadUnit(allocator, table.resolver(), files[9], .sibling, .degrade, &failure);
+    try std.testing.expectEqual(1, degraded.failures.len);
+    for (degraded.scripts) |script| try std.testing.expectEqual(0, script.from);
+}
+
 test "loadUnit pairs only .mm0 files and degrades a failed join" {
     var arena = ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -1546,8 +1599,11 @@ test "loadUnit pairs only .mm0 files and degrades a failed join" {
     try std.testing.expectEqual(@as(usize, 3), unit.mm0.files.len);
     try std.testing.expectEqualStrings("main\n", unit.proof.?.text);
     try std.testing.expectEqual(@as(usize, 2), unit.scripts.len);
-    try std.testing.expectEqualStrings("/d/base.lua", unit.scripts[0].key);
-    try std.testing.expectEqualStrings("-- main\n", unit.scripts[1].text);
+    try std.testing.expectEqualStrings("/d/base.lua", unit.scripts[0].file.key);
+    try std.testing.expectEqualStrings("-- main\n", unit.scripts[1].file.text);
+    // `base` has no proofs: its script is there from the next theory's on.
+    try std.testing.expectEqual(0, unit.scripts[0].from);
+    try std.testing.expectEqual(0, unit.scripts[1].from);
 
     // Theory only.
     const theory = try loadUnit(

@@ -1,0 +1,11 @@
+use_q
+----
+l: $ Q $ by use!
+
+index_q
+----
+l: $ Q $ by first!
+
+nested_q
+----
+l: $ Q $ by nested!

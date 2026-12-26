@@ -1,0 +1,4 @@
+import "lib/lua_use.mm0";
+theorem use_q: $ Q $;
+theorem index_q: $ Q $;
+theorem nested_q: $ Q $;

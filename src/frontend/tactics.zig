@@ -79,12 +79,14 @@ pub fn ofTheory(arena: std.mem.Allocator, scripts: []const Script) !*OfTheory {
     if (!has("lua") or scripts.len == 0) return self;
     const loaded = try lua.Scripts.load(arena, scripts, &self.registry);
     var hasher: KeyHasher = .{};
-    for (scripts) |script| {
+    const reach = try arena.alloc(tactic.Registry.ScriptsFrom, scripts.len);
+    for (scripts, reach) |script, *each| {
         hasher.text(script.label);
         hasher.text(script.text);
+        // 0 stands for no scripts.
+        each.* = .{ .from = script.from, .hash = @max(hasher.final(), 1) };
     }
-    // 0 stands for no scripts.
-    self.registry.scripts = @max(hasher.final(), 1);
+    self.registry.scripts = reach;
     switch (loaded) {
         .scripts => |found| {
             const kept = try arena.create(lua.Scripts);
@@ -93,6 +95,10 @@ pub fn ofTheory(arena: std.mem.Allocator, scripts: []const Script) !*OfTheory {
         },
         .broken => |problem| {
             self.problem = problem;
+            // No proof has any tactic of a script then.
+            const all_scripts = &reach[reach.len - 1];
+            all_scripts.from = 0;
+            self.registry.scripts = all_scripts[0..1];
             self.registry.broken_scripts = try problem.text(arena, scripts);
         },
     }

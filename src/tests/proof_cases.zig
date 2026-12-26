@@ -1117,7 +1117,10 @@ const proof_cases = [_]ProofCase{
     .{ .stem = "pass_lua_fo", .outcome = .pass, .calls_tactics = true },
     .{ .stem = "pass_lua_ring", .outcome = .pass, .calls_tactics = true },
     .{ .stem = "pass_lua_cc", .outcome = .pass, .calls_tactics = true },
+    .{ .stem = "pass_lua_import", .outcome = .pass, .calls_tactics = true },
     .{ .stem = "fail_lua_script", .outcome = .{ .fail = error.ScriptError }, .calls_tactics = true },
+    // A tactic is not for the proofs of the theories its own imports.
+    .{ .stem = "fail_lua_later", .outcome = .{ .fail = error.UnknownTactic }, .calls_tactics = true },
     .{ .stem = "fail_tactic_call_miss", .outcome = .{ .fail = error.TacticFailed }, .calls_tactics = true },
     .{ .stem = "fail_tactic_call_unknown", .outcome = .{ .fail = error.UnknownTactic }, .calls_tactics = true },
     .{ .stem = "fail_tactic_call_arguments", .outcome = .{ .fail = error.TacticArguments }, .calls_tactics = true },

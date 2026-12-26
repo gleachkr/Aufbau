@@ -104,7 +104,7 @@ fn asMarkers(
         const name = application.rule_name;
         const marker = try std.mem.concat(allocator, u8, &.{ name[0 .. name.len - 1], "?" });
         const registry = walk.theory.provider_states.registry;
-        var tactic = (registry.find(marker) orelse return fail(
+        var tactic = (registry.findAt(marker, walk.block.span.start) orelse return fail(
             walk,
             line,
             application,
@@ -278,7 +278,7 @@ fn prove(
         };
         var hasher: KeyHasher = .{};
         hasher.application(marker);
-        if (tactic.scripted) hasher.number(theory.provider_states.registry.scripts);
+        if (tactic.scripted) hasher.number(theory.provider_states.registry.scriptsAt(walk.block.span.start));
         hasher.number(@intFromBool(path.len == 0));
         // A goal not known whole is known by its line.
         hasher.text(if (goal) |expr| try OpenGoals.formatGoal(

@@ -1,0 +1,9 @@
+delimiter $ ( ) $;
+provable sort wff;
+term P: wff;
+term Q: wff;
+axiom p: $ P $;
+axiom q: $ Q $;
+theorem use_p: $ P $;
+theorem use_index: $ P $;
+theorem use_nested: $ P $;
