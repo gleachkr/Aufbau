@@ -1468,6 +1468,34 @@ test "exact? takes one proof of a line for each way to fill its slots" {
     }
 }
 
+test "two steps bind one variable that their rule keeps out of nothing" {
+    // Every argument of `use` may depend on its `x`, which its conclusion
+    // does not name. The first `use` settles on the `x` of `∀ x (P x)`, and
+    // the context left to the second still has to hold `∀ x (S x)`.
+    const mm0_src = bag_context_rules ++
+        \\--| @vars v w
+        \\sort obj;
+        \\term P (a: obj): wff;
+        \\term S (a: obj): wff;
+        \\term all {x: obj} (p: wff x): wff;
+        \\prefix all: $∀$ prec 41;
+        \\--| @congr
+        \\axiom all_congr {x: obj} (p q: wff x): $ p ↔ q $ > $ ∀ x p ↔ ∀ x q $;
+        \\axiom and2 (G H: ctx) (p q: wff): $ G ⊢ p $ > $ H ⊢ q $ > $ G , H ⊢ p ∧ q $;
+        \\axiom use {x: obj} (G: ctx x) (p: wff x): $ G ⊢ ∀ x p $ > $ G ⊢ Q $;
+        \\theorem t {x: obj}: $ ∀ x (P x) , ∀ x (S x) ⊢ Q ∧ Q $;
+        \\
+    ;
+    try expectOffers(
+        mm0_src,
+        "t\n---\nl1: $ ∀ x (P x) , ∀ x (S x) ⊢ Q ∧ Q $ by " ++
+            "and2 [use [ax (G := $ ∅ $, p := $ ∀ x (P x) $) []], use [exact?]]",
+        "exact?",
+        .{},
+        &.{"and2 [use [ax []], use [ax []]]"},
+    );
+}
+
 test "an inline open goal offers a rule whose premise a hypothesis closes" {
     const mm0_src =
         \\delimiter $ ( ) $;

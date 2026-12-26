@@ -97,6 +97,8 @@ This file records notable user-facing changes to Aufbau. The project follows
   And where contexts are sets, a step written on the line can now divide
   the part of the context a step further out leaves it, instead of taking
   all of it or only what no other step has.
+  Two steps of a line can also use a rule such as `∀`-elimination with the
+  same bound variable: the second was refused every formula that binds it.
 - Two crashes: on a proof whose lines have holes and use a term the theory
   declares wrongly (with a malformed `@acui`, say), and on listing the rules
   that fit a goal, where a rule's conclusion had to be rewritten to the goal

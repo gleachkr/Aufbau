@@ -4110,8 +4110,10 @@ pub const Prover = struct {
     /// depend on. A δ cut may become a variable only the arguments that
     /// depend on it mention (`ex_elim`'s `x`, which `G` may hold but not
     /// `H` or `c`), except under an argument's own binders where `@freshen`
-    /// renames it (`c` again), which goes on `frees`. With `holes`, a step
-    /// to plan, a γ cut is a hole wvar.
+    /// renames it (`c` again), which goes on `frees`. One that every other
+    /// argument may depend on (`all_elim`'s `x`) is no eigenvariable: the
+    /// rule keeps it out of nothing, so it is a bound name (`wvars.zig`).
+    /// With `holes`, a step to plan, a γ cut is a hole wvar.
     fn cut(
         self: *Prover,
         entry: *const catalog_mod.Rule,
@@ -4152,6 +4154,7 @@ pub const Prover = struct {
                     break :blk try self.wvars.mint(arg.sort_name, capture.items, true);
                 },
                 .delta => blk: {
+                    if (allMayDependOn(args, c.arg)) break :blk try self.wvars.introduceName(arg.sort_name, null);
                     var fresh_in = std.ArrayListUnmanaged(ExprId).empty;
                     const first = frees.items.len;
                     for (args, full, filled, 0..) |other, value, known, idx| {
@@ -4167,6 +4170,14 @@ pub const Prover = struct {
             };
             filled[c.arg] = true;
         };
+    }
+
+    /// Whether every other argument of `args` may depend on bound binder `idx`.
+    fn allMayDependOn(args: []const ArgInfo, idx: usize) bool {
+        for (args, 0..) |other, other_idx| {
+            if (other_idx != idx and other.deps & args[idx].deps == 0) return false;
+        }
+        return true;
     }
 
     /// A name the naming pool offers: a variable of the theorem, or a

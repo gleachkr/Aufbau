@@ -29,12 +29,14 @@
 //! older clear of what either must not occur in.
 //!
 //! A bound name is an eigenvariable for a bound binder a narrowing leaves
-//! unbound (`Terms` `Matcher.invent`): the step may pick any variable its
-//! dependency condition allows, so the name is kept out of only what its
-//! steps bar it from. Narrowing puts it into an older wvar, so W6, which
-//! keeps an eigenvariable out of what existed before it, does not apply;
-//! instead the name's level is the lowest of the wvars holding it, and it
-//! merges with an eigenvariable only below that level. A dummy of the
+//! unbound (`Terms` `Matcher.invent`), or for one of a step's own that all
+//! its other arguments may depend on (`Prover.cut`): the step may pick any
+//! variable its dependency condition allows, so the name is kept out of
+//! only what its steps bar it from. An older wvar may hold it, as one does
+//! after a narrowing, so W6, which keeps an eigenvariable out of what
+//! existed before it, does not apply; instead the name's level is the
+//! lowest of the wvars holding it, and it merges with an eigenvariable only
+//! below that level. A dummy of the
 //! unfolding of a ground expression is a bound name too, kept out of the
 //! unfolding: an expression is unfolded once for the run while no step
 //! has used its dummies (`Terms.unfold`), so as an eigenvariable the

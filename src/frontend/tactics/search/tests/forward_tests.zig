@@ -472,7 +472,7 @@ test "auto solves the nested forward-instantiation flagship (Stage 7)" {
     // unused bound vars (a, b).
     try expectOffered(suggestions.items, &.{
         "all_elim [all_elim (t := $ u $, " ++
-            "p := $ ∀ a (pair f b = pair f a → b = a) $) [#1]]",
+            "p := $ ∀ b (pair f a = pair f b → a = b) $) [#1]]",
     });
     try std.testing.expect(counters.derived_ref_count > 0);
     try std.testing.expect(counters.universal_metas_created > 0);
@@ -631,11 +631,10 @@ test "auto names a binder def's hidden variables from the @vars pool" {
     );
     defer suggestions.deinit();
 
-    // Unused pool tokens name the unfolded dummies. The outer layer's
-    // binding is trimmed: the checker reads it off the inner layer's
-    // conclusion at its rewrite normal form.
+    // Unused pool tokens name the unfolded dummies. The printed proof keeps
+    // only the binding the checker needs, the inner layer's witness.
     try expectOffered(suggestions.items, &.{
-        "all_elim [all_elim (t := $ u $, p := $ ∀ a (pair f b = pair f a → b = a) $) [#1]]",
+        "all_elim [all_elim (t := $ u $) [#1]]",
     });
 }
 
