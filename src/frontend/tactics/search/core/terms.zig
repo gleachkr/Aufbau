@@ -21,22 +21,22 @@
 //! goal member; each choice is an alternative. The bag's rest binder takes
 //! what is left over, which is the minimal complement: a set law would
 //! also allow the rest to keep a member the template already claims, which
-//! the core does not try yet. A bag with several rest binders (shares)
-//! leaves them unbound and reports the split (`split`) for the prover to
-//! settle. A node facing a share the prover leaves open (`shareMembers`)
-//! matches as a bag against the members the share may hold, and each
-//! unbound rest binder of the node becomes a fresh wvar in the share's
-//! value, a part of the context the prover settles with the shares
-//! (`growShare`). Two bags holding wvars unify member by member
-//! (`pairBags`); an unbound wvar of the bag's own sort, such as a share,
-//! stands for a part of the bag and takes the other bag's members nothing
-//! else pairs with. A sequence matches in order instead: a template member
-//! takes the next goal member and a rest binder a run of them, and two
-//! sequences unify member by member, where one unbound wvar of the
-//! sequence's sort takes the run its neighbours leave. An unbound goal
-//! wvar facing template structure takes it by narrowing: the node waits
-//! for the end of the match, and once the rest of the conclusion has bound
-//! the node's binders it is instantiated and unified with the wvar. A
+//! the core does only where a line writes the rest so (`leftover`). A bag
+//! with several rest binders (shares) leaves them unbound and reports the
+//! split (`split`) for the prover to settle. A node facing a share the
+//! prover leaves open (`shareMembers`) matches as a bag against the members
+//! the share may hold, and each unbound rest binder of the node becomes a
+//! fresh wvar in the share's value, a part of the context the prover
+//! settles with the shares (`growShare`). Two bags holding wvars unify
+//! member by member (`pairBags`); an unbound wvar of the bag's own sort,
+//! such as a share, stands for a part of the bag and takes the other bag's
+//! members nothing else pairs with. A sequence matches in order instead: a
+//! template member takes the next goal member and a rest binder a run of
+//! them, and two sequences unify member by member, where one unbound wvar
+//! of the sequence's sort takes the run its neighbours leave. An unbound
+//! goal wvar facing template structure takes it by narrowing: the node
+//! waits for the end of the match, and once the rest of the conclusion has
+//! bound the node's binders it is instantiated and unified with the wvar. A
 //! binder left unbound fails the match, so a wvar takes only structure the
 //! goal fixes elsewhere, never a guess: a goal that is a bare wvar meets no
 //! conclusion with binders. A sink with `mayInvent` may instead give such
@@ -44,9 +44,9 @@
 //! from facts, and bound ones bound names (`wvars.zig`), while the node
 //! holds a binder the match bound. A narrowing of a hole, by any rule,
 //! gives them hole wvars instead, which the premises' rules may fix: the
-//! hole stands for whatever the proof makes it, so they are no guess, and
-//! a bag node splits a hole of its sort into parts even when the match
-//! bound none of them.
+//! hole stands for whatever the proof makes it, so they are no guess, and a
+//! bag node splits a hole of its sort into parts even when the match bound
+//! none of them.
 //!
 //! Matching and unification are modulo definitions: where heads differ,
 //! an application of the later-declared definition unfolds one step
@@ -2003,6 +2003,11 @@ fn Matcher(comptime Sink: type) type {
             return if (combiner.law.isIdempotent()) taken else null;
         }
 
+        fn holds(self: *Self, members: []const ExprId, member: ExprId) Error!bool {
+            for (members) |other| if (try self.terms.same(other, member)) return true;
+            return false;
+        }
+
         fn finishBag(self: *Self, state: BagState, next: ?*const Pending) MatchError!void {
             if (state.grow) |share| return self.growShare(state, share, next);
             if (state.shared()) {
@@ -2015,15 +2020,24 @@ fn Matcher(comptime Sink: type) type {
                 if (@popCount(state.used) == state.goal.len) try self.run(next);
                 return;
             };
-            const value = (try @call(.never_inline, leftover, .{ self, state })) orelse return;
+            const value = (try @call(.never_inline, leftover, .{ self, state, rest })) orelse return;
             try self.bind(rest, value, next);
         }
 
-        /// The bag of the goal members `state` leaves untaken.
-        fn leftover(self: *Self, state: BagState) Error!?ExprId {
+        /// The bag of the goal members `state` leaves untaken, for the rest
+        /// binder `rest`. Under a set law it also keeps the members taken
+        /// that the value the line writes for the binder holds
+        /// (`Sink.written`): `contra_left (g := $ B , A $, a := $ A $)` on
+        /// `B , ¬ A , A ⊢ C`.
+        fn leftover(self: *Self, state: BagState, rest: usize) Error!?ExprId {
+            var kept: AcuiBag.ExprBag = .{};
+            if (@hasDecl(Sink, "written") and state.combiner.law.isIdempotent()) {
+                if (self.sink.written(rest)) |value| try self.terms.bagMembers(state.combiner, value, &kept);
+            }
             var left: AcuiBag.ExprBag = .{};
             for (state.goal, 0..) |member, at| {
-                if (state.used & (@as(u64, 1) << @intCast(at)) == 0) _ = left.append(member);
+                const taken = state.used & (@as(u64, 1) << @intCast(at)) != 0;
+                if (!taken or try self.holds(kept.slice(), member)) _ = left.append(member);
             }
             // The goal's members are canonical and in order, so the
             // leftover is canonical as it stands.

@@ -2436,6 +2436,11 @@ pub const Prover = struct {
             return self.plan != null;
         }
 
+        /// The value the line writes for binder `binder` of the step.
+        pub fn written(self: *const Applier, binder: usize) ?ExprId {
+            return if (self.plan) |plan| plan.bindings[binder] else null;
+        }
+
         /// Whether the step is a bridge the search takes of itself, whose
         /// premises only facts close.
         fn bridges(self: *const Applier) bool {

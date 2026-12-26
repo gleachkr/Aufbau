@@ -1496,6 +1496,26 @@ test "two steps bind one variable that their rule keeps out of nothing" {
     );
 }
 
+test "a step the line writes keeps a member of a set its rule takes too" {
+    // The slot leaves `both`'s `p` open, so the line is searched whole. The
+    // context is known there, and `clash` takes `R` and `n R` of it: its
+    // `G` holds `R` as well only because the line says so.
+    const mm0_src = bag_context_rules ++
+        \\term n (p: wff): wff;
+        \\axiom clash (G: ctx) (p q: wff): $ G , n p , p ⊢ q $;
+        \\axiom both (G: ctx) (p q: wff): $ G ⊢ p ∧ p $ > $ G , p ⊢ q $ > $ G ⊢ q $;
+        \\theorem t: $ Q ∧ Q , R , n R ⊢ Q $;
+        \\
+    ;
+    try expectOffers(
+        mm0_src,
+        "t\n---\nl1: $ Q ∧ Q , R , n R ⊢ Q $ by both [exact?, clash (G := $ Q ∧ Q , Q , R $, p := $ R $) []]",
+        "exact?",
+        .{ .max_results = 1 },
+        &.{"both [ax [], clash (G := $ Q ∧ Q , (R , Q) $, p := $ R $) []]"},
+    );
+}
+
 test "an inline open goal offers a rule whose premise a hypothesis closes" {
     const mm0_src =
         \\delimiter $ ( ) $;
