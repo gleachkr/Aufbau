@@ -16,6 +16,7 @@ const RuleApplication = ProofScript.RuleApplication;
 const Ref = ProofScript.Ref;
 pub const Outline = core.Outline;
 pub const Accept = core.Accept;
+pub const sameApplication = core.sameApplication;
 const CompilerContext = @import("../../compiler/context.zig").CompilerContext;
 const AutoRules = @import("./auto_rules.zig").AutoRules;
 const Goal = types.Goal;
@@ -153,12 +154,13 @@ pub const LinePlan = struct {
 /// goal's holes and an inline slot's unknowns are the core's to fill.
 /// With `plan`, the goal is a line's and each proof fills its outline,
 /// one step at each hole, ranked by what fills `plan.hole`.
+/// Every proof found is returned, best first, and none is checked: there
+/// may be hundreds, and the caller offers a few.
 pub fn exactTopLevel(
     compiler: *CompilerContext,
     session: *session_mod.SearchSession,
     goal: Goal,
     plan: ?LinePlan,
-    accept: ?core.Accept,
     theorem: *const TheoremContext,
     theorem_vars: *const NameExprMap,
     guards: types.SearchGuards,
@@ -166,9 +168,6 @@ pub fn exactTopLevel(
 ) !GeneratedResults {
     var arena = ArenaAllocator.init(session.allocator);
     errdefer arena.deinit();
-    const saved_stack_base = compiler.stack_base;
-    if (saved_stack_base == null) compiler.stack_base = @frameAddress();
-    defer compiler.stack_base = saved_stack_base;
     var work_theorem = try theorem.clone();
     defer work_theorem.deinit();
     const counters = session.effectiveCounters(null);
@@ -182,7 +181,6 @@ pub fn exactTopLevel(
         .pool = try session.getReferencePool(theorem, counters),
         .goal = goal,
         .outline = if (plan) |line| line.outline else null,
-        .accept = accept,
         .max_depth = 1,
         .one_step = true,
         .collect = &found,
@@ -305,7 +303,8 @@ fn endCore(counters: ?*types.SearchCounters, end: types.CoreEnd) void {
     c.core_end = end;
 }
 
-fn endOneStep(counters: ?*types.SearchCounters, end: types.CoreEnd) void {
+/// Record what stopped a search of one step, for the miss report.
+pub fn endOneStep(counters: ?*types.SearchCounters, end: types.CoreEnd) void {
     const c = counters orelse return;
     c.one_step_ran = true;
     c.core_end = end;

@@ -45,6 +45,8 @@ This file records notable user-facing changes to Aufbau. The project follows
   line that inference had not settled.
 - Proofs with many inline steps check faster, about twice as fast where the
   statements are long.
+- `exact?` answers faster where many proofs fit: it checks those it offers,
+  not every one it finds.
 - The compiler and the verifier no longer share an MM0 parser. The
   verifier's is two fifths smaller, with only what checking a file against
   its proof needs, and the compiler's reads what a proof repeats once.

@@ -190,51 +190,15 @@ pub fn runSearch(
     // and the proofs found all live in `work`, which is freed whole when
     // the call returns. Walking the cached shape trees to free them node
     // by node first cost about 1.5% of a search (#446).
-    var budget: SearchBudget = undefined;
-    budget.init(site.compiler, call.generate.global_budget);
-    defer budget.deinit();
-
-    var fragments: std.ArrayListUnmanaged(tactic.Fragment) = .empty;
+    var found: Found = .{};
     // A proof for a line with holes must suit all that shares them.
     var fitting = land.Fitting.init(site);
     var fits: Fits = .{ .fitting = if (fitting) |*made| made else null };
-    if (site.path.len != 0) {
-        try inlineFragments(site, &session, &budget, mode, call, &fits, &fragments);
-    } else if (mode == .ref) {
-        // A line's proof applies a rule, which a reference does not.
-        counters.core_declined = .line;
-    } else {
-        const found = if (is_auto and call.generate.enabled)
-            try entry.generateTopLevel(
-                site.compiler,
-                &session,
-                site.line_goal,
-                null,
-                fits.accept(false),
-                site.theorem,
-                site.theorem_vars,
-                call.generate,
-                budget.get(),
-            )
-        else
-            try entry.exactTopLevel(
-                site.compiler,
-                &session,
-                site.line_goal,
-                null,
-                fits.accept(false),
-                site.theorem,
-                site.theorem_vars,
-                call.generate.guards,
-                budget.get(),
-            );
-        counters.core_declined = found.declined;
-        try appendApplications(work, &fragments, found.applications);
-    }
+    try search(site, &session, mode, call, &fits, &found);
+    try checkProposed(site, call, fits.fitting, &found);
 
-    counters.work_budget_exhausted = budget.exhausted();
     var outcome: tactic.Outcome = .{
-        .fragments = fragments.items,
+        .fragments = found.fragments.items,
         .miss = report.searchStatus(0, counters),
         .end = miss.MissReport.of(counters).end(is_auto),
         .cost = .{
@@ -269,6 +233,139 @@ pub fn runSearch(
         }
     }
     return outcome;
+}
+
+/// What a search found.
+const Found = struct {
+    /// What the call answers with, each checked.
+    fragments: std.ArrayListUnmanaged(tactic.Fragment) = .empty,
+    /// The proofs of `entry.exactTopLevel`, best first and not checked, to
+    /// follow `fragments` (`checkProposed`).
+    proposed: std.ArrayListUnmanaged(tactic.Fragment) = .empty,
+};
+
+/// The search of a call, within its budget.
+fn search(
+    site: *Site,
+    session: *session_mod.SearchSession,
+    mode: Mode,
+    call: CoreCall,
+    fits: *Fits,
+    found: *Found,
+) !void {
+    const counters = call.counters;
+    var budget: SearchBudget = undefined;
+    budget.init(site.compiler, call.generate.global_budget);
+    defer budget.deinit();
+    defer counters.work_budget_exhausted = budget.exhausted();
+    if (site.path.len != 0) {
+        try inlineFragments(site, session, &budget, mode, call, fits, found);
+    } else if (mode == .ref) {
+        // A line's proof applies a rule, which a reference does not.
+        counters.core_declined = .line;
+    } else {
+        const generates = mode == .auto and call.generate.enabled;
+        const proofs = if (generates)
+            try entry.generateTopLevel(
+                site.compiler,
+                session,
+                site.line_goal,
+                null,
+                fits.accept(false),
+                site.theorem,
+                site.theorem_vars,
+                call.generate,
+                budget.get(),
+            )
+        else
+            try entry.exactTopLevel(
+                site.compiler,
+                session,
+                site.line_goal,
+                null,
+                site.theorem,
+                site.theorem_vars,
+                call.generate.guards,
+                budget.get(),
+            );
+        counters.core_declined = proofs.declined;
+        try appendApplications(
+            site.work,
+            if (generates) &found.fragments else &found.proposed,
+            proofs.applications,
+        );
+    }
+}
+
+/// Check the proofs `found` proposes, best first, until the host has all it
+/// takes, and add those that hold to its fragments. A check costs far more
+/// than finding a proof does, and `exact?` can find hundreds. The checks
+/// have a budget of their own, so a search that spent its whole budget
+/// still has what it found checked.
+fn checkProposed(site: *Site, call: CoreCall, fitting: ?*land.Fitting, found: *Found) !void {
+    if (found.proposed.items.len == 0) return;
+    const counters = call.counters;
+    var budget: SearchBudget = undefined;
+    budget.init(site.compiler, call.generate.global_budget);
+    defer budget.deinit();
+    defer if (budget.exhausted()) {
+        counters.work_budget_exhausted = true;
+    };
+    const wanted = site.maxResults();
+    // Two proofs that differ only in their bindings may be offered as one,
+    // without those the checker can infer, so they count as one here.
+    var distinct = found.fragments.items.len;
+    for (found.proposed.items) |fragment| {
+        if (distinct >= wanted) return;
+        const proof = fragment.by.application;
+        counters.full_try_candidate_calls += 1;
+        const fits = fitsLine(site, &budget, counters, fitting, fragment) catch |err| switch (err) {
+            // As at the search's own nesting guard.
+            error.CheckStackExhausted => return entry.endOneStep(counters, .nesting),
+            else => return err,
+        };
+        if (!fits) {
+            if (budget.exhausted()) return;
+            continue;
+        }
+        const known = for (found.fragments.items) |other| {
+            if (other.by == .application and
+                entry.sameApplication(other.by.application, proof, .steps)) break true;
+        } else false;
+        if (!known) distinct += 1;
+        try found.fragments.append(site.work, fragment);
+    }
+}
+
+/// Whether the line of `site` checks with `fragment` in it, and, by
+/// `fitting`, the rest of the proof with that line. The checks spend from
+/// `budget`; false once that has run out.
+fn fitsLine(
+    site: *Site,
+    budget: *SearchBudget,
+    counters: *types.SearchCounters,
+    fitting: ?*land.Fitting,
+    fragment: tactic.Fragment,
+) !bool {
+    if (budget.get()) |limit| limit.spendCandidate() catch return false;
+    const application = if (site.path.len == 0 or fragment.whole_line)
+        fragment.by.application
+    else
+        try land.applicationWithReplacedRef(site.work, site.line.application, site.path, fragment.by);
+    if (!try land.validateReplacementApplication(
+        site.compiler,
+        site.context,
+        application,
+        site.line,
+        site.line_goal,
+        site.theorem,
+        site.theorem_vars,
+    )) return false;
+    const made = fitting orelse return true;
+    const checks = made.site.block.lines.len;
+    counters.rest_check_lines += checks;
+    if (budget.get()) |limit| limit.spendCandidates(checks) catch return false;
+    return made.admits(fragment.by, fragment.whole_line);
 }
 
 /// What a search asks of each proof it finds, beyond its goal: that the
@@ -311,8 +408,9 @@ fn inlineFragments(
     mode: Mode,
     call: CoreCall,
     fits: *Fits,
-    fragments: *std.ArrayListUnmanaged(tactic.Fragment),
+    found: *Found,
 ) !void {
+    const fragments = &found.fragments;
     const is_auto = mode == .auto;
     const searches = switch (mode) {
         .ref => false,
@@ -334,25 +432,26 @@ fn inlineFragments(
     // `auto?` offers the line's first proof. `exact?` offers every one,
     // after the references that fill the slot, which it offers for the
     // slot alone.
-    if (whole and is_auto and try lineFragments(site, session, budget, mode, call, fits, fragments)) return;
+    if (whole and is_auto and try lineFragments(site, session, budget, mode, call, fits, found)) return;
     // Alone, an inline marker is searched only with its slot's expectation;
     // without one there are no references to try for the slot, and `exact?`
     // searches the line whole, as `auto?` did above.
     const expected = site.inline_expectation orelse {
         if (whole and !is_auto) {
-            _ = try lineFragments(site, session, budget, mode, call, fits, fragments);
+            _ = try lineFragments(site, session, budget, mode, call, fits, found);
         } else if (!whole) call.counters.core_declined = .no_goal;
         return;
     };
     const max_results = site.maxResults();
     try appendDirectRefs(site, session, budget, call.counters, expected, max_results, fits.fitting, fragments);
     if (mode == .ref or fragments.items.len >= max_results) return;
-    if (whole and !is_auto and try lineFragments(site, session, budget, mode, call, fits, fragments)) return;
+    if (whole and !is_auto and try lineFragments(site, session, budget, mode, call, fits, found)) return;
 
     // `auto?` in a slot whose goal is concrete generates as on a line,
     // which finds the one-step proofs too. An open slot whose line the
     // core cannot search whole stays exact-only.
-    const found = if (is_auto and call.generate.enabled and !expected.has_placeholder)
+    const generates = is_auto and call.generate.enabled and !expected.has_placeholder;
+    const proofs = if (generates)
         try entry.generateTopLevel(
             site.compiler,
             session,
@@ -370,7 +469,6 @@ fn inlineFragments(
             session,
             site.goal,
             null,
-            fits.accept(false),
             site.theorem,
             site.theorem_vars,
             call.generate.guards,
@@ -379,12 +477,12 @@ fn inlineFragments(
     // A goal that holds a variable a definition hides has no statement
     // outside its line, where the definition is unfolded, so it is
     // searched with the line whole too.
-    if (searches and !whole and found.declined == .hidden_variable) {
-        if (try lineFragments(site, session, budget, mode, call, fits, fragments)) return;
+    if (searches and !whole and proofs.declined == .hidden_variable) {
+        if (try lineFragments(site, session, budget, mode, call, fits, found)) return;
     }
-    call.counters.core_declined = found.declined;
+    call.counters.core_declined = proofs.declined;
     call.counters.open_slot_alone = is_auto and call.generate.enabled and expected.has_placeholder;
-    try appendApplications(site.work, fragments, found.applications);
+    try appendApplications(site.work, if (generates) fragments else &found.proposed, proofs.applications);
 }
 
 /// The proofs of the line of `site` as a whole, to the outline it gives
@@ -400,10 +498,10 @@ fn lineFragments(
     mode: Mode,
     call: CoreCall,
     fits: *Fits,
-    fragments: *std.ArrayListUnmanaged(tactic.Fragment),
+    found: *Found,
 ) !bool {
     const outline = (try lineOutline(site, site.line.application)) orelse return false;
-    const found = if (mode == .auto)
+    const proofs = if (mode == .auto)
         try entry.generateTopLevel(
             site.compiler,
             session,
@@ -421,18 +519,18 @@ fn lineFragments(
             session,
             site.line_goal,
             .{ .outline = &outline, .hole = site.path },
-            fits.accept(true),
             site.theorem,
             site.theorem_vars,
             call.generate.guards,
             budget.get(),
         );
-    if (found.declined != null) return false;
+    if (proofs.declined != null) return false;
     // `exact?`'s hole is its own slot; `auto?`'s outline is the line's.
     if (mode == .auto) call.counters.line_searched = true;
-    for (found.applications) |application| {
+    const into = if (mode == .auto) &found.fragments else &found.proposed;
+    for (proofs.applications) |application| {
         if (mode == .exact and entry.fillerAt(application, site.path) == null) continue;
-        try fragments.append(site.work, .{ .by = .{ .application = application }, .whole_line = true });
+        try into.append(site.work, .{ .by = .{ .application = application }, .whole_line = true });
     }
     return true;
 }
@@ -525,7 +623,6 @@ fn appendDirectRefs(
     fitting: ?*land.Fitting,
     fragments: *std.ArrayListUnmanaged(tactic.Fragment),
 ) !void {
-    const work = site.work;
     const ref_index = try session.getRefIndex(site.theorem, counters);
     const rule = &site.context.env.rules.items[expected.rule_id];
     if (expected.child_index >= rule.hyps.len) return;
@@ -539,29 +636,12 @@ fn appendDirectRefs(
     defer lookup.deinit();
     for (lookup.indices) |pool_index| {
         if (fragments.items.len >= max_results) return;
-        if (budget.get()) |search| search.spendCandidate() catch return;
-        const ref = ref_index.entries[pool_index].ref orelse continue;
-        const application = try land.applicationWithReplacedRef(
-            work,
-            site.line.application,
-            site.path,
-            ref,
-        );
-        if (!try land.validateReplacementApplication(
-            site.compiler,
-            site.context,
-            application,
-            site.line,
-            site.line_goal,
-            site.theorem,
-            site.theorem_vars,
-        )) continue;
-        if (fitting) |made| {
-            const checks = made.site.block.lines.len;
-            counters.rest_check_lines += checks;
-            if (budget.get()) |search| search.spendCandidates(checks) catch return;
-            if (!try made.admits(ref, false)) continue;
-        }
-        try fragments.append(work, .{ .by = ref });
+        const fragment: tactic.Fragment = .{ .by = ref_index.entries[pool_index].ref orelse continue };
+        const fits = fitsLine(site, budget, counters, fitting, fragment) catch |err| switch (err) {
+            error.CheckStackExhausted => false,
+            else => return err,
+        };
+        if (fits) try fragments.append(site.work, fragment);
+        if (budget.exhausted()) return;
     }
 }

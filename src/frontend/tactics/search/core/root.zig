@@ -125,9 +125,9 @@ pub const Request = struct {
     /// search under them has run out of alternatives. A run a goal's
     /// endless branch keeps deepening never gets there by itself.
     relaxed: bool = false,
-    /// When set, every proof the checker accepts is added here and the
-    /// search goes on, as past a rejected one; the run then ends without
-    /// one (`Result.missed`).
+    /// When set, every proof the search finishes is added here, not yet
+    /// checked, and the search goes on, as past a rejected one; the run
+    /// then ends without one (`Result.missed`).
     collect: ?*std.ArrayListUnmanaged(RuleApplication) = null,
     /// Asked of each proof the checker accepts, when the goal alone does
     /// not say whether a proof will do.
@@ -396,25 +396,31 @@ fn holesForUnknowns(
     return result;
 }
 
-/// Whether two rendered proofs are the same text.
-fn sameApplication(a: RuleApplication, b: RuleApplication) bool {
+/// What two rendered proofs are compared by: their text, or only the rules
+/// they apply and the references they cite.
+const Likeness = enum { text, steps };
+
+pub fn sameApplication(a: RuleApplication, b: RuleApplication, by: Likeness) bool {
     if (!std.mem.eql(u8, a.rule_name, b.rule_name)) return false;
-    if (a.arg_bindings.len != b.arg_bindings.len or a.refs.len != b.refs.len) return false;
-    for (a.arg_bindings, b.arg_bindings) |x, y| {
-        if (!std.mem.eql(u8, x.name, y.name) or !std.mem.eql(u8, x.formula.text, y.formula.text)) return false;
+    if (a.refs.len != b.refs.len) return false;
+    if (by == .text) {
+        if (a.arg_bindings.len != b.arg_bindings.len) return false;
+        for (a.arg_bindings, b.arg_bindings) |x, y| {
+            if (!std.mem.eql(u8, x.name, y.name) or !std.mem.eql(u8, x.formula.text, y.formula.text)) return false;
+        }
     }
     for (a.refs, b.refs) |x, y| {
-        if (!sameRef(x, y)) return false;
+        if (!sameRef(x, y, by)) return false;
     }
     return true;
 }
 
-fn sameRef(a: ProofScript.Ref, b: ProofScript.Ref) bool {
+fn sameRef(a: ProofScript.Ref, b: ProofScript.Ref, by: Likeness) bool {
     return switch (a) {
         .hyp => |x| b == .hyp and x.index == b.hyp.index and
             std.mem.eql(u8, x.name orelse "", b.hyp.name orelse ""),
         .line => |x| b == .line and std.mem.eql(u8, x.label, b.line.label),
-        .application => |x| b == .application and sameApplication(x, b.application),
+        .application => |x| b == .application and sameApplication(x, b.application, by),
     };
 }
 
@@ -977,7 +983,7 @@ const CloseOut = struct {
     /// Names of the wvars left unbound, by wvar index, during one render.
     names: std.AutoHashMapUnmanaged(u32, ExprId) = .empty,
     found: ?RuleApplication = null,
-    /// Close-outs `Request.collect` turned back: the proofs it took, and
+    /// Close-outs that went to `Request.collect`: the proofs it took, and
     /// later routes to them.
     collected: usize = 0,
 
@@ -1005,13 +1011,14 @@ const CloseOut = struct {
             .rule => (try self.render(&namer, root)) orelse return false,
             .ref => |ref| ref.application,
         };
-        // Another route to a proof already collected is no other proof.
-        if (request.collect) |list| for (list.items) |known| {
-            if (sameApplication(known, application)) {
-                self.collected += 1;
-                return false;
-            }
-        };
+        if (request.collect) |list| {
+            if (request.budget) |budget| try budget.spendCandidate();
+            self.collected += 1;
+            // Another route to a proof already collected is no other proof.
+            for (list.items) |known| if (sameApplication(known, application, .text)) return false;
+            try list.append(request.out, application);
+            return false;
+        }
         if (request.counters) |c| c.full_try_candidate_calls += 1;
         if (request.budget) |budget| try budget.spendCandidate();
         var attempt = candidate_mod.probe(
@@ -1036,11 +1043,6 @@ const CloseOut = struct {
             if (request.counters) |c| c.rest_check_lines += accept.checks;
             if (request.budget) |budget| try budget.spendCandidates(accept.checks);
             if (!try accept.func(accept.ctx, application)) return false;
-        }
-        if (request.collect) |list| {
-            try list.append(request.out, application);
-            self.collected += 1;
-            return false;
         }
         self.found = application;
         return true;

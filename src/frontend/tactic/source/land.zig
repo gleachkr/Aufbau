@@ -532,7 +532,7 @@ fn offers(items: []const SourceSuggestion, replacement: []const u8) bool {
 }
 
 /// Whether `line` checks, as a line proving `line_goal`, when justified by
-/// `application`.
+/// `application`. An error when that nests too deep for the checker.
 pub fn validateReplacementApplication(
     compiler: *CompilerContext,
     context: *const Context,
@@ -557,7 +557,7 @@ pub fn validateReplacementApplication(
             .diagnostic_span = line.span,
         },
     ) catch |err| switch (err) {
-        error.OutOfMemory => return err,
+        error.OutOfMemory, error.CheckStackExhausted => return err,
         else => return false,
     };
     defer attempt.deinit();
@@ -642,7 +642,10 @@ pub const SuggestionSite = struct {
             self.line_goal,
             self.theorem,
             self.theorem_vars,
-        );
+        ) catch |err| switch (err) {
+            error.CheckStackExhausted => false,
+            else => err,
+        };
     }
 
     /// Check the line with the `drop`ped `bindings` of `app` withheld

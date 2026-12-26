@@ -654,6 +654,39 @@ test "exact search stops at the call's work budget with the proofs it found" {
     try std.testing.expectEqualStrings("k [#1, #1, #1, #1]", suggestions.items[0].replacement);
 }
 
+test "exact search checks only as many of its proofs as it offers" {
+    // Six references fit each of the two premises: 36 proofs, all valid,
+    // and `one`, declared last, is another.
+    const mm0_src =
+        \\delimiter $ ( ) $;
+        \\provable sort wff;
+        \\term T: wff;
+        \\term P0: wff; term P1: wff; term P2: wff;
+        \\term P3: wff; term P4: wff; term P5: wff;
+        \\axiom two (a b: wff): $ a $ > $ b $ > $ T $;
+        \\axiom one: $ T $;
+        \\theorem t: $ P0 $ > $ P1 $ > $ P2 $ > $ P3 $ > $ P4 $ > $ P5 $ > $ T $;
+    ;
+    const proof_src =
+        \\t
+        \\------
+        \\l1: $ T $ by exact?
+    ;
+    for ([_]usize{ 1, 4, 100 }) |max_results| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        var counters = types.SearchCounters{};
+        var suggestions = try suggestionsAtNeedle(&arena, mm0_src, proof_src, "exact?", .{
+            .counters = &counters,
+            .max_results = max_results,
+        });
+        defer suggestions.deinit();
+        try std.testing.expectEqual(@min(max_results, 37), suggestions.items.len);
+        try std.testing.expectEqual(suggestions.items.len, counters.full_try_candidate_calls);
+        try std.testing.expectEqualStrings("two [#1, #1]", suggestions.items[0].replacement);
+    }
+}
+
 test "an open goal's rule probe stops at the call's work budget" {
     const mm0_src =
         \\delimiter $ ( ) $;
