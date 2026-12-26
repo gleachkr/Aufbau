@@ -30,6 +30,8 @@ pub const InlineExpectedRef = struct {
     bindings: []const ?ExprId,
     expected: ?ExprId,
     query: ExprId,
+    /// Whether `query` holds an unknown: of this step, or of one above it
+    /// that its own goal left open.
     has_placeholder: bool,
 
     pub fn deinit(self: *InlineExpectedRef) void {
@@ -192,14 +194,12 @@ fn expectedRefForApplication(
         rule.hyps[child_index],
         bindings,
     );
-    var has_placeholder = false;
     const query = try instantiateTemplateQuery(
         context.allocator,
         theorem,
         rule.hyps[child_index],
         rule.args,
         bindings,
-        &has_placeholder,
     );
     return .{
         .allocator = context.allocator,
@@ -208,7 +208,7 @@ fn expectedRefForApplication(
         .bindings = bindings,
         .expected = instantiated orelse probe.expected_refs[child_index],
         .query = query,
-        .has_placeholder = has_placeholder,
+        .has_placeholder = theorem.containsMetaLeaf(query),
     };
 }
 
@@ -218,7 +218,6 @@ fn instantiateTemplateQuery(
     template: TemplateExpr,
     args: []const ParseRecovery.ArgInfo,
     bindings: []const ?ExprId,
-    has_placeholder: *bool,
 ) !ExprId {
     const query_bindings = try allocator.dupe(?ExprId, bindings);
     defer allocator.free(query_bindings);
@@ -227,7 +226,6 @@ fn instantiateTemplateQuery(
         template,
         args,
         query_bindings,
-        has_placeholder,
     );
 }
 
@@ -236,7 +234,6 @@ fn instantiateTemplateQueryInner(
     template: TemplateExpr,
     args: []const ParseRecovery.ArgInfo,
     bindings: []?ExprId,
-    has_placeholder: *bool,
 ) !ExprId {
     return switch (template) {
         .binder => |idx| blk: {
@@ -247,7 +244,6 @@ fn instantiateTemplateQueryInner(
             // The query is a goal to match, so an unknown is a hole.
             const placeholder = try theorem.addMetaPlaceholderResolved(args[idx].sort_name);
             bindings[idx] = placeholder;
-            has_placeholder.* = true;
             break :blk placeholder;
         },
         .app => |app| blk: {
@@ -262,7 +258,6 @@ fn instantiateTemplateQueryInner(
                     arg,
                     args,
                     bindings,
-                    has_placeholder,
                 );
             }
             break :blk try theorem.interner.internAppOwned(

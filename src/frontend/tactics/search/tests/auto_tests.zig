@@ -2,6 +2,7 @@ const helpers = @import("../../../tactic/tests/helpers.zig");
 const search_helpers = @import("./helpers.zig");
 const std = helpers.std;
 const search_tactic = search_helpers.search_tactic;
+const expectOffers = search_helpers.expectOffers;
 const types = helpers.types;
 const def_match = helpers.def_match;
 const acui = helpers.acui;
@@ -295,6 +296,34 @@ test "auto leaves an open slot to exact when its line holds another marker" {
     defer suggestions.deinit();
 
     try std.testing.expectEqual(@as(usize, 0), suggestions.items.len);
+}
+
+const inherited_unknown_mm0 =
+    \\delimiter $ ( ) $;
+    \\provable sort wff;
+    \\term Q: wff;
+    \\sort obj;
+    \\term c: obj; term d: obj;
+    \\term F (a: obj): wff;
+    \\term G (a: obj): wff;
+    \\term H (a: obj): wff;
+    \\axiom cut (a: obj): $ G a $ > $ Q $;
+    \\axiom both (a: obj): $ F a $ > $ H a $ > $ G a $;
+    \\axiom fd: $ F d $;
+    \\axiom hc: $ H c $;
+    \\axiom hd: $ H d $;
+    \\theorem t: $ Q $;
+    \\
+;
+
+test "auto and exact search a slot with its line when a step above leaves its goal open" {
+    // `both` adds no unknown to the goal `H ?a`, but `?a` is `cut`'s, and
+    // `fd` beside the slot fixes it. `hc` proves the slot alone.
+    const wanted: []const []const u8 = &.{"cut [both [fd [], hd []]]"};
+    try expectOffers(inherited_unknown_mm0, "t\n---\nl1: $ Q $ by cut [both [fd [], auto?]]", "auto?", .{
+        .generate = .{ .enabled = true },
+    }, wanted);
+    try expectOffers(inherited_unknown_mm0, "t\n---\nl1: $ Q $ by cut [both [fd [], exact?]]", "exact?", .{}, wanted);
 }
 
 const hidden_slot_mm0 =
