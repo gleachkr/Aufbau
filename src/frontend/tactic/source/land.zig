@@ -8,7 +8,9 @@
 //! application (`Fragment.whole_line`). A fragment that fails is dropped.
 //! `by` is then trimmed to the bindings the checker cannot infer
 //! (`trim.zig`), and the fragment rendered as the edit's text. The
-//! bindings of a new line are left as the tactic gave them.
+//! bindings of a new line are left as the tactic gave them. When the
+//! marker's line has holes, the whole proof is checked with the edit made
+//! (`proof_fit.zig`).
 
 const std = @import("std");
 const timer = @import("../timer.zig");
@@ -18,7 +20,6 @@ const candidate_mod = @import("../candidate.zig");
 const report_mod = @import("./report.zig");
 const trim_mod = @import("./trim.zig");
 const proof_fit = @import("./proof_fit.zig");
-const keptInProof = proof_fit.keptInProof;
 const ProofScript = @import("../../proof_script.zig");
 const RuleApplication = ProofScript.RuleApplication;
 const Ref = ProofScript.Ref;
@@ -27,6 +28,7 @@ const CheckedIr = @import("../../checked_ir.zig");
 const Diag = @import("../../diag.zig");
 const text_util = @import("../../text_util.zig");
 const ViewTrace = @import("../../view_trace.zig");
+const MM0Parser = @import("../../parse_recovery.zig").MM0Parser;
 const Check = @import("../../compiler/check.zig");
 const TheoremContext = @import("../../expr.zig").TheoremContext;
 const CompilerContext = @import("../../compiler/context.zig").CompilerContext;
@@ -73,12 +75,6 @@ pub fn land(site: *Site, outcome: tactic.Outcome) !SourceSuggestions {
         .target_span = site.match_span,
         .cost = outcome.cost,
         .line_searched = outcome.line_searched,
-    };
-    // A goal with holes was searched as its own line; a line that shares
-    // one, by name or by citing this line, may need it otherwise. Asked
-    // of what is offered, which trimming may have changed.
-    if (result.items.len != 0) if (restOf(site)) |fit| {
-        result.items = try keptInProof(fit, result.items);
     };
     result.cost.untrimmed = stats.untrimmed;
     result.cost.trim_ns = stats.ns;
@@ -301,7 +297,7 @@ fn offer(site: *Site, landing: SuggestionSite, fragment: tactic.Fragment) !?Sour
     }
 
     const where = landing.forFragment(fragment);
-    const by: Ref = if (try callingLine(site, fragment)) |line| by: {
+    const trimmed: Ref = if (try callingLine(site, fragment)) |line| by: {
         // Its calls run, as they will where the edit puts them. Its bindings
         // stay as they are: to find those it can do without, they would run
         // for each.
@@ -314,8 +310,25 @@ fn offer(site: *Site, landing: SuggestionSite, fragment: tactic.Fragment) !?Sour
             .hyp, .line => fragment.by,
         };
     };
+    const short = try edit(site, fragment, text.items, trimmed);
+    // A line with holes was searched alone; another that shares one, by
+    // name or by citing this line, may need it otherwise.
+    const fit = restOf(site) orelse return short;
+    if (try fit.keeps(short.replace_span, short.replacement)) return short;
+    // Trimming, too, asks only the line, which can do without a binding
+    // that says what one of its holes is.
+    const full = try edit(site, fragment, text.items, fragment.by);
+    if (std.mem.eql(u8, full.replacement, short.replacement)) return null;
+    return if (try fit.keeps(full.replace_span, full.replacement)) full else null;
+}
+
+/// The edit that puts `by` in the marker's place, or its line's whole
+/// application (`Fragment.whole_line`), and `lines`, the text of the
+/// fragment's lines, in front of the marker's.
+fn edit(site: *Site, fragment: tactic.Fragment, lines: []const u8, by: Ref) !SourceSuggestion {
+    const work = site.work;
     var replacement: std.ArrayListUnmanaged(u8) = .empty;
-    if (where.path.len == 0) {
+    if (site.path.len == 0 or fragment.whole_line) {
         // `validatesRef` admits only an application here.
         try renderApplication(work, &replacement, by.application);
     } else {
@@ -337,6 +350,8 @@ fn offer(site: *Site, landing: SuggestionSite, fragment: tactic.Fragment) !?Sour
     };
     // The lines go in front of the marker's line, which is otherwise kept
     // as written.
+    var text: std.ArrayListUnmanaged(u8) = .empty;
+    try text.appendSlice(work, lines);
     try text.appendSlice(work, site.proof_src[site.line.span.start..replaced.start]);
     try text.appendSlice(work, replacement.items);
     try text.appendSlice(work, site.proof_src[replaced.end..site.line.span.end]);
@@ -400,15 +415,14 @@ pub const Trial = struct {
 };
 
 /// For a tactic whose search can go on past a proof it finds: whether the
-/// rest of the marker's proof still checks with that proof in place. A
-/// line whose statement has holes shares them with the lines that cite it
-/// or name the same unknowns, which the line's own check does not see.
+/// marker's proof still checks with that proof in place. A line with holes
+/// shares them with the lines that cite it or name the same unknowns, which
+/// the line's own check does not see.
 pub const Fitting = struct {
     site: *Site,
     fit: *proof_fit.Fit,
 
-    /// Null when no other line can need the marker's line otherwise
-    /// (`restOf`).
+    /// Null when the check of the marker's line decides alone (`restOf`).
     pub fn init(site: *Site) ?Fitting {
         return .{ .site = site, .fit = restOf(site) orelse return null };
     }
@@ -429,12 +443,16 @@ pub const Fitting = struct {
     }
 };
 
-/// The check of the rest of the proof of `site`'s marker (`Site.rest`),
-/// made when first asked for. Null when no other line can need the
-/// marker's line otherwise: its statement has no hole, or it is its
-/// proof's only line.
+/// The check of the whole proof of `site`'s marker (`Site.rest`), made when
+/// first asked for. Null when the check of the marker's line decides alone,
+/// as the line is written without holes. That check fills each hole by
+/// itself, so it sees no name that takes two values, be it on one line, and
+/// holds no binding to the shape it is written in. Nor is a hole's value
+/// from the pre-pass (`LineWalk.solveUnknowns`) sure: with the rule found in
+/// the marker's place, that has one more equation to go by.
 fn restOf(site: *Site) ?*proof_fit.Fit {
-    if (site.line_goal != .holey or site.block.lines.len < 2) return null;
+    const parser = site.context.parser;
+    if (!writesHole(parser, site.line.assertion.text) and !bindsHole(parser, site.line.application)) return null;
     if (site.rest == null) site.rest = .{
         .allocator = site.work,
         .point = site.point,
@@ -443,6 +461,27 @@ fn restOf(site: *Site) ?*proof_fit.Fit {
         .block = site.block,
     };
     return &site.rest.?;
+}
+
+/// Whether `math` is written with a hole.
+fn writesHole(parser: *const MM0Parser, math: []const u8) bool {
+    var tokens: text_util.MathTokenCursor = .{
+        .src = math,
+        .left_delims = parser.core.left_delims,
+        .right_delims = parser.core.right_delims,
+    };
+    return while (tokens.next()) |token| {
+        if (parser.isRegisteredHoleToken(token.text)) break true;
+    } else false;
+}
+
+/// Whether a binding in `application` is written with a hole.
+fn bindsHole(parser: *const MM0Parser, application: RuleApplication) bool {
+    for (application.arg_bindings) |binding| if (writesHole(parser, binding.formula.text)) return true;
+    return for (application.refs) |ref| switch (ref) {
+        .application => |child| if (bindsHole(parser, child)) break true,
+        .hyp, .line => {},
+    } else false;
 }
 
 /// `text` with each run of white space as one space.

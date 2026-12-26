@@ -16,6 +16,7 @@ const CompilerContext = @import("../compiler/context.zig").CompilerContext;
 const CheckedIr = @import("../checked_ir.zig");
 const CheckedLines = CheckedIr.CheckedLines;
 const Inference = @import("../compiler/inference.zig");
+const Unknowns = @import("../compiler/check.zig").Unknowns;
 const Holes = @import("../compiler/holes.zig");
 const DiagnosticSink = @import("../compiler/diagnostic_sink.zig").DiagnosticSink;
 const Analyze = @import("../compiler/pipeline/analyze.zig");
@@ -109,6 +110,7 @@ pub fn searchContext(
     checked: *CheckedLines,
     diag_scratch: *CompilerDiag.Scratch,
     rule_unify_cache: *Inference.RuleUnifyCache,
+    unknowns: ?*Unknowns,
 ) Context {
     return .{
         .allocator = allocator,
@@ -126,6 +128,7 @@ pub fn searchContext(
         .checked = checked,
         .diag_scratch = diag_scratch,
         .rule_unify_cache = rule_unify_cache,
+        .unknowns = unknowns,
         .available_rule_count = fixture.available_rule_count,
     };
 }

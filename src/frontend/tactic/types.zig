@@ -89,6 +89,9 @@ pub const Context = struct {
     checked: *CheckedLines,
     diag_scratch: *CompilerDiag.Scratch,
     rule_unify_cache: *Inference.RuleUnifyCache,
+    /// The walk's named unknowns, as the checker reads them in explicit
+    /// bindings.
+    unknowns: ?*Check.Unknowns,
     available_rule_count: usize,
 
     /// Build the trusted checker's `RuleApplyContext` from this search context.
@@ -116,6 +119,7 @@ pub const Context = struct {
             .checked = checked,
             .diag_scratch = self.diag_scratch,
             .rule_unify_cache = self.rule_unify_cache,
+            .unknowns = self.unknowns,
         };
     }
 };

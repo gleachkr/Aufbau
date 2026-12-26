@@ -51,6 +51,7 @@ pub const ApplicationLine = @import("./check/types.zig").ApplicationLine;
 pub const RuleApplyContext = @import("./check/types.zig").RuleApplyContext;
 pub const applyRuleApplication = @import("./check/apply.zig").applyRuleApplication;
 pub const probeRuleConclusion = @import("./check/apply.zig").probeRuleConclusion;
+pub const Unknowns = @import("./check/unknowns.zig").Unknowns;
 pub const probeExpectedRefsForApplication = @import("./check/apply.zig").probeExpectedRefsForApplication;
 pub const buildTheoremVarMap = @import("./check/types.zig").buildTheoremVarMap;
 pub const cloneNameExprMap = @import("./check/types.zig").cloneNameExprMap;

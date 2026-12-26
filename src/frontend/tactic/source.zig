@@ -163,6 +163,7 @@ pub fn suggestionsAtSourceOffset(
         &walk.checked,
         &walk.diag_scratch,
         &walk.rule_unify_cache,
+        &walk.unknowns,
     );
     const line_goal = try boundGoal(&walk, try parseGoal(
         &fixture,

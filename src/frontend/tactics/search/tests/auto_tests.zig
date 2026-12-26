@@ -465,6 +465,29 @@ test "auto passes over a proof that fills a hole as a later line cannot take" {
     try std.testing.expectEqual(@as(usize, 6), counters.rest_check_lines);
 }
 
+test "auto passes over a proof that gives a name two values on its own line" {
+    // The search takes the two `?a` of `inner`'s only line for two holes,
+    // and proves it with `q` and `r` for them.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const work = arena.allocator();
+    const mm0_src = try readProofCase(work, "pass_unknown_bag_same_line", "mm0");
+    const line = "$ G , ?a , q , ?a ⊢ r $ by ";
+    const proof_src = try std.mem.replaceOwned(
+        u8,
+        work,
+        try readProofCase(work, "pass_unknown_bag_same_line", "auf"),
+        line ++ "same [#1]",
+        line ++ "auto?",
+    );
+    var suggestions = try suggestionsAtNeedle(&arena, mm0_src, proof_src, "auto?", .{
+        .generate = .{ .enabled = true },
+    });
+    defer suggestions.deinit();
+
+    try expectOffered(suggestions.items, &.{"alone [#1]"});
+}
+
 test "auto checks a proof among others whose line fails already" {
     // As above, but `bad` fails whatever proves `l2`, and other proofs
     // stand before and after.
@@ -503,6 +526,21 @@ test "auto checks a proof among others whose line fails already" {
 
     try expectOffered(suggestions.items, &.{"rq (G := $ ∅ $)"});
     try std.testing.expectEqual(@as(usize, 8), counters.rest_check_lines);
+}
+
+test "exact keeps the bindings that say what a hole of the line is" {
+    // Before a rule stands there, `_s` can only be the theorem's statement.
+    // With `ax` alone it could be `Q ⊢ Q` too, so its bindings stay.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const sort = "strict provable sort wff;";
+    const mm0_src = try std.mem.replaceOwned(u8, arena.allocator(), bag_context_rules, sort, "--| @hole _s\n" ++ sort);
+    const with_theorem = try std.mem.concat(arena.allocator(), u8, &.{ mm0_src, "\ntheorem t: $ R , Q ⊢ Q $;\n" });
+    const proof_src = "t\n---\nl1: $ _s $ by exact?";
+    var suggestions = try suggestionsAtNeedle(&arena, with_theorem, proof_src, "exact?", .{});
+    defer suggestions.deinit();
+
+    try expectOffered(suggestions.items, &.{"ax (G := $ R $, p := $ Q $)"});
 }
 
 test "auto lets a line's context hole hold a variable its rule's context may depend on" {

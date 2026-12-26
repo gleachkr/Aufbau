@@ -78,6 +78,13 @@ This file records notable user-facing changes to Aufbau. The project follows
   the next edit of a proof showed it before.
 - In the editor component, the cells of an `<aufbau-theory>` that has left
   the page still resolve the imports of its theory.
+- `exact?`, `auto?` and `ref?` offer only proofs that check in the whole
+  proof when their line has a hole. They could offer one that gave a named
+  unknown two values on one line or in explicit bindings, or one of another
+  statement for a last line such as `$ _ $`, and they did not read a value
+  earlier lines give the `?x` of `mp (a := $ ?x $) [exact?, #2]`. Where the
+  first reference that fits a slot does not fit the proof, they now go on to
+  the next.
 
 ## [0.0.22] - 2026-12-22
 

@@ -238,8 +238,7 @@ fn prove(
     own.labels.base = &walk.labels;
     own.fact_indexes.base = &walk.fact_indexes;
     own.fact_indexes.first = walk.factCount();
-    // Read only: a tactic's lines have no holes.
-    own.unknowns = walk.unknowns;
+    own.unknowns = try walk.unknowns.fork(work);
     own.theorem_vars = try walk.theorem_vars.cloneWithAllocator(work);
     own.fork_of = walk;
     own.found_lines = walk.found_lines;
@@ -256,6 +255,7 @@ fn prove(
         &own.checked,
         &own.diag_scratch,
         &own.rule_unify_cache,
+        &own.unknowns,
     );
     const line_goal: Goal = switch (assertion) {
         .concrete => |expr| .{ .concrete = expr },

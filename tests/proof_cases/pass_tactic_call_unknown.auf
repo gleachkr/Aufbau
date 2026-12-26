@@ -4,3 +4,20 @@ in_a_binding
 ------------
 l1: $ ?x /\ a $ by an_i [#3, #3]
 l2: $ b $ by mp (a := $ ?x $) [auto!, auto!]
+
+by_exact
+--------
+l1: $ ?x /\ a $ by an_i [#3, #3]
+l2: $ b $ by mp (a := $ ?x $) [exact!, exact!]
+
+-- `?x` is named only in the bindings of one line, and `_w` holds what it
+-- stands in to a shape: the first reference that fits the slot does not do.
+twice
+-----
+l1: $ c $ by two (a := $ ?x $, b := $ ?x $) [#2, exact!, #3]
+l2: $ c $ by two (a := $ ?y $, b := $ ?y $) [#2, auto!, l1]
+
+shape
+-----
+l1: $ c $ by two (a := $ _w -> _w $) [exact!, #1, #3]
+l2: $ c $ by two (a := $ _w -> _w $) [auto!, #1, l1]

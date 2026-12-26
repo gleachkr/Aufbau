@@ -180,6 +180,7 @@ pub fn probeSearchLine(
         checked,
         diag_scratch,
         rule_unify_cache,
+        null,
     );
     return candidate_mod.probe(
         compiler,
@@ -213,6 +214,7 @@ pub fn commitSearchLine(
         checked,
         diag_scratch,
         rule_unify_cache,
+        null,
     );
     return candidate_mod.commit(
         compiler,
@@ -280,6 +282,7 @@ pub const ContextHarness = struct {
             &self.checked,
             &self.diag_scratch,
             &self.cache,
+            null,
         );
     }
 };

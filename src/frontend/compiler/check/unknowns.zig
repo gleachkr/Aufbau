@@ -94,6 +94,21 @@ pub const Unknowns = struct {
         self.* = undefined;
     }
 
+    /// What is known now, for a walk that starts from this one's state in a
+    /// fork of its theorem. The names it binds, and what it writes, are its
+    /// own.
+    pub fn fork(self: *const Unknowns, allocator: std.mem.Allocator) !Unknowns {
+        var out = self.*;
+        out.bound = try self.bound.clone(allocator);
+        out.var_surfaces = .empty;
+        out.var_surfaces_seen = 0;
+        out.theorem = null;
+        out.written = .empty;
+        out.line_forms = .empty;
+        out.line_holes = .empty;
+        return out;
+    }
+
     pub const Known = struct {
         value: ExprId,
         /// False while `value` still holds placeholders.

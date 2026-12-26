@@ -1,11 +1,12 @@
 //! Keeping a found proof only when the rest of its proof still checks with
 //! it in place.
 //!
-//! A goal with holes is searched as its own line, and the proof found fills
-//! the holes as that line needs. Another line may need them otherwise: one
-//! that names the same unknown, or one that cites this line and so takes
-//! its statement, holes and all. The search sees neither, so a proof it
-//! finds can give a hole a value that breaks the other line. Checked here
+//! A line with holes, in its statement or in a binding, is searched alone,
+//! and the proof found fills the holes as that line needs. Another line may
+//! need them otherwise: one that names the same unknown, or one that cites
+//! this line and so takes its statement, holes and all. So may the line
+//! itself, when it names an unknown twice. The search sees none of this, so
+//! a proof it finds can give a hole a value that breaks the proof. Checked here
 //! in the whole proof, such a proof is dropped. A tactic whose search can
 //! go on past a proof asks as it finds each (`land.Fitting`), so the next
 //! one gets its turn.
@@ -18,7 +19,6 @@ const ProofBlock = ProofScript.ProofBlock;
 const Analyze = @import("../../compiler/pipeline/analyze.zig");
 const DiagnosticSink = @import("../../compiler/diagnostic_sink.zig").DiagnosticSink;
 const Diagnostic = @import("../../diag.zig").Diagnostic;
-const SourceSuggestion = @import("../types.zig").SourceSuggestion;
 
 /// Whether an edit keeps `block`, a block of `proof_src`, checking: with
 /// it made, no line fails that checks without it, or that fails without it
@@ -73,17 +73,6 @@ pub const Fit = struct {
         return true;
     }
 };
-
-/// The suggestions of `items` that keep `fit`'s block checking. The
-/// result is allocated with `fit.allocator`.
-pub fn keptInProof(fit: *Fit, items: []const SourceSuggestion) ![]const SourceSuggestion {
-    var kept: std.ArrayListUnmanaged(SourceSuggestion) = .empty;
-    for (items) |item| {
-        if (!try fit.keeps(item.replace_span, item.replacement)) continue;
-        try kept.append(fit.allocator, item);
-    }
-    return kept.items;
-}
 
 /// The failures of `block` of `proof_src`, checked with search placeholders
 /// admitted as the analysis admits them: each failed line's diagnostic but

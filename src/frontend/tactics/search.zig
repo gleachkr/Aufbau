@@ -195,8 +195,7 @@ pub fn runSearch(
     defer budget.deinit();
 
     var fragments: std.ArrayListUnmanaged(tactic.Fragment) = .empty;
-    // A proof for a line whose statement has holes must suit the lines
-    // that share them too.
+    // A proof for a line with holes must suit all that shares them.
     var fitting = land.Fitting.init(site);
     var fits: Fits = .{ .fitting = if (fitting) |*made| made else null };
     if (site.path.len != 0) {
@@ -346,7 +345,7 @@ fn inlineFragments(
         return;
     };
     const max_results = site.maxResults();
-    try appendDirectRefs(site, session, budget, call.counters, expected, max_results, fragments);
+    try appendDirectRefs(site, session, budget, call.counters, expected, max_results, fits.fitting, fragments);
     if (mode == .ref or fragments.items.len >= max_results) return;
     if (whole and !is_auto and try lineFragments(site, session, budget, mode, call, fits, fragments)) return;
 
@@ -523,6 +522,7 @@ fn appendDirectRefs(
     counters: *types.SearchCounters,
     expected: InlineExpectedRef,
     max_results: usize,
+    fitting: ?*land.Fitting,
     fragments: *std.ArrayListUnmanaged(tactic.Fragment),
 ) !void {
     const work = site.work;
@@ -556,6 +556,12 @@ fn appendDirectRefs(
             site.theorem,
             site.theorem_vars,
         )) continue;
+        if (fitting) |made| {
+            const checks = made.site.block.lines.len;
+            counters.rest_check_lines += checks;
+            if (budget.get()) |search| search.spendCandidates(checks) catch return;
+            if (!try made.admits(ref, false)) continue;
+        }
         try fragments.append(work, .{ .by = ref });
     }
 }

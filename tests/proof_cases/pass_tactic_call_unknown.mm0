@@ -1,4 +1,5 @@
 delimiter $ ( ) $;
+--| @hole _w
 --| @unknown ?
 provable sort wff;
 term imp (a b: wff): wff; infixr imp: $->$ prec 25;
@@ -6,5 +7,9 @@ term an (a b: wff): wff; infixl an: $/\$ prec 30;
 
 axiom mp (a b: wff): $ a -> b $ > $ a $ > $ b $;
 axiom an_i (a b: wff): $ a $ > $ b $ > $ a /\ b $;
+axiom two (a b c: wff): $ a $ > $ b $ > $ c $ > $ c $;
 
 theorem in_a_binding (a b c: wff): $ c -> b $ > $ a -> b $ > $ a $ > $ b $;
+theorem by_exact (a b c: wff): $ c -> b $ > $ a -> b $ > $ a $ > $ b $;
+theorem twice (a b c: wff): $ a $ > $ b $ > $ c $ > $ c $;
+theorem shape (a b c: wff): $ a $ > $ a -> b $ > $ c $ > $ c $;
