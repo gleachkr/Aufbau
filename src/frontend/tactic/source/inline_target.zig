@@ -143,15 +143,7 @@ fn expectedRefForApplication(
     const bindings = try context.allocator.dupe(?ExprId, probe.bindings);
     errdefer context.allocator.free(bindings);
     if (goal.concreteOrHint()) |line_expr| {
-        if (!theorem.matchTemplate(rule.concl, line_expr, bindings)) {
-            extractHypPartialBindings(
-                context,
-                theorem,
-                rule.concl,
-                line_expr,
-                bindings,
-            );
-        }
+        try bindFrom(context, theorem, rule.concl, line_expr, bindings);
     }
     for (application.refs, 0..) |sibling, idx| {
         if (idx == child_index or idx >= rule.hyps.len) continue;
@@ -160,15 +152,7 @@ fn expectedRefForApplication(
             theorem,
             sibling,
         ) catch continue;
-        if (!theorem.matchTemplate(rule.hyps[idx], expr, bindings)) {
-            extractHypPartialBindings(
-                context,
-                theorem,
-                rule.hyps[idx],
-                expr,
-                bindings,
-            );
-        }
+        try bindFrom(context, theorem, rule.hyps[idx], expr, bindings);
     }
     for (bindings, 0..) |*binding, idx| {
         if (binding.* == null and idx < probe.contextual_bindings.len) {
@@ -210,6 +194,26 @@ fn expectedRefForApplication(
         .query = query,
         .has_placeholder = theorem.containsMetaLeaf(query),
     };
+}
+
+/// Add to `bindings` what `expr`, an instance of `template`, says of the
+/// rule's binders. A match that fails is undone before the parts are read:
+/// it goes by position, and in a context the order of the members is no
+/// sign of which binder holds which.
+fn bindFrom(
+    context: *const Context,
+    theorem: *TheoremContext,
+    template: TemplateExpr,
+    expr: ExprId,
+    bindings: []?ExprId,
+) !void {
+    const matched = try context.allocator.dupe(?ExprId, bindings);
+    defer context.allocator.free(matched);
+    if (theorem.matchTemplate(template, expr, matched)) {
+        @memcpy(bindings, matched);
+        return;
+    }
+    extractHypPartialBindings(context, theorem, template, expr, bindings);
 }
 
 fn instantiateTemplateQuery(

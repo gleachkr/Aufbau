@@ -1365,6 +1365,33 @@ test "ref? as a line's whole proof searches nothing" {
 // `side`'s conclusion splits its context three ways, and its second premise
 // asks only for some `q ∧ q` in the second share: a side condition, met by
 // any such proof in a part of the line's context.
+const swap_left_mm0 = bag_context_rules ++
+    \\axiom ax (G: ctx) (p: wff): $ G , p ⊢ p $;
+    \\axiom and_left (G: ctx) (p q r: wff): $ G , p , q ⊢ r $ > $ G , (p ∧ q) ⊢ r $;
+    \\theorem t: $ Q ∧ Q , R ⊢ R $;
+    \\theorem u: $ R , Q ∧ Q ⊢ R $;
+    \\
+;
+
+test "exact fills a slot whatever the order of the context above it" {
+    // `and_left`'s `G , (p ∧ q)` meets `Q ∧ Q , R` with the members the
+    // other way round. Read by position, `G` would lack `R`.
+    try expectOffers(
+        swap_left_mm0,
+        "t\n---\nl1: $ Q ∧ Q , R ⊢ R $ by and_left [exact?]",
+        "exact?",
+        .{},
+        &.{"and_left [ax []]"},
+    );
+    try expectOffers(
+        swap_left_mm0,
+        "t\n---\nl1: $ Q ∧ Q , R ⊢ R $ by and_left [ax []]\n\nu\n---\nl1: $ R , Q ∧ Q ⊢ R $ by and_left [exact?]",
+        "exact?",
+        .{},
+        &.{"ax []"},
+    );
+}
+
 const split_side_mm0 = bag_context_rules ++
     \\axiom side (G H K: ctx) (p q: wff):
     \\  $ G ⊢ p $ > $ H ⊢ q ∧ q $ > $ G , H , K ⊢ p $;
