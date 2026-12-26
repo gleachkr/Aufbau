@@ -31,8 +31,32 @@ pub const Type = enum(c_int) {
     _,
 };
 
-/// `lua_Debug`: about a call on the stack. Nothing here reads it.
-pub const Debug = extern struct { bytes: [256]u8 align(16) };
+/// `lua_Debug`: about a call on the stack.
+pub const Debug = extern struct {
+    event: c_int,
+    /// What the function goes by where it is called, null when that is not
+    /// known, and what kind of name it is (`local`, `global`, ..).
+    name: ?[*:0]const u8,
+    name_what: [*:0]const u8,
+    what: [*:0]const u8,
+    /// The chunk's name, with a `=` in front.
+    source: [*:0]const u8,
+    source_len: usize,
+    /// Where the call has come to; -1 in a function that is not a script's.
+    line: c_int,
+    line_defined: c_int,
+    last_line_defined: c_int,
+    upvalues: u8,
+    params: u8,
+    is_vararg: u8,
+    /// Not 0 when its caller gave its own place on the stack away: `return
+    /// f(x)`.
+    is_tail_call: u8,
+    first_transferred: c_ushort,
+    transferred: c_ushort,
+    short_source: [60]u8,
+    call: ?*anyopaque,
+};
 
 pub const ok = 0;
 pub const error_memory = 4;
@@ -54,6 +78,8 @@ pub extern fn lua_pcallk(
 pub extern fn lua_error(*State) c_int;
 /// 0 when there is no such level.
 pub extern fn lua_getstack(*State, level: c_int, *Debug) c_int;
+/// Fill in the fields the letters of `what` stand for.
+pub extern fn lua_getinfo(*State, what: [*:0]const u8, *Debug) c_int;
 
 pub extern fn lua_gettop(*State) c_int;
 pub extern fn lua_settop(*State, c_int) void;

@@ -74,6 +74,8 @@ pub const Prepared = struct {
 
 /// The bytes a run may hold in Lua.
 pub const max_memory = 128 * 1024 * 1024;
+/// Of the calls an error came out of, how many are shown.
+const max_shown_calls = 10;
 /// Lua instructions between two charges for them.
 const work_interval = 1000;
 /// What a call of a host function costs, in instructions.
@@ -187,6 +189,10 @@ pub const Host = struct {
 
     lua: *State = undefined,
     message: []const u8 = "",
+    /// The calls the error that ends the run came out of, the last first.
+    calls: std.ArrayListUnmanaged(Call) = .empty,
+    /// There were more than `max_shown_calls`.
+    more_calls: bool = false,
     end: ?End = null,
     /// An error of the host itself.
     fault: ?anyerror = null,
@@ -226,6 +232,23 @@ pub const Host = struct {
         line: ?usize = null,
         message: []const u8,
     };
+
+    /// A call of a script's function that an error came out of.
+    const Call = struct {
+        /// The function's name where it is called, if it has one there.
+        name: ?[]const u8,
+        defined: Line,
+        /// Where it was called. After a tail call that is not on the stack
+        /// any more, and this is where the last call before it was made.
+        from: Line,
+        tail: bool,
+
+        fn same(self: Call, other: Call) bool {
+            return std.meta.eql(self.defined, other.defined) and std.meta.eql(self.from, other.from) and
+                self.tail == other.tail;
+        }
+    };
+    const Line = struct { chunk: usize, line: usize };
 
     /// Compile `scripts` and run them, for the names of the tactics they
     /// define and for `prepared`, whose memory is from `keeper`.
@@ -324,6 +347,33 @@ pub const Host = struct {
         // A script can raise any text.
         if (chunk >= self.chunks or line == 0) return null;
         return .{ .chunk = chunk, .line = line, .message = std.mem.trimStart(u8, parts.rest(), " ") };
+    }
+
+    /// `message`, of an error in the scripts `files`, with the calls that led
+    /// to it, a line for each.
+    pub fn withCalls(self: *const Host, message: []const u8, files: []const Script) ![]const u8 {
+        var out: std.ArrayListUnmanaged(u8) = .empty;
+        try out.appendSlice(self.work, message);
+        const calls = self.calls.items;
+        var at: usize = 0;
+        while (at < calls.len) {
+            const each = calls[at];
+            // A function that calls itself is shown once.
+            const first = at;
+            while (at < calls.len and calls[at].same(each)) at += 1;
+            if (each.name) |name|
+                try out.print(self.work, "\n    in {s}, ", .{name})
+            else
+                try out.print(self.work, "\n    in the function at {s}:{d}, ", .{ files[each.defined.chunk].label, each.defined.line });
+            try out.print(self.work, "{s} {s}:{d}", .{
+                if (each.tail) "reached from" else "called at",
+                files[each.from.chunk].label,
+                each.from.line,
+            });
+            if (at - first > 1) try out.print(self.work, " ({d} times)", .{at - first});
+        }
+        if (self.more_calls) try out.appendSlice(self.work, "\n    ..");
+        return out.items;
     }
 
     /// What the tactic printed, or as much of its end as is shown.
@@ -938,6 +988,11 @@ fn explain(l: *State) callconv(.c) c_int {
         self.fault = err;
         return 1;
     };
+    // The error of an index's function comes here twice, first from there.
+    if (self.calls.items.len == 0) recordCalls(self) catch |err| {
+        self.fault = err;
+        return 1;
+    };
     c.lua_settop(l, 0);
     if (self.placeOf(message) == null) {
         var call: c.Debug = undefined;
@@ -951,6 +1006,37 @@ fn explain(l: *State) callconv(.c) c_int {
     c.pushString(l, message);
     c.lua_concat(l, c.lua_gettop(l));
     return 1;
+}
+
+/// Note the calls of the scripts' functions that are under way, for
+/// `withCalls`, but for the first: that is the host's.
+fn recordCalls(self: *Host) !void {
+    const l = self.lua;
+    var call: c.Debug = undefined;
+    var inner: ?Host.Call = null;
+    var level: c_int = 1;
+    while (c.lua_getstack(l, level, &call) != 0) : (level += 1) {
+        _ = c.lua_getinfo(l, "nSlt", &call);
+        if (call.line <= 0) continue;
+        const chunk = std.fmt.parseInt(usize, std.mem.span(call.source)[1..], 10) catch unreachable;
+        const here: Host.Line = .{ .chunk = chunk, .line = @intCast(call.line) };
+        if (inner) |*known| {
+            if (self.calls.items.len == max_shown_calls) {
+                self.more_calls = true;
+                return;
+            }
+            known.from = here;
+            try self.calls.append(self.work, known.*);
+        }
+        // A metamethod has the name of its event, which is not the script's.
+        const named = !std.mem.eql(u8, std.mem.span(call.name_what), "metamethod");
+        inner = .{
+            .name = if (call.name) |name| if (named) try self.work.dupe(u8, std.mem.span(name)) else null else null,
+            .defined = .{ .chunk = chunk, .line = @intCast(call.line_defined) },
+            .from = undefined,
+            .tail = call.is_tail_call != 0,
+        };
+    }
 }
 
 /// The error at 1 as a message.

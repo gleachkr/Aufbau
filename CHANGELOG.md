@@ -29,10 +29,10 @@ This file records notable user-facing changes to Aufbau. The project follows
   `annotation(rule, "simp")`. What a call may do is limited (`work:`, in
   millions of Lua instructions, and `budget:`, in seconds, for all it tries),
   so a script that never ends does not stop the editor. An error in a script is
-  reported with its line, and one in the proof it returns with the line of that
-  proof. What a tactic prints is shown when it fails, or always with `abc
-  --debug tactics`. After an edit the editor runs again only the tactic calls,
-  `auto!` among them, that the edit affects.
+  reported with its line and the calls that led to it, and one in the proof it
+  returns with the line of that proof. What a tactic prints is shown when it
+  fails, or always with `abc --debug tactics`. After an edit the editor runs
+  again only the tactic calls, `auto!` among them, that the edit affects.
 
 ### Changed
 

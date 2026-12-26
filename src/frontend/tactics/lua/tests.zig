@@ -210,12 +210,12 @@ test "an index has the lines a tactic states while its calls run, and no longer"
 test "what an index refuses" {
     try tactics.require("lua");
     const cases = [_][2][]const u8{
-        .{ "local x = fact_index(function(s) return s.hed end)", "t.lua:1: a term has no field hed" },
+        .{ "local x = fact_index(function(s) return s.hed end)", "t.lua:1: a term has no field hed\n    in the function at t.lua:1, called at t.lua:2" },
         .{ "local x = fact_index(function(s) return {} end)", "t.lua:2: a table is no key of an index" },
-        .{ "local x = fact_index(function(s) return term.an(s, s) end)", "t.lua:1: the function of an index can only read what it is given" },
-        .{ "local x = fact_index(function(s) while true do end end)", "t.lua:1: the function of an index does too much work" },
+        .{ "local x = fact_index(function(s) return term.an(s, s) end)", "t.lua:1: the function of an index can only read what it is given\n    in the function at t.lua:1, called at t.lua:2" },
+        .{ "local x = fact_index(function(s) while true do end end)", "t.lua:1: the function of an index does too much work\n    in the function at t.lua:1, called at t.lua:2" },
         .{ "local x = rule_index(function(n, s) return s end)", "t.lua:2: the key of a rule is a string or an integer, not a term" },
-        .{ "local x = fact_index(function(s) local t = (\"x\"):rep(9) end)", "t.lua:1: attempt to call a nil value (method 'rep')" },
+        .{ "local x = fact_index(function(s) local t = (\"x\"):rep(9) end)", "t.lua:1: attempt to call a nil value (method 'rep')\n    in the function at t.lua:1, called at t.lua:2" },
         .{ "local x = fact_index(function(s) local t = tostring(s) while true do t = t .. t end end)", "t.lua:2: the function of an index does too much work" },
     };
     for (cases) |case| {
@@ -485,7 +485,7 @@ test "an error in a script is reported with its place" {
     try expectBroken("table.concat { {} }", "t.lua:2: invalid value (table) at index 1 in table for 'concat'");
     try expectBroken("table.insert(1, 1)", "t.lua:2: bad argument #1 to 'insert' (table expected, got number)");
     try expectBroken("table.insert(setmetatable({}, { __len = function() return 1e9 end }), 1, 1)", "t.lua:2: table.insert takes no table with a __len");
-    try expectBroken("local f f = function() return 1 + f() end f()", "t.lua:2: stack overflow");
+    try expectBroken("local f f = function() return 1 + f() end f()", "t.lua:2: stack overflow\n    in f, called at t.lua:2 (10 times)\n    ..");
     // Raised outside the script's own functions, or with no level.
     try expectBroken("return tostring(setmetatable({}, { __tostring = fail }))", "t.lua:2: the reason is a table, not a string");
     try expectBroken("table.sort { goal, goal[1] }", "t.lua:2: attempt to compare two term values");
@@ -493,6 +493,50 @@ test "an error in a script is reported with its place" {
     try expectBroken("error(\"why\", 0)", "t.lua:2: why");
     try expectBroken("error {}", "t.lua:2: an error that is a table, not a message");
     try expectBroken("local p = call.t {} p[1] = p return p", "the proof nests more than 200 steps; give some a line of their own with have");
+}
+
+test "an error in a script is reported with the calls that led to it" {
+    try tactics.require("lua");
+    // The last ones, when there are many.
+    const both = "\n    in even, called at t.lua:5\n    in odd, called at t.lua:3";
+    try expectBroken(
+        \\local even, odd
+        \\function even(n) return 1 + odd(n) end
+        \\function odd(n)
+        \\  return 1 + even(n)
+        \\end
+        \\even(1)
+    ,
+        "t.lua:3: stack overflow" ++ both ++ both ++ both ++ both ++ both ++ "\n    ..",
+    );
+    try expectBroken(
+        \\local M = {}
+        \\function M.field(f) f() end
+        \\function M:method() M.field(function() error "why" end) end
+        \\local function tail() return M:method() end
+        \\tail()
+    ,
+        \\t.lua:4: why
+        \\    in f, called at t.lua:3
+        \\    in field, called at t.lua:4
+        \\    in the function at t.lua:4, reached from t.lua:6
+    );
+    // Through a function that is not the script's, or a metamethod.
+    try expectBroken(
+        \\table.sort({ 2, 1 }, function(a, b) return a.x < b.x end)
+    ,
+        \\t.lua:2: attempt to index a number value (local 'a')
+        \\    in the function at t.lua:2, called at t.lua:2
+    );
+    try expectBroken(
+        \\local t = setmetatable({}, { __index = function(t, k)
+        \\  error(k)
+        \\end })
+        \\local x = t.key
+    ,
+        \\t.lua:3: key
+        \\    in the function at t.lua:2, called at t.lua:5
+    );
 }
 
 test "scripts cannot read files, compile code, catch errors or see addresses" {
@@ -949,7 +993,7 @@ test "scripts that do not load" {
         .{ .files = &.{
             .{ .label = "a.lua", .text = "function f() error \"no\" end" },
             .{ .label = "b.lua", .text = "f()" },
-        }, .why = "a.lua:1: no" },
+        }, .why = "a.lua:1: no\n    in f, called at b.lua:1" },
     }) |case| {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena.deinit();
@@ -1057,8 +1101,8 @@ test "what reading an annotation refuses" {
     try expectBroken("annotation(\"nothing\", \"auto\")", "t.lua:2: there is no rule nothing here");
     try expectBroken("annotations \"intro\"", "t.lua:2: annotations are declared outside the tactics");
     const cases = [_][2][]const u8{
-        .{ "local x = rule_index(function(n) return annotation(\"mp\", \"congr\") end)", "t.lua:1: the function of an index can only read what it is given" },
-        .{ "local x = fact_index(function(s) return annotation(\"mp\", \"congr\") end)", "t.lua:1: the function of an index can only read what it is given" },
+        .{ "local x = rule_index(function(n) return annotation(\"mp\", \"congr\") end)", "t.lua:1: the function of an index can only read what it is given\n    in the function at t.lua:1, called at t.lua:2" },
+        .{ "local x = fact_index(function(s) return annotation(\"mp\", \"congr\") end)", "t.lua:1: the function of an index can only read what it is given\n    in the function at t.lua:1, called at t.lua:2" },
     };
     for (cases) |case| {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

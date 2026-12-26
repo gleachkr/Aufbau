@@ -82,7 +82,7 @@ pub const Scripts = struct {
             .broken => |place| return .{ .broken = .{
                 .script = place.chunk orelse host.running,
                 .line = place.line,
-                .message = try arena.dupe(u8, place.message),
+                .message = try arena.dupe(u8, try host.withCalls(place.message, kept_files)),
             } },
             .stopped => |stop| switch (stop) {
                 .work => "it does too much work outside its tactics",
@@ -186,14 +186,13 @@ fn run(ctx: ?*anyopaque, site: *tactic.Site) anyerror!tactic.Outcome {
         },
         .miss => return .{ .detail = try withOutput(&host, null) },
         .failed => |why| return .{ .detail = try withOutput(&host, why) },
-        .broken => |place| return .{ .broken = try withOutput(&host, if (place.chunk) |chunk|
-            try std.fmt.allocPrint(site.work, "{s}:{d}: {s}", .{
-                scripts.files[chunk].label,
-                place.line.?,
-                place.message,
-            })
-        else
-            place.message) },
+        .broken => |place| {
+            const message = try host.withCalls(place.message, scripts.files);
+            return .{ .broken = try withOutput(&host, if (place.chunk) |chunk|
+                try std.fmt.allocPrint(site.work, "{s}:{d}: {s}", .{ scripts.files[chunk].label, place.line.?, message })
+            else
+                message) };
+        },
         .stopped => |stop| return .{
             .miss = .budget_exhausted,
             .detail = try withOutput(&host, switch (stop) {
