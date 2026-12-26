@@ -60,44 +60,6 @@ const NameExprMap = @import("./types.zig").NameExprMap;
 const getDiagnostic = @import("./types.zig").getDiagnostic;
 const restoreDiagnostic = @import("./types.zig").restoreDiagnostic;
 
-pub fn checkedRangeOwnsRefs(
-    lines: []const CheckedLine,
-    refs: []const CheckedRef,
-) bool {
-    for (lines) |checked_line| {
-        switch (checked_line.data) {
-            .rule => |rule| {
-                if (rule.refs.ptr == refs.ptr and
-                    rule.refs.len == refs.len)
-                {
-                    return true;
-                }
-            },
-            .transport, .sorry => {},
-        }
-    }
-    return false;
-}
-
-pub fn checkedRangeOwnsBindings(
-    lines: []const CheckedLine,
-    bindings: []const ExprId,
-) bool {
-    for (lines) |checked_line| {
-        switch (checked_line.data) {
-            .rule => |rule| {
-                if (rule.bindings.ptr == bindings.ptr and
-                    rule.bindings.len == bindings.len)
-                {
-                    return true;
-                }
-            },
-            .transport, .sorry => {},
-        }
-    }
-    return false;
-}
-
 pub fn ensureConcreteCheckedIrRange(
     self: *CompilerContext,
     env: *const GlobalEnv,

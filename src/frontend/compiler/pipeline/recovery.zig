@@ -2,6 +2,9 @@ const std = @import("std");
 const GlobalEnv = @import("../../env.zig").GlobalEnv;
 const RewriteRegistry = @import("../../rewrite_registry.zig").RewriteRegistry;
 const MM0Parser = @import("../../parse_recovery.zig").MM0Parser;
+const TermStmt = @import("../../parse_recovery.zig").TermStmt;
+const ArgInfo = @import("../../parse_recovery.zig").ArgInfo;
+const SurfaceExpr = @import("../../surface_expr.zig");
 const TheoryStateModule = @import("../theory_state.zig");
 const TheoryState = TheoryStateModule.TheoryState;
 const CompilerContext = @import("../context.zig").CompilerContext;
@@ -78,12 +81,12 @@ pub const TermRecoverySnapshot = struct {
     pub fn discardTerm(
         self: TermRecoverySnapshot,
         env: *GlobalEnv,
-        name: []const u8,
+        stmt: TermStmt,
     ) !void {
         if (env.terms.items.len > self.term_count) {
-            env.invalidateLastTerm(name);
+            env.invalidateLastTerm(stmt.name);
         } else {
-            try env.appendInvalidTerm(name);
+            try env.appendInvalidTerm(stmt.name, stmt.args);
         }
     }
 };
@@ -142,14 +145,17 @@ pub fn discardFailedLocalTerm(
     parser_term_count: usize,
     name: []const u8,
 ) !void {
-    if (parser.core.terms.items.len <= parser_term_count) return;
-    while (env.terms.items.len + 1 < parser.core.terms.items.len) {
-        try env.appendInvalidTerm(name);
-    }
-    if (env.terms.items.len < parser.core.terms.items.len) {
-        try env.appendInvalidTerm(name);
-    } else {
-        env.invalidateLastTerm(name);
+    const terms = parser.core.terms.items;
+    if (terms.len <= parser_term_count) return;
+    if (env.terms.items.len == terms.len) return env.invalidateLastTerm(name);
+    for (terms[env.terms.items.len..]) |term| {
+        const args = try env.allocator.alloc(ArgInfo, term.args.len);
+        for (term.args, args) |arg, *out| out.* = .{
+            .sort_name = SurfaceExpr.parserSortName(parser, arg.sort),
+            .bound = arg.bound,
+            .deps = arg.deps,
+        };
+        try env.appendInvalidTerm(name, args);
     }
 }
 

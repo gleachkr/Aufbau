@@ -820,7 +820,7 @@ fn analyzeTermStatement(
         if (filled == null) {
             warnings.restore(self);
             snapshot.restore(&state.theory);
-            try snapshot.discardTerm(&state.theory.env, term_stmt.name);
+            try snapshot.discardTerm(&state.theory.env, term_stmt);
             try state.invalid_terms.put(term_stmt.name, {});
             recordPrimaryStatementFailure(self, stmt, error.InvalidTerm);
             return;
@@ -832,7 +832,7 @@ fn analyzeTermStatement(
     if (!Common.termDependenciesAvailable(&state.theory.env, actual_stmt)) {
         warnings.restore(self);
         snapshot.restore(&state.theory);
-        try snapshot.discardTerm(&state.theory.env, actual_stmt.name);
+        try snapshot.discardTerm(&state.theory.env, actual_stmt);
         try state.invalid_terms.put(actual_stmt.name, {});
         return;
     }
@@ -848,7 +848,7 @@ fn analyzeTermStatement(
     ) catch |err| {
         warnings.restore(self);
         snapshot.restore(&state.theory);
-        try snapshot.discardTerm(&state.theory.env, actual_stmt.name);
+        try snapshot.discardTerm(&state.theory.env, actual_stmt);
         try state.invalid_terms.put(actual_stmt.name, {});
         recordPrimaryStatementFailure(self, stmt, err);
         return;
@@ -866,7 +866,7 @@ fn analyzeTermStatement(
     ) catch |err| {
         warnings.restore(self);
         snapshot.restore(&state.theory);
-        try snapshot.discardTerm(&state.theory.env, actual_stmt.name);
+        try snapshot.discardTerm(&state.theory.env, actual_stmt);
         try state.invalid_terms.put(actual_stmt.name, {});
         recordPrimaryStatementFailure(self, stmt, err);
     };

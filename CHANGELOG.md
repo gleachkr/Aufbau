@@ -85,6 +85,10 @@ This file records notable user-facing changes to Aufbau. The project follows
   earlier lines give the `?x` of `mp (a := $ ?x $) [exact?, #2]`. Where the
   first reference that fits a slot does not fit the proof, they now go on to
   the next.
+- Two crashes: on a proof whose lines have holes and use a term the theory
+  declares wrongly (with a malformed `@acui`, say), and on listing the rules
+  that fit a goal, where a rule's conclusion had to be rewritten to the goal
+  and no annotation allows it.
 
 ## [0.0.22] - 2026-12-22
 

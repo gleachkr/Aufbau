@@ -120,11 +120,11 @@ pub const GlobalEnv = struct {
         try self.term_names.put(stmt.name, term_id);
     }
 
-    pub fn appendInvalidTerm(self: *GlobalEnv, name: []const u8) !void {
+    pub fn appendInvalidTerm(self: *GlobalEnv, name: []const u8, args: []const ArgInfo) !void {
         // Reserve the parser-assigned term id, but do not expose the name in
         // `term_names`. Later parsed expressions may still mention this id,
         // and recovery code will reject those references via `available`.
-        try self.terms.append(self.allocator, invalidTermDecl(name));
+        try self.terms.append(self.allocator, invalidTermDecl(name, args));
     }
 
     pub fn invalidateLastTerm(self: *GlobalEnv, name: []const u8) void {
@@ -133,7 +133,8 @@ pub const GlobalEnv = struct {
         // Keep the slot so parser term ids remain stable, but replace the
         // declaration with an unavailable placeholder so semantic lookups do
         // not treat the broken term as part of the surviving environment.
-        self.terms.items[self.terms.items.len - 1] = invalidTermDecl(name);
+        const last = &self.terms.items[self.terms.items.len - 1];
+        last.* = invalidTermDecl(name, last.args);
     }
 
     /// The definition `term_id` names, when it has a body to unfold.
@@ -418,12 +419,14 @@ pub const GlobalEnv = struct {
     }
 };
 
-fn invalidTermDecl(name: []const u8) TermDecl {
+fn invalidTermDecl(name: []const u8, args: []const ArgInfo) TermDecl {
     // This sentinel is intentionally minimal. It exists only to occupy the
     // parser's term-id slot after recovery has discarded the declaration.
+    // It keeps the arguments, as proof lines that use the term still parse,
+    // and whoever walks them reads its arguments beside these.
     return .{
         .name = name,
-        .args = &.{},
+        .args = args,
         .arg_names = &.{},
         .dummy_args = &.{},
         .dummy_names = &.{},

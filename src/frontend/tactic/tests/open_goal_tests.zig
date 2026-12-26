@@ -1204,3 +1204,17 @@ test "a rule whose dependency violation @freshen repairs is offered" {
     const bare = try actionsAt(&arena, mm0, "t\n---\nl1: $ A. a P a -> A. a P b $ by ?\n", "by ?");
     try expectTitles(bare.items, &.{ "Apply gen [#1]", "Apply mp [l1_1, l1_2]", "Admit with sorry!" });
 }
+
+test "a rule whose conclusion the goal's relation cannot carry over is passed over" {
+    // `ax` concludes `?h1` with an empty context, which would have to be
+    // rewritten away, but the theory cannot rewrite inside a sequent. The
+    // attempt fails with a line for `ax` already written.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mm0_src = try helpers.readProofCase(arena.allocator(), "fail_missing_transport", "mm0");
+    const proof_src = "ipm\n---\nl1: $ ?h1 ⊢ ?h1 $ by ?\n";
+    const suggestions = try actionsAt(&arena, mm0_src, proof_src, "by ?");
+    for (suggestions.items) |item| {
+        try std.testing.expect(std.mem.indexOf(u8, item.title, "Apply ax") == null);
+    }
+}

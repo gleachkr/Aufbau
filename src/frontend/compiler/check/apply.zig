@@ -70,8 +70,6 @@ const LineGoal = @import("./types.zig").LineGoal;
 const ApplicationDiagnosticContext = @import("./types.zig").ApplicationDiagnosticContext;
 const ApplicationLine = @import("./types.zig").ApplicationLine;
 const RuleApplyContext = @import("./types.zig").RuleApplyContext;
-const checkedRangeOwnsRefs = @import("./checked_range.zig").checkedRangeOwnsRefs;
-const checkedRangeOwnsBindings = @import("./checked_range.zig").checkedRangeOwnsBindings;
 const resolveLineAssertionForBindings = @import("./bindings.zig").resolveLineAssertionForBindings;
 const inferCandidateOptionalBindings = @import("./bindings.zig").inferCandidateOptionalBindings;
 const validateOptionalBindingsForProbe = @import("./bindings.zig").validateOptionalBindingsForProbe;
@@ -916,30 +914,14 @@ noinline fn finishCandidate(
             )) return error.ConclusionMismatch;
             filled_bindings_owned = false;
         } else {
-            const conclusion_mark = checked.len();
-            _ = (Matching.tryBuildConclusionLine(
+            _ = try Matching.tryBuildConclusionLine(
                 probe_conversion,
                 candidate.displayed_conclusion,
                 candidate.raw_conclusion,
                 rule_id,
                 filled_bindings,
                 refs,
-            ) catch |err| {
-                if (checkedRangeOwnsRefs(checked.since(conclusion_mark), refs)) {
-                    refs_owned.* = false;
-                }
-                if (checkedRangeOwnsBindings(
-                    checked.since(conclusion_mark),
-                    filled_bindings,
-                )) {
-                    filled_bindings_owned = false;
-                }
-                CheckedIr.rollbackToMark(allocator, checked, conclusion_mark);
-                return err;
-            }) orelse {
-                CheckedIr.rollbackToMark(allocator, checked, conclusion_mark);
-                return error.ConclusionMismatch;
-            };
+            ) orelse return error.ConclusionMismatch;
             refs_owned.* = false;
             filled_bindings_owned = false;
         }
@@ -1193,7 +1175,6 @@ noinline fn finishCandidate(
         );
     }
 
-    const concl_checked_mark = checked.len();
     const concl_mark = diag_scratch.mark();
     const line_idx = (Matching.tryBuildConclusionLine(
         conversion,
@@ -1203,9 +1184,6 @@ noinline fn finishCandidate(
         candidate.resolved_bindings,
         refs,
     ) catch |err| {
-        if (checkedRangeOwnsRefs(checked.since(concl_checked_mark), refs)) {
-            refs_owned.* = false;
-        }
         if (self.setProofScratchDiagnosticIfPresent(
             diag_scratch,
             concl_mark,

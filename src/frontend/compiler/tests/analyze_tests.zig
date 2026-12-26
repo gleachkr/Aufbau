@@ -401,6 +401,39 @@ test "compiler analyze with proof recovers after failing lemma blocks" {
     try std.testing.expectEqualStrings("target", diags[1].theorem_name.?);
 }
 
+test "compiler analyze reads lines with holes that use a rejected term" {
+    // The term is not registered, but the line still parses with it, and
+    // the pass over the proof's unknowns reads its arguments.
+    const theory =
+        \\delimiter $ ( ) $;
+        \\--| @hole _w
+        \\--| @unknown ?
+        \\provable sort wff;
+        \\axiom ax (a: wff): $ a $;
+        \\
+    ;
+    const theorem = "theorem t {x: wff} (a: wff): $ a $;\n";
+    const annotation = "--| @acui a b c d e f\n";
+    const proof =
+        \\t
+        \\---
+        \\l1: $ both x ?y $ by ax
+        \\l2: $ a $ by ax
+    ;
+    for ([_][2][]const u8{
+        .{ theory ++ annotation ++ "term both {a: wff} (b: wff): wff;\n" ++ theorem, proof },
+        .{ theory ++ theorem, annotation ++ "def both {a: wff} (b: wff): wff = $ b $\n\n" ++ proof },
+        // Its value depends on `x`, which its type does not say.
+        .{ theory ++ theorem, "def both {x: wff} (b: wff): wff = $ x $\n\n" ++ proof },
+    }) |case| {
+        var compiler = Compiler.initWithProof(std.testing.allocator, case[0], case[1]);
+        try compiler.analyze();
+        const diags = compiler.primaryDiagnostics();
+        try std.testing.expect(diags.len != 0);
+        try std.testing.expectEqualStrings("both", diags[0].name orelse diags[0].theorem_name.?);
+    }
+}
+
 test "compiler analyze drops a failed lemma's partial annotations" {
     // `bad` registers its @rewrite before its @view fails. The rewrite must
     // not survive under the freed rule id, which `next` takes over, or `t`

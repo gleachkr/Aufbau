@@ -87,13 +87,17 @@ pub const Source = union(enum) {
 /// applications into `have`; normalizing both sides to a common target;
 /// normalizing `have` and unfolding to `want`; unfolding `have` to the
 /// normal form of `want`. A failed rung's lines are rolled back, and a rung
-/// that throws hands over to the next.
+/// that throws hands over to the next. The bindings and refs of a rule in
+/// `source` go to its line; on an error or null nothing is appended, and
+/// they are still the caller's.
 pub fn convertTo(
     ctx: ConversionContext,
     source: Source,
     have: ExprId,
     want: ExprId,
 ) !?CheckedRef {
+    const start = ctx.checked.len();
+    errdefer rollBack(ctx, source, start);
     if (have == want) return try materialize(ctx, source, have);
 
     if (try Inference.canConvertTransparent(
@@ -149,16 +153,32 @@ pub fn convertTo(
                 ctx.scratch.discard(rung_scratch);
             }
         }
-        CheckedIr.rollbackToMark(ctx.allocator, ctx.checked, mark);
+        rollBack(ctx, source, mark);
     }
     if (first_err) |err| return err;
     if (ctx.scratch.holdsSince(rungs_scratch, error.DepViolation)) return error.DepViolation;
     return null;
 }
 
+/// Drops the lines from `mark` on, and frees what they hold but for the
+/// bindings and refs of `source`.
+fn rollBack(ctx: ConversionContext, source: Source, mark: usize) void {
+    for (ctx.checked.since(mark)) |line| {
+        switch (source) {
+            .rule => |app| switch (line.data) {
+                .rule => |rule| if (rule.bindings.ptr == app.bindings.ptr and rule.refs.ptr == app.refs.ptr) continue,
+                .transport, .sorry => {},
+            },
+            .ref => {},
+        }
+        CheckedIr.deinitLine(ctx.allocator, line);
+    }
+    ctx.checked.shrink(mark);
+}
+
 /// Appends a rule application whose rule derives `derived`, converted to
 /// the conclusion the line states. Returns the index of the line proving
-/// `stated`, or null with nothing appended.
+/// `stated`, or null; `bindings` and `refs` are kept as `convertTo` says.
 pub fn tryBuildConclusionLine(
     ctx: ConversionContext,
     stated: ExprId,
