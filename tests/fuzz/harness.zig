@@ -183,7 +183,7 @@ pub const Seed = struct {
     mm0: []const u8,
     /// Empty when the case has no proof file.
     auf: []const u8,
-    /// The scripts of the case and what it imports.
+    /// The scripts of the case and what it imports (`withoutSearch`).
     scripts: []const Tactics.Script,
     /// The tactics it can call, those of its scripts among them.
     tactics: *const mm0.CompilerSupport.Search.tactic.Registry,
@@ -237,6 +237,13 @@ pub fn compiledSeed(all: []const Seed, index: usize) !?[]const u8 {
     };
 }
 
+/// `script` with one step of search wherever it calls `auto`. A tactic that
+/// tries `auto` on each case of a damaged proof spends a whole budget each
+/// time, and the editor may run it again after every edit.
+fn withoutSearch(arena: std.mem.Allocator, script: []const u8) ![]const u8 {
+    return std.mem.replaceOwned(u8, arena, script, "call.auto", "call.exact");
+}
+
 /// Every case under tests/proof_cases that joins, sorted by stem so a
 /// saved input picks the same seed on every machine. Lives in `arena`.
 fn loadSeeds(arena: std.mem.Allocator) ![]const Seed {
@@ -252,12 +259,14 @@ fn loadSeeds(arena: std.mem.Allocator) ![]const Seed {
         var failure: ?mm0.Imports.LoadFailure = null;
         // The fail_import_* / fail_include_* cases do not join; skip them.
         const pair = mm0.Imports.loadPair(io, arena, path, null, &failure) catch continue;
+        const scripts = try arena.dupe(Tactics.Script, pair.scripts);
+        for (scripts) |*script| script.text = try withoutSearch(arena, script.text);
         try out.append(arena, .{
             .stem = stem,
             .mm0 = pair.mm0.text,
             .auf = if (pair.proof) |proof| proof.text else "",
-            .scripts = pair.scripts,
-            .tactics = &(try Tactics.ofTheory(arena, pair.scripts)).registry,
+            .scripts = scripts,
+            .tactics = &(try Tactics.ofTheory(arena, scripts)).registry,
         });
     }
     std.mem.sort(Seed, out.items, {}, struct {

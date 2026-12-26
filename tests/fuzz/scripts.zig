@@ -61,15 +61,15 @@ fn fail(name: []const u8, comptime format: []const u8, args: anytype) noreturn {
     @panic("script oracle failed");
 }
 
-/// The seeds with a script, but for those that call `auto!`: it is the
-/// scripts that are to take the time.
+/// The seeds with a script, but for those whose proofs call `auto!`: it is
+/// the scripts that are to take the time.
 var scripted: std.ArrayList(harness.Seed) = .empty;
 
 // Each call may do 100 million steps of Lua, and a case has some ten.
 test "fuzz tactic scripts" {
     try Tactics.require("lua");
     if (scripted.items.len == 0) for (try harness.seeds()) |seed| {
-        if (seed.scripts.len == 0 or std.mem.indexOf(u8, seed.scripts[0].text, "auto") != null) continue;
+        if (seed.scripts.len == 0 or std.mem.find(u8, seed.auf, "auto!") != null) continue;
         try scripted.append(std.heap.page_allocator, seed);
     };
     const seeds: []const harness.Seed = scripted.items;

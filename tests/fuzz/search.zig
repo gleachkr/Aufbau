@@ -10,7 +10,10 @@
 //! on a line where a marker found none, or in a whole proof that names an
 //! unknown) must give a file that compiles and verifies.
 //! Steps on lines with holes are left alone: a search there may fill the
-//! holes differently, which breaks the lines that rely on them.
+//! holes differently, which breaks the lines that rely on them. So are
+//! proofs that name an unknown and call a tactic (`auto!`): a found proof
+//! must suit the lines that share the name, but their calls are not run to
+//! see, and one may fail with the value it gives.
 const std = @import("std");
 const mm0 = @import("mm0");
 const harness = @import("harness.zig");
@@ -158,6 +161,10 @@ fn proofSteps(arena: std.mem.Allocator, mm0_src: []const u8, auf: []const u8) ![
             const named = for (block.lines) |line| {
                 if (mentionsAny(line.assertion.text, unknowns) or bindsAny(line.application, unknowns)) break true;
             } else false;
+            const calls = for (block.lines) |line| {
+                if (callsTactic(line.application)) break true;
+            } else false;
+            if (named and calls) continue;
             for (block.lines) |line| {
                 if (mentionsAny(line.assertion.text, holes)) continue;
                 try collect(arena, &steps, if (named) block.span.start else line.span.start, line.application);
@@ -176,6 +183,16 @@ fn bindsAny(application: ProofScript.RuleApplication, tokens: []const []const u8
     }
     for (application.refs) |ref| switch (ref) {
         .application => |child| if (bindsAny(child, tokens)) return true,
+        .hyp, .line => {},
+    };
+    return false;
+}
+
+/// Whether `application` or one of its inline sub-proofs is a tactic call.
+fn callsTactic(application: ProofScript.RuleApplication) bool {
+    if (ProofScript.isTacticCallName(application.rule_name)) return true;
+    for (application.refs) |ref| switch (ref) {
+        .application => |child| if (callsTactic(child)) return true,
         .hyp, .line => {},
     };
     return false;

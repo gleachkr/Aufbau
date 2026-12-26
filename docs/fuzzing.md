@@ -29,7 +29,9 @@ named in `tests/fuzz/shapes.zig` fix them.
 
 The targets that edit proof cases seed from every case under
 `tests/proof_cases/` that joins, with `import`s and `include`s already
-joined into single texts, and with the tactics of its Lua script.
+joined into single texts, and with the tactics of its Lua script, in which
+`call.exact` stands for `call.auto`: a tactic that searches for each case of
+a damaged proof would take all the time.
 
 ## Running
 
