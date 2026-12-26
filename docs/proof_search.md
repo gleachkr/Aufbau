@@ -374,6 +374,8 @@ member but `Q`. `exact?` proposes only proofs in such a context, such as
 of the slot's shape in a context the line has no room for, is never tried.
 The references that fill such a slot come first, for the slot alone; a
 proof by a rule replaces the line's whole application, as `auto?`'s does.
+Each way to fill the slots, by its rules and references, is proposed once,
+though the steps around them may check with several choices of bindings.
 
 A line is searched whole only when its open slots all hold the same marker.
 With another marker or a `?` on the line, or a binding that has a hole, an

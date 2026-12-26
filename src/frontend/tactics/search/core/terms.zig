@@ -23,11 +23,11 @@
 //! also allow the rest to keep a member the template already claims, which
 //! the core does not try yet. A bag with several rest binders (shares)
 //! leaves them unbound and reports the split (`split`) for the prover to
-//! settle. A node facing a share the prover leaves open (`shareMembers`,
-//! without a set law) matches as a bag against the members the share may
-//! hold, and each unbound rest binder of the node becomes a fresh wvar in
-//! the share's value, a part of the context the prover settles with the
-//! shares (`growShare`). Two bags holding wvars unify member by member
+//! settle. A node facing a share the prover leaves open (`shareMembers`)
+//! matches as a bag against the members the share may hold, and each
+//! unbound rest binder of the node becomes a fresh wvar in the share's
+//! value, a part of the context the prover settles with the shares
+//! (`growShare`). Two bags holding wvars unify member by member
 //! (`pairBags`); an unbound wvar of the bag's own sort, such as a share,
 //! stands for a part of the bag and takes the other bag's members nothing
 //! else pairs with. A sequence matches in order instead: a template member
@@ -1894,8 +1894,9 @@ fn Matcher(comptime Sink: type) type {
             defer self.terms.allocator.free(state.goal);
             // A node of rest binders alone (`t_weak`'s `g , d`) would only
             // split the open share into open parts: the share already
-            // stands for any part of the bag.
-            if (state.template.len != 0 or state.rests == 0) try self.bag(state, next);
+            // stands for any part of the bag. The premises of a step the
+            // line writes may each need a part of their own.
+            if (state.template.len != 0 or state.rests == 0 or self.sink.dividesShares()) try self.bag(state, next);
             return true;
         }
 

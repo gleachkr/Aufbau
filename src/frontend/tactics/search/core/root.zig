@@ -256,7 +256,7 @@ pub fn run(request: Request) !Result {
         c.core_nodes += prover.stats.nodes;
         c.core_bridges_skipped += prover.stats.bridges_skipped;
         // A collected proof goes on as a rejected one does, but is none.
-        c.core_rejects += prover.stats.rejects - close_out.collected;
+        c.core_rejects += prover.stats.rejects - prover.stats.collected;
     };
 
     // The proofs of one step first: the commitment to a safe rule, or the
@@ -983,17 +983,14 @@ const CloseOut = struct {
     /// Names of the wvars left unbound, by wvar index, during one render.
     names: std.AutoHashMapUnmanaged(u32, ExprId) = .empty,
     found: ?RuleApplication = null,
-    /// Close-outs that went to `Request.collect`: the proofs it took, and
-    /// later routes to them.
-    collected: usize = 0,
 
-    fn tryRoot(ctx: *anyopaque, record: *const Node) prover_mod.Error!bool {
+    fn tryRoot(ctx: *anyopaque, record: *const Node) prover_mod.Error!prover_mod.Verdict {
         const self: *CloseOut = @ptrCast(@alignCast(ctx));
         // A pool fact that states the goal is no proof line; a derived
         // fact that does is proved by the fact's recipe.
         switch (record.step) {
             .rule => {},
-            .ref => |ref| if (ref != .application) return false,
+            .ref => |ref| if (ref != .application) return .rejected,
         }
         const request = self.request;
         var local = ArenaAllocator.init(request.scratch);
@@ -1006,18 +1003,17 @@ const CloseOut = struct {
         defer self.names.clearAndFree(request.scratch);
         const mark = self.wvars.mark();
         defer self.wvars.rollback(mark);
-        if (!try self.nameEigens(&namer, root)) return false;
+        if (!try self.nameEigens(&namer, root)) return .rejected;
         const application = switch (root.step) {
-            .rule => (try self.render(&namer, root)) orelse return false,
+            .rule => (try self.render(&namer, root)) orelse return .rejected,
             .ref => |ref| ref.application,
         };
         if (request.collect) |list| {
             if (request.budget) |budget| try budget.spendCandidate();
-            self.collected += 1;
             // Another route to a proof already collected is no other proof.
-            for (list.items) |known| if (sameApplication(known, application, .text)) return false;
+            for (list.items) |known| if (sameApplication(known, application, .text)) return .collected;
             try list.append(request.out, application);
-            return false;
+            return .collected;
         }
         if (request.counters) |c| c.full_try_candidate_calls += 1;
         if (request.budget) |budget| try budget.spendCandidate();
@@ -1036,16 +1032,16 @@ const CloseOut = struct {
             // The proof nests too deep for the checker: the run stops as
             // at its own nesting guard (`types.SearchGuards.nesting`).
             error.CheckStackExhausted => return error.SearchNestingExhausted,
-            else => return false,
+            else => return .rejected,
         };
         attempt.deinit();
         if (request.accept) |accept| {
             if (request.counters) |c| c.rest_check_lines += accept.checks;
             if (request.budget) |budget| try budget.spendCandidates(accept.checks);
-            if (!try accept.func(accept.ctx, application)) return false;
+            if (!try accept.func(accept.ctx, application)) return .rejected;
         }
         self.found = application;
-        return true;
+        return .accepted;
     }
 
     /// `node`'s proof with bound names (`wvars.zig`) for the hidden

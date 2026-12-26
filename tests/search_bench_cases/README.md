@@ -115,7 +115,7 @@ for f in tests/search_bench_cases/pelletier/*.mm0; do
 done
 ```
 
-Problem 36 and `halting_1` are missed within the default work budget.
+`halting_1` is missed within the default work budget.
 
 Of the rest, 58, 61 and 63–65 are equational, and test `conversion?`
 (`src/frontend/tactics/conversion/tests/pelletier_tests.zig`). The others need

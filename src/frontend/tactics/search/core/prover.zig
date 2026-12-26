@@ -28,7 +28,10 @@
 //! share may hold, and the node's rest binders become fresh wvars in the
 //! share's value. Such a wvar is a part of the context like a share
 //! (`openParts`) and takes what the others leave. Members are counted
-//! then: no two shares hold one copy of a member.
+//! then: no two shares hold one copy of a member. A step the line itself
+//! writes (`Planned`) sees its shares open under a set law too, and may
+//! divide one between its premises: it is no guess, as the premises, which
+//! the line writes as well, say what each part holds.
 //!
 //! A conclusion node the match postponed with binders it left unbound
 //! (`Terms.postponed`) is checked once the premises are proved and have
@@ -177,6 +180,13 @@
 //! remembers of a goal says nothing of one proved to plan, so such a goal
 //! reads and writes no memo, and it is no goal of the path: a hole may
 //! state it again.
+//!
+//! A search that collects proofs to a plan (`exact?`'s) is after the ways to
+//! fill the holes, and one proof of the line for each is enough: the line's
+//! own steps often check with many bindings, and those of each multiply. So
+//! once a proof is collected, the choices made since the last hole was
+//! filled are dropped (`finish`), and when a later one fills the holes with
+//! the same rules and references, it goes no further (`proceed`).
 
 const std = @import("std");
 const ExprId = @import("../../../expr.zig").ExprId;
@@ -274,18 +284,31 @@ pub const Seeder = struct {
 /// of the fact's.
 const Copy = struct { expr: ExprId, vars: []const ExprId };
 
+/// What becomes of a finished proof.
+pub const Verdict = enum {
+    /// It ends the search.
+    accepted,
+    /// It does not check.
+    rejected,
+    /// It is one of the proofs asked for: the search goes on for others.
+    collected,
+};
+
 /// Called once the agenda is empty, with the root of the finished proof
-/// record; true when the checker accepts the proof.
+/// record.
 pub const CloseOut = struct {
     ctx: *anyopaque,
-    tryFn: *const fn (ctx: *anyopaque, root: *const Node) Error!bool,
+    tryFn: *const fn (ctx: *anyopaque, root: *const Node) Error!Verdict,
 };
 
 pub const Stats = struct {
     /// Goals expanded (memo hits and path repeats excluded).
     nodes: usize = 0,
-    /// Finished proofs the checker rejected at close-out.
+    /// Finished proofs that did not end the search.
     rejects: usize = 0,
+    /// Those among them that were collected, or fill a plan's holes as one
+    /// that was.
+    collected: usize = 0,
     /// Bridges not tried at a goal: no fact there fits a premise.
     bridges_skipped: usize = 0,
 };
@@ -335,6 +358,8 @@ const Goal = struct {
     /// What the line says of the goal's proof; null for a hole, and for
     /// every goal of a search without a plan.
     plan: ?*const Plan = null,
+    /// The hole the goal is, in a search with a plan.
+    hole: ?*const Plan = null,
     /// For the major premise of a case split, and a case tried before the
     /// split is taken (`Prover.takeCases`): only facts, closers and bridges
     /// close it.
@@ -896,6 +921,8 @@ pub const Prover = struct {
     /// Per bridge rule and fact set: whether some fact might close each of
     /// the rule's premises, its binders all open (`bridgeMayClose`).
     bridge_open: std.AutoHashMapUnmanaged(BridgeKey, bool) = .empty,
+    /// How the proofs collected fill the holes of the plan (`fillKey`).
+    fills: std.StringHashMapUnmanaged(void) = .empty,
     /// `sameStatement`'s scratch.
     same_names: Terms.SameNames = .{},
 
@@ -973,6 +1000,7 @@ pub const Prover = struct {
         self.answers_shared.deinit(self.allocator);
         self.pools.deinit(self.allocator);
         self.bridge_open.deinit(self.allocator);
+        self.fills.deinit(self.allocator);
         self.same_names.deinit(self.allocator);
         self.records.deinit();
         self.trail.deinit(self.allocator);
@@ -993,6 +1021,7 @@ pub const Prover = struct {
                 .slot = &root,
                 .path = null,
                 .plan = planOf(self.plan),
+                .hole = holeOf(self.plan),
             } },
             .next = null,
         };
@@ -1003,6 +1032,11 @@ pub const Prover = struct {
     fn planOf(plan: ?*const Plan) ?*const Plan {
         const at = plan orelse return null;
         return if (at.* == .hole) null else at;
+    }
+
+    fn holeOf(plan: ?*const Plan) ?*const Plan {
+        const at = plan orelse return null;
+        return if (at.* == .hole) at else null;
     }
 
     /// Run `agenda` until the close-out accepts a proof or no choice is
@@ -1069,9 +1103,101 @@ pub const Prover = struct {
 
     /// The agenda is empty: every goal is proved.
     fn finish(self: *Prover) Error!Move {
-        if (try self.close_out.tryFn(self.close_out.ctx, self.root.?.*.?)) return .proved;
+        switch (try self.close_out.tryFn(self.close_out.ctx, self.root.?.*.?)) {
+            .accepted => return .proved,
+            .rejected => {},
+            .collected => {
+                self.stats.collected += 1;
+                // The choices made since the last hole was filled give the
+                // proof again, with other bindings in the line's own steps.
+                if (self.plan != null) {
+                    const fill = (try self.fillKey()).?;
+                    try self.fills.put(self.allocator, try self.arena.dupe(u8, fill), {});
+                    while (filledBy(self.choices.?) == null) self.pop();
+                }
+            },
+        }
         self.stats.rejects += 1;
         return .failed;
+    }
+
+    /// Go on with `next` after a proof of `goal`, unless that fills the last
+    /// hole of the plan and a proof with the holes filled so was collected.
+    fn proceed(self: *Prover, goal: Goal, next: ?*const Agenda) Error!Move {
+        if (goal.hole != null and self.fills.count() != 0) {
+            if (try self.fillKey()) |fill| if (self.fills.contains(fill)) {
+                // It is no failure of the goal's proof, whose others may
+                // fill the hole in another way.
+                self.stats.collected += 1;
+                self.stats.rejects += 1;
+                return .failed;
+            };
+        }
+        return .{ .on = next };
+    }
+
+    const Fill = struct { hole: *const Plan, node: *const Node };
+
+    /// The hole that was filled when the run went on from `choice`.
+    fn filledBy(choice: *const Choice) ?Fill {
+        switch (choice.what) {
+            .close => |closed| if (closed.frame.goal.hole) |hole| return .{ .hole = hole, .node = closed.record },
+            .goal => |solving| if (solving.goal.hole) |hole| switch (solving.stage) {
+                // Proved from memory: it has no close marker.
+                .reused, .replayed => return .{ .hole = hole, .node = solving.goal.slot.*.? },
+                .entered, .expanded => {},
+            },
+            .unifier => {},
+        }
+        return null;
+    }
+
+    /// The rules and references the plan's holes are filled with, on
+    /// `records`; null while one is open.
+    fn fillKey(self: *Prover) Error!?[]const u8 {
+        const allocator = self.records.allocator();
+        var filled: std.ArrayListUnmanaged(Fill) = .empty;
+        var at = self.choices;
+        while (at) |choice| : (at = choice.below) {
+            if (filledBy(choice)) |fill| try filled.append(allocator, fill);
+        }
+        if (filled.items.len != holeCount(self.plan.?)) return null;
+        std.mem.sort(Fill, filled.items, {}, struct {
+            fn before(_: void, a: Fill, b: Fill) bool {
+                return @intFromPtr(a.hole) < @intFromPtr(b.hole);
+            }
+        }.before);
+        var key: std.ArrayListUnmanaged(u8) = .empty;
+        for (filled.items) |fill| try writeSteps(allocator, fill.node, &key);
+        return key.items;
+    }
+
+    fn holeCount(plan: *const Plan) usize {
+        switch (plan.*) {
+            .hole => return 1,
+            .fact => return 0,
+            .step => |step| {
+                var count: usize = 0;
+                for (step.premises) |*premise| count += holeCount(premise);
+                return count;
+            },
+        }
+    }
+
+    fn writeSteps(allocator: std.mem.Allocator, node: *const Node, out: *std.ArrayListUnmanaged(u8)) Error!void {
+        switch (node.step) {
+            .ref => |ref| switch (ref) {
+                .hyp => |hyp| try out.print(allocator, "#{d},", .{hyp.index}),
+                .line => |line| try out.print(allocator, "{s},", .{line.label}),
+                // The recipe of a derived fact.
+                .application => |recipe| try out.print(allocator, "@{x},", .{@intFromPtr(recipe.refs.ptr)}),
+            },
+            .rule => |rule| {
+                try out.print(allocator, "{d}(", .{rule.rule_id});
+                for (node.children) |child| try writeSteps(allocator, child.?, out);
+                try out.append(allocator, ')');
+            },
+        }
     }
 
     /// What followed `choice`, the innermost, failed: undo it and go on
@@ -1245,7 +1371,7 @@ pub const Prover = struct {
             if (try self.reuse(proof, solving.order)) |node| {
                 goal.slot.* = node;
                 solving.stage = .reused;
-                return .{ .on = next };
+                return self.proceed(goal.*, next);
             }
             self.wvars.rollback(choice.mark);
             self.records.rewind(choice.records);
@@ -1377,7 +1503,7 @@ pub const Prover = struct {
                 continue;
             }
             solving.goal.slot.* = try self.renameNode(answer.node, &replay.map, &replay.memo);
-            return .{ .on = solving.next };
+            return self.proceed(solving.goal, solving.next);
         }
         return self.fail();
     }
@@ -1409,7 +1535,7 @@ pub const Prover = struct {
             sig = try self.records.allocator().dupe(u8, bytes.items);
         }
         _ = try self.push(.{ .close = .{ .frame = frame, .record = record, .sig = sig } });
-        return .{ .on = next };
+        return self.proceed(frame.goal, next);
     }
 
     /// Add the proof of `frame`'s goal just reached to its answers, or mark
@@ -1857,8 +1983,13 @@ pub const Prover = struct {
                 // divides: a rule's conclusion takes what it names of the
                 // bag instead, and its rest binder becomes a part too
                 // (`openParts`). Under a set law a share may take the
-                // whole bag, as below, which the others may hold too.
-                if (!split.bag.combiner.law.isIdempotent() and try self.othersOpen(split, held.items)) {
+                // whole bag, as below, which the others may hold too; but
+                // a step the line writes need not guess that either.
+                const open = if (split.bag.combiner.law.isIdempotent())
+                    expansion.planned != null
+                else
+                    try self.othersOpen(split, held.items);
+                if (open) {
                     try self.startRules(expansion, goal.expr);
                     expansion.at = .rules;
                     continue;
@@ -2187,7 +2318,11 @@ pub const Prover = struct {
         }
 
         pub fn shareMembers(self: *const Scorer, idx: u32, out: *AcuiBag.ExprBag) ProveError!?AcuiBag.Combiner {
-            return self.prover.shareMembers(idx, out);
+            return self.prover.shareMembers(idx, false, out);
+        }
+
+        pub fn dividesShares(_: *const Scorer) bool {
+            return false;
         }
 
         pub fn match(self: *Scorer, bindings: []const ?ExprId) ProveError!bool {
@@ -2290,9 +2425,15 @@ pub const Prover = struct {
         /// (`Terms` `growShare`); a fact unifies with the share instead.
         pub fn shareMembers(self: *const Applier, idx: u32, out: *AcuiBag.ExprBag) ProveError!?AcuiBag.Combiner {
             return switch (self.how) {
-                .rule => self.prover.shareMembers(idx, out),
+                .rule => self.prover.shareMembers(idx, self.plan != null, out),
                 .ref, .derived => null,
             };
+        }
+
+        /// Whether a conclusion node of rest binders alone divides an open
+        /// share: only of a step the line writes, whose premises say how.
+        pub fn dividesShares(self: *const Applier) bool {
+            return self.plan != null;
         }
 
         /// Whether the step is a bridge the search takes of itself, whose
@@ -2825,8 +2966,8 @@ pub const Prover = struct {
         return self.search(&agenda);
     }
 
-    fn acceptAny(_: *anyopaque, _: *const Node) Error!bool {
-        return true;
+    fn acceptAny(_: *anyopaque, _: *const Node) Error!Verdict {
+        return .accepted;
     }
 
     /// The record of a step by the combined rule `combined` with binder
@@ -3242,6 +3383,7 @@ pub const Prover = struct {
                     .pass = applier.pass,
                     .read = if (applier.plan) |plan| (if (plan.premises[idx] == .hole) applier.read else &.{}) else &.{},
                     .plan = if (applier.plan) |plan| planOf(&plan.premises[idx]) else null,
+                    .hole = if (applier.plan) |plan| holeOf(&plan.premises[idx]) else null,
                     .facts = applier.frame.goal.facts,
                     .case_facts = if (applier.premise_depth == applier.frame.goal.depth) applier.frame.goal.case_facts else null,
                 } },
@@ -3658,18 +3800,15 @@ pub const Prover = struct {
     }
 
     /// The open parts of `split`'s bag, into `out`: its unbound shares,
-    /// and without a set law the unbound wvars of the bag's sort that a
-    /// bound share holds and the bag does not. Such a wvar stands for a
-    /// part of the bag (`Terms` `pairBags`), such as the rest of a share a
-    /// rule's conclusion took members of (`Terms` `growShare`), and is
-    /// settled like a share. Under a set law shares may overlap, so it is
-    /// no part the others leave.
+    /// and the unbound wvars of the bag's sort that a bound share holds and
+    /// the bag does not. Such a wvar stands for a part of the bag (`Terms`
+    /// `pairBags`), such as the rest of a share a rule's conclusion took
+    /// members of (`Terms` `growShare`), and is settled like a share.
     fn openParts(self: *Prover, split: *const Split, out: *std.ArrayListUnmanaged(u32)) Error!void {
         for (split.shares) |idx| {
             if (self.wvars.vars.items[idx].value == null) try out.append(self.allocator, idx);
         }
         const bag = split.bag;
-        if (bag.combiner.law.isIdempotent()) return;
         const sort = self.wvars.vars.items[split.shares[0]].sort_name;
         var members: ?AcuiBag.ExprBag = null;
         for (split.shares) |idx| {
@@ -3701,12 +3840,17 @@ pub const Prover = struct {
     }
 
     /// The members the unbound wvar `idx` may take, into `out`, with its
-    /// bag's combiner: those the remainder holds (`left`). Null when `idx`
-    /// is no open part of a split, its bag has a set law (`nextWay`), or a
-    /// bound share holds more than the bag has.
-    fn shareMembers(self: *Prover, idx: u32, out: *AcuiBag.ExprBag) Error!?AcuiBag.Combiner {
+    /// bag's combiner: those the remainder holds (`left`), or, under a set
+    /// law, all the bag's. Null when `idx` is no open part of a split, a
+    /// bound share holds more than the bag has, or the bag has a set law
+    /// and the step is not `written` on the line (`nextWay`).
+    fn shareMembers(self: *Prover, idx: u32, written: bool, out: *AcuiBag.ExprBag) Error!?AcuiBag.Combiner {
         const split = try self.splitOf(idx) orelse return null;
-        if (split.bag.combiner.law.isIdempotent()) return null;
+        if (split.bag.combiner.law.isIdempotent()) {
+            if (!written) return null;
+            for (split.bag.members) |member| _ = out.append(try self.terms.resolveGoal(member));
+            return split.bag.combiner;
+        }
         if (!try self.left(split, out)) return null;
         return split.bag.combiner;
     }

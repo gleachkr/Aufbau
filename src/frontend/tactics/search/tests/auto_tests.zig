@@ -1425,6 +1425,49 @@ test "exact? in an open slot keeps to the context its line leaves it" {
     try std.testing.expectEqual(suggestions.items.len, counters.full_try_candidate_calls);
 }
 
+const written_split_mm0 = bag_context_rules ++
+    \\axiom and2 (G H: ctx) (p q: wff): $ G ⊢ p $ > $ H ⊢ q $ > $ G , H ⊢ p ∧ q $;
+    \\axiom and_left (G: ctx) (p q r: wff): $ G , p , q ⊢ r $ > $ G , (p ∧ q) ⊢ r $;
+    \\theorem split: $ Q , R ⊢ Q ∧ R ∧ Q $;
+    \\theorem many: $ Q , Q ∧ Q , R ∧ Q ⊢ Q ∧ Q ∧ Q ∧ Q ∧ Q $;
+    \\
+;
+
+test "a step the line writes divides the context an outer step leaves it" {
+    // The outer `and2` gives `Q` alone to its second premise, so the inner
+    // one has `Q , R`, or only `R`, to divide. With `Q` alone for its own
+    // first premise too, it has to leave `R` to the slot.
+    const slot = "ax (G := $ ∅ $, p := $ R $) []";
+    const before = "and2 [and2 [ax (G := $ ∅ $, p := $ Q $) [], ";
+    const after = "], ax (G := $ ∅ $, p := $ Q $) []]";
+    const line = "split\n---\nl1: $ Q , R ⊢ Q ∧ R ∧ Q $ by " ++ before;
+    try expectOffers(written_split_mm0, line ++ "exact?" ++ after, "exact?", .{}, &.{before ++ slot ++ after});
+    try expectOffers(written_split_mm0, line ++ "auto?" ++ after, "auto?", .{}, &.{slot});
+}
+
+test "exact? takes one proof of a line for each way to fill its slots" {
+    // Each `and_left [ax []]` fits two members of the context, and leaves
+    // its rest open: the line has many proofs that fill the slots alike.
+    // `ax []` and `and_left [ax []]` fill a slot.
+    const line = "many\n---\nl1: $ Q , Q ∧ Q , R ∧ Q ⊢ Q ∧ Q ∧ Q ∧ Q ∧ Q $ by ";
+    const cases = [_]struct { proof: []const u8, fills: usize }{
+        .{ .proof = "and2 [and2 [and2 [and2 [exact?, and_left [ax []]], and_left [ax []]], and_left [ax []]], and_left [ax []]]", .fills = 2 },
+        .{ .proof = "and2 [and2 [and2 [and2 [exact?, and_left [ax []]], exact?], and_left [ax []]], and_left [ax []]]", .fills = 4 },
+    };
+    inline for (cases) |case| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        var counters = types.SearchCounters{};
+        var suggestions = try suggestionsAtNeedle(&arena, written_split_mm0, line ++ case.proof, "exact?", .{
+            .counters = &counters,
+            .max_results = 100,
+        });
+        defer suggestions.deinit();
+        try std.testing.expectEqual(case.fills, suggestions.items.len);
+        try std.testing.expectEqual(case.fills, counters.full_try_candidate_calls);
+    }
+}
+
 test "an inline open goal offers a rule whose premise a hypothesis closes" {
     const mm0_src =
         \\delimiter $ ( ) $;
