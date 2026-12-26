@@ -684,9 +684,11 @@ fn analyzeProofBlock(
         );
     };
     const added = self.diagnostics.primarySince(mark);
-    if (added.len < 2) return;
-    const lines = (try block.withLines(allocator, self.proof_source.?)).lines;
-    std.mem.sort(Diagnostic, added, lines, lineBefore);
+    if (added.len > 1) {
+        const lines = (try block.withLines(allocator, self.proof_source.?)).lines;
+        std.mem.sort(Diagnostic, added, lines, lineBefore);
+    }
+    self.diagnostics.primarySettled();
 }
 
 /// Whether `a` is on an earlier line than `b`; those on one line keep the

@@ -438,10 +438,11 @@ fn loadTactics(
 }
 
 /// A compile stops at its first failure; the analysis behind it reports
-/// every failure (`Compiler.analyzeCompileFailure`). A search placeholder
-/// stays an error here.
+/// every failure (`Compiler.analyzeCompileFailure`), those of each theorem
+/// once it is checked. A search placeholder stays an error here.
 fn reportCompileFailure(compiler: *const mm0.Compiler, err: anyerror) void {
     var analysis = compiler.failureAnalysis();
+    analysis.diagnostics.on_primary_settled = mm0.CompilerSupport.DiagnosticSink.DiagnosticSink.reportNewPrimary;
     if (!analysis.analyzeCompileFailure(compiler)) compiler.reportError(err);
     analysis.reportPrimaryDiagnostics();
     const open_goals = countOpenGoals(analysis.primaryDiagnostics());

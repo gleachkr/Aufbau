@@ -226,7 +226,7 @@ pub const Compiler = struct {
         self.diagnostics.reportWarnings();
     }
 
-    pub fn reportPrimaryDiagnostics(self: *const Compiler) void {
+    pub fn reportPrimaryDiagnostics(self: *Compiler) void {
         self.diagnostics.reportPrimaryDiagnostics();
     }
 

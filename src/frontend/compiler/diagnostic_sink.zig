@@ -27,6 +27,12 @@ pub const DiagnosticSink = struct {
     primary_diagnostic_storage: [max_primary_diagnostics]Diagnostic =
         undefined,
     primary_diagnostic_count: usize = 0,
+    /// Told as an analysis settles primary diagnostics: a host that prints
+    /// them (`reportNewPrimary`) has then shown what was found even if the
+    /// analysis takes long or is stopped.
+    on_primary_settled: ?*const fn (*DiagnosticSink) void = null,
+    /// How many of the primary diagnostics are reported.
+    reported_primary_count: usize = 0,
     dropped_primary_diagnostic_count: usize = 0,
     dropped_mm0_primary_diagnostic_count: usize = 0,
     dropped_proof_primary_diagnostic_count: usize = 0,
@@ -72,6 +78,7 @@ pub const DiagnosticSink = struct {
         self.last_texts.len = 0;
         self.last_diagnostic = null;
         self.primary_diagnostic_count = 0;
+        self.reported_primary_count = 0;
         self.dropped_primary_diagnostic_count = 0;
         self.dropped_mm0_primary_diagnostic_count = 0;
         self.dropped_proof_primary_diagnostic_count = 0;
@@ -170,9 +177,21 @@ pub const DiagnosticSink = struct {
         }
     }
 
-    /// Every primary diagnostic, then a count of those that did not fit.
-    pub fn reportPrimaryDiagnostics(self: *const DiagnosticSink) void {
-        for (self.primaryDiagnostics()) |diag| self.reportDiagnostic(diag);
+    /// The primary diagnostics so far are in their final order.
+    pub fn primarySettled(self: *DiagnosticSink) void {
+        if (self.on_primary_settled) |tell| tell(self);
+    }
+
+    /// The primary diagnostics not reported yet.
+    pub fn reportNewPrimary(self: *DiagnosticSink) void {
+        for (self.primaryDiagnostics()[self.reported_primary_count..]) |diag| self.reportDiagnostic(diag);
+        self.reported_primary_count = self.primary_diagnostic_count;
+    }
+
+    /// Every primary diagnostic not reported yet, then a count of those that
+    /// did not fit.
+    pub fn reportPrimaryDiagnostics(self: *DiagnosticSink) void {
+        self.reportNewPrimary();
         for ([_]DiagnosticSource{ .mm0, .proof }) |source| {
             if (self.omittedPrimaryDiagnostic(source)) |omitted| {
                 self.reportDiagnostic(omitted);

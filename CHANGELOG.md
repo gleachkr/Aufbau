@@ -93,6 +93,9 @@ This file records notable user-facing changes to Aufbau. The project follows
   status 3, however many other warnings there are. After 32 of them the
   command line exited with status 0 and did not mention the line, and the
   editor component could show its cell as verified.
+- When a compile fails, `abc compile` reports the errors of each theorem once
+  it is checked, not all of them at the end: a run that is stopped has shown
+  what it found.
 
 ## [0.0.22] - 2026-12-22
 
