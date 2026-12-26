@@ -270,20 +270,22 @@ fn renderNamed(
 /// Render `expr_id` as math text a proof can contain: notation-aware, with
 /// every variable under its source name. Null when some variable or
 /// placeholder has no source name (an anonymous dummy, a search
-/// placeholder), since no text would parse back to it.
+/// placeholder), since no text would parse back to it. Past the printer's
+/// limits it is null too, or cut there, as `overflow` says.
 pub fn formatExprSource(
     allocator: std.mem.Allocator,
     theorem: *const TheoremContext,
     env: *const GlobalEnv,
     names: *const DiagNames,
     expr_id: ExprId,
+    overflow: pretty_print.Limit.Overflow,
 ) !?[]const u8 {
     const view: interner_view.View = .{
         .names = .{ .vars = &names.map },
         .theorem = theorem,
         .env = env,
     };
-    return try pretty_print.render(allocator, names.parser, view, expr_id, .{ .overflow = .fail });
+    return try pretty_print.render(allocator, names.parser, view, expr_id, .{ .overflow = overflow });
 }
 
 pub fn formatBindingSeed(
@@ -618,7 +620,7 @@ test "formatExprSource prints source names and refuses an unnamed variable" {
     const named = try theorem.internParsedExpr(
         try parser.parseFormulaText("(a -> b) /\\ a", &name_exprs),
     );
-    const text = try formatExprSource(arena, &theorem, &env, &names, named);
+    const text = try formatExprSource(arena, &theorem, &env, &names, named, .fail);
     try std.testing.expectEqualStrings("(a -> b) /\\ a", text.?);
 
     const dummy = try theorem.addDummyVarResolved("wff", 0);
@@ -627,10 +629,10 @@ test "formatExprSource prints source names and refuses an unnamed variable" {
         &.{ theorem.theorem_vars.items[0], dummy },
     );
     try std.testing.expect(
-        (try formatExprSource(arena, &theorem, &env, &names, with_dummy)) == null,
+        (try formatExprSource(arena, &theorem, &env, &names, with_dummy, .fail)) == null,
     );
     const placeholder = try theorem.interner.internPlaceholder(0);
     try std.testing.expect(
-        (try formatExprSource(arena, &theorem, &env, &names, placeholder)) == null,
+        (try formatExprSource(arena, &theorem, &env, &names, placeholder, .fail)) == null,
     );
 }

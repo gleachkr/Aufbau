@@ -1727,6 +1727,7 @@ fn collectHoleInferences(
         env,
         &names,
         concrete,
+        .fail,
     ) orelse return;
     // Offer the filled line only if it checks as written: a holey line can
     // check where its filled form does not (a rewrite the concrete path

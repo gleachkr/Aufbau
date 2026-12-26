@@ -261,6 +261,7 @@ fn written(site: *Site, lines: []const tactic.NewLine) !?[]const ProofScript.Pro
         site.context.env,
         &names,
         new.assertion,
+        .fail,
     ) orelse return null);
     return out;
 }

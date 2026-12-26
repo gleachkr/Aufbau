@@ -834,6 +834,44 @@ test "a tactic may prove a line with one it has stated itself" {
     try expectFailure("return cited[1]", "t! [l1]", error.TacticBroken, "t proved a line with a citation; a line needs a rule");
 }
 
+test "a term that a proof cannot write is refused with the reason" {
+    try tactics.require("lua");
+    const terms =
+        \\local a = goal[2]
+        \\local long, deep = a, a
+        \\for _ = 1, 16 do long = term.im(long, long) end
+        \\for _ = 1, 3000 do deep = term.im(a, deep) end
+        \\
+    ;
+    try expectProof(terms ++
+        \\local function refused(statement, why)
+        \\  local p, reason = try(statement, rule.an_l { cited[1] })
+        \\  why = "a line cannot state this, as " .. why .. ": "
+        \\  assert(p == nil and reason:sub(1, #why) == why, reason)
+        \\end
+        \\refused(term.an(a, hole "wff"), "it has a hole")
+        \\refused((unfold(term.np(a))), "it has a hole")
+        \\refused(long, "it is longer than 65536 bytes")
+        \\refused(deep, "it is nested more than 2048 deep")
+        \\return rule.an_i { cited[1], cited[2] }
+    , "t! [l1, #h]");
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_][2][]const u8{
+        .{ "return rule.an_l { cited[1], b = long }", "b of an_l cannot be written, as it is longer than 65536 bytes: (" },
+        .{ "have(deep, rule.an_l { cited[1] })", "a line cannot state this, as it is nested more than 2048 deep: a -> a" },
+    }) |case| {
+        const body = try std.mem.concat(arena.allocator(), u8, &.{ terms, case[0] });
+        const diag = (try run(arena.allocator(), body, "t! [l1]")) orelse return error.TestExpectedError;
+        const reason = diag.detail.tactic_failure.reason.?;
+        if (std.mem.find(u8, reason, case[1]) == null) {
+            std.debug.print("{s}\n", .{reason});
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
 test "a line stated with have is to hold, also when a try comes after it" {
     try tactics.require("lua");
     for ([_][]const u8{ "t! [#h]", "an_i [t! [#h], #h]" }) |call| {

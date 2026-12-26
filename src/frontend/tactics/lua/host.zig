@@ -38,6 +38,7 @@ const RuleDecl = @import("../../env.zig").RuleDecl;
 const Metadata = @import("../../compiler/metadata.zig");
 const SurfaceExpr = @import("../../surface_expr.zig");
 const ViewTrace = @import("../../view_trace.zig");
+const pretty_print = @import("../../pretty_print.zig");
 const Diag = @import("../../diag.zig");
 const Holes = @import("../../compiler/holes.zig");
 const OpenTerms = @import("../../compiler/inference/open_terms.zig");
@@ -375,9 +376,22 @@ pub const Host = struct {
     /// with no name, or is too long.
     fn source(self: *Host, expr: ExprId) !?[]const u8 {
         const site = try self.theory();
-        const text = try ViewTrace.formatExprSource(self.work, site.theorem, site.context.env, try self.diagNames(), expr);
+        const text = try ViewTrace.formatExprSource(self.work, site.theorem, site.context.env, try self.diagNames(), expr, .fail);
         try self.spend(if (text) |written| written.len else 0);
         return text;
+    }
+
+    /// Why `source` gives no text for `expr`, to follow its description.
+    fn whyNoSource(self: *Host, expr: ExprId) ![]const u8 {
+        const site = try self.theory();
+        if (site.theorem.containsPlaceholder(expr)) return "it has a hole";
+        const Limit = pretty_print.Limit;
+        const start = try ViewTrace.formatExprSource(self.work, site.theorem, site.context.env, try self.diagNames(), expr, .truncate) orelse
+            return "it has a variable with no name";
+        try self.spend(start.len);
+        // Cut at its length, or complete but for what is too deep.
+        if (start.len >= Limit.default_max_len) return std.fmt.comptimePrint("it is longer than {d} bytes", .{Limit.default_max_len});
+        return std.fmt.comptimePrint("it is nested more than {d} deep", .{Limit.default_max_depth});
     }
 
     fn diagNames(self: *Host) !*const ViewTrace.DiagNames {
@@ -544,8 +558,8 @@ pub const Host = struct {
     fn unstatable(self: *Host, assertion: ExprId) ![]const u8 {
         return try std.fmt.allocPrint(
             self.work,
-            "a line cannot state this: it is too long, or has a hole or a variable with no name: {s}",
-            .{try self.brief(assertion)},
+            "a line cannot state this, as {s}: {s}",
+            .{ try self.whyNoSource(assertion), try self.brief(assertion) },
         );
     }
 
@@ -680,8 +694,8 @@ pub const Host = struct {
                 .name_span = no_span,
                 .formula = .{
                     .text = try self.source(value) orelse return self.wrong(
-                        "{s} of {s} cannot be written: it is too long or has a variable with no name",
-                        .{ variable, name },
+                        "{s} of {s} cannot be written, as {s}: {s}",
+                        .{ variable, name, try self.whyNoSource(value), try self.brief(value) },
                     ),
                     .span = no_span,
                 },
