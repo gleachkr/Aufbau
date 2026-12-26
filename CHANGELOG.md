@@ -89,6 +89,10 @@ This file records notable user-facing changes to Aufbau. The project follows
   declares wrongly (with a malformed `@acui`, say), and on listing the rules
   that fit a goal, where a rule's conclusion had to be rewritten to the goal
   and no annotation allows it.
+- A line admitted with `sorry!` is reported, and `abc compile` exits with
+  status 3, however many other warnings there are. After 32 of them the
+  command line exited with status 0 and did not mention the line, and the
+  editor component could show its cell as verified.
 
 ## [0.0.22] - 2026-12-22
 

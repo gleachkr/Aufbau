@@ -10,7 +10,11 @@ const Imports = @import("../imports.zig");
 const text_util = @import("../text_util.zig");
 
 pub const DiagnosticSink = struct {
+    /// How many warnings are kept before others are only counted. One that
+    /// says a proof is unfinished is kept past it, as hosts go by those to
+    /// tell whether a proof is done.
     pub const max_warnings = 32;
+    pub const max_kept_warnings = 256;
     pub const max_primary_diagnostics = 256;
 
     source: []const u8,
@@ -26,7 +30,7 @@ pub const DiagnosticSink = struct {
     dropped_primary_diagnostic_count: usize = 0,
     dropped_mm0_primary_diagnostic_count: usize = 0,
     dropped_proof_primary_diagnostic_count: usize = 0,
-    warning_storage: [max_warnings]Diagnostic = undefined,
+    warning_storage: [max_kept_warnings]Diagnostic = undefined,
     warning_count: usize = 0,
     dropped_warning_count: usize = 0,
     warnings_as_errors: bool = false,
@@ -50,7 +54,7 @@ pub const DiagnosticSink = struct {
         };
     }
 
-    /// `init` on `allocator`: a sink is some 400 KB, too much for the stack
+    /// `init` on `allocator`: a sink is some 700 KB, too much for the stack
     /// of a check that is part of a search or a tactic.
     pub fn create(
         allocator: std.mem.Allocator,
@@ -134,7 +138,11 @@ pub const DiagnosticSink = struct {
     pub fn addWarning(self: *DiagnosticSink, diag: Diagnostic) void {
         var warning = self.stableDiagnostic(.reported, diag);
         warning.severity = .warning;
-        if (self.warning_count >= self.warning_storage.len) {
+        const room: usize = switch (diag.err) {
+            error.SorryLine, error.OpenGoal => max_kept_warnings,
+            else => max_warnings,
+        };
+        if (self.warning_count >= room) {
             self.dropped_warning_count += 1;
             return;
         }

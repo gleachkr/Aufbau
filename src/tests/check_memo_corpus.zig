@@ -876,7 +876,7 @@ test "check memo replays a proof checked after the run's diagnostics ran out as 
     const limits = [_]Limit{
         // More errors, or more warnings, than the sink keeps.
         .{ .name = "errors", .mm0 = short_mm0, .count = 300, .statement = "top", .broken = "no_such_rule []", .fixed = "top_i []", .last = short_last, .marker = "dropped 0 0 0 0", .marked = false },
-        .{ .name = "warnings", .mm0 = short_mm0, .count = 40, .statement = "top", .broken = "sorry!", .fixed = "top_i []", .last = short_last, .marker = "dropped 0 0 0 0", .marked = false },
+        .{ .name = "warnings", .mm0 = short_mm0, .count = 300, .statement = "top", .broken = "sorry!", .fixed = "top_i []", .last = short_last, .marker = "dropped 0 0 0 0", .marked = false },
         // Fewer, but more text than its string storage holds.
         .{ .name = "text", .mm0 = long_mm0, .count = 30, .statement = long_statement, .broken = "dn [?]", .fixed = "sorry!", .last = long_last, .marker = truncated, .marked = true },
     };

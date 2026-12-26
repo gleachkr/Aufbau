@@ -35,6 +35,22 @@ test "compiler primary diagnostic overflow records omitted summary" {
     try std.testing.expect(compiler.omittedPrimaryDiagnostic(.proof) == null);
 }
 
+test "a line admitted with sorry! is reported however many warnings come before it" {
+    const unused = "axiom a{d} (a b: wff): $ a $ > $ a $;\n";
+    var mm0_src: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer mm0_src.deinit();
+    try mm0_src.writer.writeAll("provable sort wff;\nterm P: wff;\n");
+    for (0..Compiler.max_warnings + 7) |i| try mm0_src.writer.print(unused, .{i});
+    try mm0_src.writer.writeAll("theorem t: $ P $;\n");
+
+    var compiler = Compiler.initWithProof(std.testing.allocator, mm0_src.written(), "t\n---\nl1: $ P $ by sorry!\n");
+    std.testing.allocator.free(try compiler.compileMmb(std.testing.allocator));
+    const warnings = compiler.warningDiagnostics();
+    try std.testing.expectEqual(Compiler.max_warnings + 1, warnings.len);
+    try std.testing.expectEqual(error.SorryLine, warnings[warnings.len - 1].err);
+    try std.testing.expectEqual(7, compiler.diagnostics.dropped_warning_count);
+}
+
 test "compiler analyze mm0 collects multiple statement diagnostics" {
     const mm0_src =
         \\provable sort wff;

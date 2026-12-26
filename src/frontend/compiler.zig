@@ -68,7 +68,7 @@ pub const Compiler = struct {
     }
 
     /// `inline`, as are `init` and `initWithProof`: a `Compiler` holds about
-    /// 300 KB of diagnostic storage, and returned through a call it is built
+    /// 700 KB of diagnostic storage, and returned through a call it is built
     /// once and then copied, undefined storage and all, into the caller's
     /// variable, which a short compile notices.
     inline fn initInternal(
