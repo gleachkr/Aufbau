@@ -71,6 +71,23 @@ fn expectAnalyzes(mm0: []const u8, proof_src: []const u8) !void {
     try std.testing.expectEqual(@as(usize, 0), compiler.primaryDiagnostics().len);
 }
 
+/// The actions at the first `needle` in `proof_src`, inline, are `titles`,
+/// and each leaves only open goals behind.
+fn expectInline(
+    arena: *std.heap.ArenaAllocator,
+    mm0: []const u8,
+    proof_src: []const u8,
+    needle: []const u8,
+    titles: []const []const u8,
+) !void {
+    const suggestions = try actionsAt(arena, mm0, proof_src, needle);
+    try expectTitles(suggestions.items, titles);
+    for (suggestions.items) |action| {
+        const edited = try applied(arena.allocator(), proof_src, action);
+        try expectAnalyzes(mm0, edited);
+    }
+}
+
 test "a line the checker rejects does not take the actions from an open goal below it" {
     // `l1` fails (`p` is no implication), but stands as written, as in the
     // editor's analysis, so the `?` below it can cite it. A search there
@@ -279,6 +296,43 @@ test "an inline open goal is replaced in place" {
     const open_premises = try actionsAt(&arena, nested, bare, "?,");
     try expectTitles(open_premises.items, &.{"Apply mp [?, ?]"});
     try std.testing.expectEqual(@as(?usize, "mp [".len), open_premises.items[0].cursor);
+}
+
+test "an inline open goal known in part offers the rules its line takes" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // `andr` leaves its `a` to the premise, whose goal is `_wff /\ q`. With
+    // `any`, which proves everything, nothing would say what `a` is.
+    try expectInline(&arena, theory(
+        \\axiom andr (a b: wff): $ a /\ b $ > $ b $;
+        \\axiom any (a: wff): $ a $;
+        \\theorem t (p q: wff): $ p /\ q $ > $ q $;
+    ),
+        \\t
+        \\---
+        \\l1: $ q $ by andr [?]
+    , "?]", &.{ "Apply mp [?, ?]", "Apply andi [?, ?]", "Apply andr [?]" });
+}
+
+test "an inline open goal offers rules whatever share of the context its line gives it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // `pair` may give the members of `p , q` to either premise or both.
+    const mm0 = "delimiter $ ( ) , $;\n" ++ sequent_rules ++
+        \\axiom ax (G: ctx) (p: wff): $ G , p |- p $;
+        \\axiom pair (G H: ctx) (p q: wff): $ G |- p $ > $ H |- q $ > $ G , H |- p \/ q $;
+        \\axiom left (G: ctx) (p q: wff): $ G |- p \/ q $ > $ G |- p $;
+        \\theorem t (p q: wff): $ p , q |- p \/ q $;
+        \\
+    ;
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ p , q |- p \/ q $ by pair [?, ?]
+    ;
+    for ([_][]const u8{ "?, ", "?]" }) |needle| {
+        try expectInline(&arena, mm0, proof_src, needle, &.{ "Apply ax []", "Apply left [?]" });
+    }
 }
 
 test "a premise needing a hole in a sort without one is not offered" {

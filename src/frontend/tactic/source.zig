@@ -32,6 +32,7 @@ const OpenGoals = @import("../compiler/check/open_goals.zig");
 const findSearchLine = placeholders_mod.findSearchLine;
 const applicationAtPath = placeholders_mod.applicationAtPath;
 const land_mod = @import("./source/land.zig");
+const candidate_mod = @import("./candidate.zig");
 pub const SourceSuggestions = types.SourceSuggestions;
 pub const SearchPlaceholder = placeholders_mod.SearchPlaceholder;
 pub const searchPlaceholders = placeholders_mod.searchPlaceholders;
@@ -254,7 +255,7 @@ pub fn suggestionsAtSourceOffset(
     // return.
 
     if (inline_expectation) |expected| {
-        if (expected.has_placeholder) {
+        if (expected.has_placeholder and !is_open_goal) {
             return .{
                 .allocator = allocator,
                 .items = &.{},
@@ -268,20 +269,22 @@ pub fn suggestionsAtSourceOffset(
     budget.init(&compiler, options.work_budget);
 
     if (is_open_goal) {
-        // An inline open goal whose position fixes only part of its goal
-        // returned above, so this one is concrete: it is probed as the
-        // statement it is, which lets a rule leave premise binders open, as
-        // on a line.
-        const goal: Goal = if (inline_expectation) |expected|
-            .{ .concrete = expected.query }
-        else
-            search_goal;
         const empty: SourceSuggestions = .{
             .allocator = work,
             .items = &.{},
             .target_span = match_span,
             .target_kind = target_kind,
         };
+        // An inline open goal is probed as a line that states it would be,
+        // with a hole for each part its position leaves open. So a rule may
+        // leave premise binders open, as on a line.
+        const goal: Goal = if (inline_expectation) |expected|
+            if (expected.has_placeholder) .{
+                .holey = try walk.unknowns.asStatement(work, &theorem, context.parser, expected.query) orelse
+                    return try clock.finish(allocator, empty),
+            } else .{ .concrete = expected.query }
+        else
+            search_goal;
         // A `?` with bindings is malformed; its error is the only thing to fix.
         if (OpenGoals.hasBindings(target_application)) return try clock.finish(allocator, empty);
         // Every rule the goal matches is ranked by what the facts close, so
@@ -311,6 +314,18 @@ pub fn suggestionsAtSourceOffset(
             .context = &context,
             .theorem = &theorem,
         }, results.candidates, line_goal);
+        if (goal == .holey and target.path.len != 0) {
+            // The rest of the line may refuse a rule that fits what is known
+            // of the goal, or be left with a variable nothing determines.
+            var kept: std.ArrayListUnmanaged(SourceSuggestion) = .empty;
+            for (suggestions.items) |offer| {
+                if (budget.get()) |work_budget| work_budget.spendCandidate() catch break;
+                if (try lineTakes(&compiler, &context, target_line, line_goal, target.path, offer.replacement, &theorem, theorem_vars)) {
+                    try kept.append(work, offer);
+                }
+            }
+            suggestions.items = kept.items;
+        }
         return try clock.finish(allocator, suggestions);
     }
 
@@ -344,6 +359,38 @@ pub fn suggestionsAtSourceOffset(
         .items = items,
         .target_span = match_span,
     });
+}
+
+/// Whether `line` checks with `by`, a rule application as text, at `path` in
+/// its application, but for the goals it leaves open.
+fn lineTakes(
+    compiler: *CompilerContext,
+    context: *const Context,
+    line: ProofScript.ProofLine,
+    line_goal: Goal,
+    path: []const usize,
+    by: []const u8,
+    theorem: *const TheoremContext,
+    theorem_vars: *const NameExprMap,
+) !bool {
+    const application = try land_mod.applicationWithReplacedRef(
+        context.allocator,
+        line.application,
+        path,
+        .{ .application = try ProofScript.Parser.applicationOf(context.allocator, by) },
+    );
+    var attempt = candidate_mod.probe(compiler, context, application, line_goal, theorem, theorem_vars, .{
+        .line_label = line.label,
+        .assertion_span = line.assertion.span,
+        .diagnostic_span = line.span,
+    }) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        // It stopped at a goal that is open in part.
+        error.UnfinishedLine => return true,
+        else => return false,
+    };
+    attempt.deinit();
+    return true;
 }
 
 /// The wall time of one call: its setup, and its search from there.

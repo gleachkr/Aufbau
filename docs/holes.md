@@ -719,6 +719,12 @@ after the edit. Hovers on holes and named unknowns show values the same
 way, and the **Apply** action writes them so into an open goal. The check behind it is the action's own, run with
 `HoleInferenceSink.fixed_unknowns`; the check memo does not record it.
 
+The **Apply** actions on an inline `?` are those of a line that states its
+goal, with a hole for each part the position leaves open: in
+`l1: $ b $ by and_r [?]` the goal is `_wff ∧ b`. Each is checked in the line
+first, and left out when the line would fail with it, such as a rule that
+leaves the open part to nothing that could determine it.
+
 On an open goal (`by ?`), the **Apply** action writes the goal with the
 names earlier lines bound already written as their values. A rule variable
 that stands where the goal has a part with a hole takes that part, names

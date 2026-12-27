@@ -1011,6 +1011,13 @@ pub const Parser = struct {
         };
     }
 
+    /// `text`, a rule application as it is written after `by`. Its spans are
+    /// offsets in `text`.
+    pub fn applicationOf(allocator: std.mem.Allocator, text: []const u8) ParseError!RuleApplication {
+        var parser = Parser.init(allocator, text);
+        return parser.parseRuleApplication();
+    }
+
     fn parseRuleApplication(self: *Parser) ParseError!RuleApplication {
         self.skipProofWhitespace();
         const rule_start = self.pos;

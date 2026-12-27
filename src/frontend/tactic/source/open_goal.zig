@@ -6,6 +6,9 @@
 //! fix completely, a theorem hypothesis or earlier line that states it, and
 //! leaves the other premises open. On a line they become new `?` lines above
 //! it, with the premise as their statement; inline they become `?` in place.
+//! An inline goal that its position fixes only in part gets the rules a line
+//! stating it would, but for those the rest of its line refuses
+//! (`source.zig` `lineTakes`).
 //! A premise still partly unknown is never closed: which fact it should cite
 //! is a choice, not something the goal decides. References written on the
 //! `?` (`? [l1, ?]`) make that choice: they are the rule's first premises in

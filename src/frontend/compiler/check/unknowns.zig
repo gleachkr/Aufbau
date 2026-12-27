@@ -430,6 +430,22 @@ pub const Unknowns = struct {
         }
     }
 
+    /// `goal` as a line would state it, each open part a hole: named for the
+    /// open name it stands for, else anonymous. Null when a variable in it
+    /// has no name. Nodes are not freed: `allocator` is an arena.
+    pub fn asStatement(
+        self: *Unknowns,
+        allocator: std.mem.Allocator,
+        theorem: *TheoremContext,
+        parser: *const MM0Parser,
+        goal: ExprId,
+    ) !?*const Expr {
+        try self.refreshVarSurfaces(allocator, theorem);
+        var written: Written = .empty;
+        defer written.deinit(allocator);
+        return try self.surfaceOf(allocator, theorem, parser, goal, true, &written, null);
+    }
+
     /// `id` as surface syntax. A placeholder is a hole when `holes` (named
     /// for the open name it stands for, else anonymous), and otherwise
     /// makes the whole null. A node `written` holds is written as it holds
