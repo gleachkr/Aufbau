@@ -20,6 +20,7 @@ const harness = @import("harness.zig");
 
 const ProofScript = mm0.ProofScript;
 const SearchDriver = mm0.CompilerSupport.SearchDriver;
+const Tactics = mm0.CompilerSupport.Tactics;
 
 const max_markers = 3;
 const markers = [_][]const u8{ "auto?", "exact?", "conversion?" };
@@ -62,8 +63,9 @@ fn search(seeds: []const harness.Seed, input: harness.Input) !void {
     // The proof text with the markers, and where each marker went.
     var text: std.ArrayList(u8) = .empty;
     const placed = try arena.allocator().alloc(Placed, chosen.items.len);
+    const put = try arena.allocator().alloc(SearchDriver.Edit, chosen.items.len);
     var copied: usize = 0;
-    for (chosen.items, placed) |step, *place| {
+    for (chosen.items, placed, put) |step, *place, *edit| {
         try text.appendSlice(arena.allocator(), seed.auf[copied..step.span.start]);
         const marker = markers[smith.index(markers.len)];
         place.* = .{
@@ -71,6 +73,7 @@ fn search(seeds: []const harness.Seed, input: harness.Input) !void {
             .original = seed.auf[step.span.start..step.span.end],
             .group = step.group,
         };
+        edit.* = .{ .span = step.span, .text = marker };
         try text.appendSlice(arena.allocator(), marker);
         copied = step.span.end;
     }
@@ -83,7 +86,11 @@ fn search(seeds: []const harness.Seed, input: harness.Input) !void {
         .{ .tactic = "auto?", .param = .{ .name = "depth", .name_span = zero, .value = smith.valueRangeAtMost(u8, 1, 4), .value_span = zero, .span = zero } },
         .{ .tactic = "auto?", .param = .{ .name = "budget", .name_span = zero, .value = 1, .value_span = zero, .span = zero } },
     };
-    var result = try SearchDriver.run(gpa, seed.mm0, text.items, .{ .params = &params, .tactics = seed.tactics });
+    const marked_scripts = try movedScripts(arena.allocator(), seed.scripts, put);
+    var result = try SearchDriver.run(gpa, seed.mm0, text.items, .{
+        .params = &params,
+        .tactics = &(try Tactics.ofTheory(arena.allocator(), marked_scripts)).registry,
+    });
     defer result.deinit();
 
     for (result.markers) |marker| {
@@ -108,6 +115,7 @@ fn search(seeds: []const harness.Seed, input: harness.Input) !void {
         } else return; // Not a marker this target placed; nothing to check.
         if (marker.outcome == .found and marker.edit == null) return;
     }
+    const fills = try arena.allocator().alloc(SearchDriver.Edit, result.markers.len);
     var filled: std.ArrayList(u8) = .empty;
     try filled.appendSlice(arena.allocator(), text.items);
     var i = result.markers.len;
@@ -122,12 +130,14 @@ fn search(seeds: []const harness.Seed, input: harness.Input) !void {
             marker.edit.?
         else
             .{ .span = marker.span, .text = place.original };
+        fills[i] = edit;
         try filled.replaceRange(arena.allocator(), edit.span.start, edit.span.end - edit.span.start, edit.text);
     }
     input.dump("filled.auf", filled.items);
 
     var compiler = mm0.Compiler.initWithProof(gpa, seed.mm0, filled.items);
-    compiler.tactics = seed.tactics;
+    const filled_scripts = try movedScripts(arena.allocator(), marked_scripts, fills);
+    compiler.tactics = &(try Tactics.ofTheory(arena.allocator(), filled_scripts)).registry;
     const mmb = compiler.compileMmb(gpa) catch |err| {
         if (err == error.OutOfMemory) return err;
         fail(seed, "the found proofs do not compile: {t}", .{err});
@@ -137,6 +147,22 @@ fn search(seeds: []const harness.Seed, input: harness.Input) !void {
         if (err == error.OutOfMemory) return err;
         fail(seed, "the found proofs do not verify: {t}", .{err});
     };
+}
+
+/// `scripts` for the proof text with `edits` made: each is for the proofs
+/// from an offset in it on (`Script.from`), which the edits before it move.
+fn movedScripts(
+    arena: std.mem.Allocator,
+    scripts: []const Tactics.Script,
+    edits: []const SearchDriver.Edit,
+) ![]const Tactics.Script {
+    const moved = try arena.dupe(Tactics.Script, scripts);
+    for (scripts, moved) |script, *each| {
+        for (edits) |edit| {
+            if (edit.span.end <= script.from) each.from = each.from + edit.text.len - (edit.span.end - edit.span.start);
+        }
+    }
+    return moved;
 }
 
 const Placed = struct {

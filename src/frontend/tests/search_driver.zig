@@ -62,6 +62,42 @@ test "search driver edits are refused when they overlap" {
     );
 }
 
+test "search driver keeps a proof's scripts when finds before it change the text's length" {
+    const Tactics = mm0.CompilerSupport.Tactics;
+    try Tactics.require("search");
+    try Tactics.require("lua");
+    const proof_src =
+        \\t1
+        \\---
+        \\l1: $ P $ by exact?
+        \\l2: $ R $ by both [l1, use [l1]]
+        \\
+        \\t2
+        \\---
+        \\l1: $ P $ by u?
+        \\l2: $ R $ by both [l1, use [l1]]
+        \\
+        \\t3
+        \\---
+        \\l1: $ isty o $ by o_ty
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // As if `t2` were the first proof of a file that imports `t1`'s.
+    const loaded = try Tactics.ofTheory(arena.allocator(), &.{.{
+        .label = "u.lua",
+        .text = "tactic(\"u\", function() return rule.p {} end)",
+        .from = std.mem.indexOf(u8, proof_src, "t2").?,
+    }});
+    var result = try runWith(proof_src, .{ .tactics = &loaded.registry });
+    defer result.deinit();
+    try std.testing.expectEqual(@as(usize, 2), result.markers.len);
+    for (result.markers) |marker| try std.testing.expectEqual(.found, marker.outcome);
+    const filled = try applyEdits(proof_src, result.markers);
+    defer std.testing.allocator.free(filled);
+    try std.testing.expectEqualStrings(filled, result.text);
+}
+
 test "search driver puts each find in place for the markers after it" {
     try mm0.CompilerSupport.Tactics.require("search");
     const proof_src =

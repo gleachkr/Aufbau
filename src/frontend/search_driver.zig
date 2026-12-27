@@ -4,12 +4,13 @@
 //! (`suggestionsAtSourceOffset`) on a working copy of the proof text, in
 //! the theory one analysis walk of the unit reached its block in
 //! (`Analyze.visitBlocks`). A found proof replaces its marker in the
-//! working text, so later markers and lines see it proven; a missed marker
-//! stays as written, and the analysis admits it like `sorry!` when its
-//! assertion is concrete. A proof may replace more than its marker: its
-//! line's whole application, with the line's other `auto?` markers, which
-//! are then not searched, or the whole line. A marker after a line of its block that does not
-//! check is not searched: there is no context to search in.
+//! working text, so later markers and lines of the block see it proven; a
+//! missed marker stays as written, and the analysis admits it like
+//! `sorry!` when its assertion is concrete. A proof may replace more than
+//! its marker: its line's whole application, with the line's other
+//! `auto?` markers, which are then not searched, or the whole line. A
+//! marker after a line of its block that does not check is not searched:
+//! there is no context to search in.
 //!
 //! With `Options.retries`, a missed `auto?` whose report advises larger
 //! limits is rewritten with them and searched again. The rewrite stays in
@@ -186,6 +187,7 @@ pub fn run(
         .keep = keep,
         .out = out,
         .mm0_src = mm0_src,
+        .proof_src = proof_src,
         .options = options,
         .marker_options = search_options,
         .fills_holes = std.mem.indexOf(u8, mm0_src, "@hole") != null,
@@ -195,7 +197,7 @@ pub fn run(
     // A marker's own parameters are applied over these by the search.
     state.marker_options.param_defaults = options.params;
 
-    try state.findBlocks(proof_src);
+    try state.findBlocks();
     state.markers = try keep.alloc(std.ArrayListUnmanaged(Marker), state.blocks.len);
     @memset(state.markers, .empty);
     if (state.blocks.len != 0) {
@@ -212,11 +214,16 @@ pub fn run(
 
     var markers = std.ArrayListUnmanaged(Marker).empty;
     for (state.markers) |block_markers| try markers.appendSlice(out, block_markers.items);
+    var text: std.Io.Writer.Allocating = .init(out);
+    writeEdits(&text.writer, proof_src, state.edits.items) catch |err| switch (err) {
+        error.WriteFailed => return error.OutOfMemory,
+        error.OverlappingEdits => |overlap| return overlap,
+    };
     // Copy the arena last: these allocations can add buffers to it.
     var result: Result = .{
         .arena = undefined,
         .markers = try markers.toOwnedSlice(out),
-        .text = try out.dupe(u8, state.working),
+        .text = try text.toOwnedSlice(),
     };
     result.arena = result_arena;
     return result;
@@ -237,12 +244,16 @@ const RunState = struct {
     /// The result's.
     out: std.mem.Allocator,
     mm0_src: []const u8,
+    proof_src: []const u8,
     options: Options,
     marker_options: Search.SourceSuggestionOptions,
     /// Whether the theory has holes, whose values a found proof's line is
     /// reported with.
     fills_holes: bool,
-    /// The proof text with the proofs found so far in place.
+    /// The proof text with the proofs found so far in the block being
+    /// searched in place. No other block matters to a search, and with
+    /// those as given, the block starts where it does in `proof_src`,
+    /// which says which of the theory's scripts it has.
     working: []u8,
     blocks: []const TargetBlock = &.{},
     /// Each block's markers, in text order.
@@ -251,11 +262,11 @@ const RunState = struct {
     edits: std.ArrayListUnmanaged(Edit) = .empty,
 
     /// The blocks of `proof_src` with a marker the run searches.
-    fn findBlocks(self: *RunState, proof_src: []const u8) !void {
+    fn findBlocks(self: *RunState) !void {
         var blocks = std.ArrayListUnmanaged(TargetBlock).empty;
         var parse_arena = ArenaAllocator.init(self.allocator);
         defer parse_arena.deinit();
-        var parser = ProofScript.Parser.initLenient(self.keep, proof_src);
+        var parser = ProofScript.Parser.initLenient(self.keep, self.proof_src);
         while (true) {
             const boundary = parser.pos;
             const block = (try parser.nextBlockRecovering()) orelse break;
@@ -317,30 +328,21 @@ const RunState = struct {
         };
     }
 
-    /// How much longer the working text is than the given one before
-    /// `offset` of the given one, which lies in no edit.
-    fn growthBefore(self: *const RunState, offset: usize) isize {
-        var growth: isize = 0;
-        for (self.edits.items) |edit| {
-            if (edit.span.end <= offset) growth += growthOf(edit.span, edit.text);
-        }
-        return growth;
-    }
-
     /// Search the markers of block `index` in turn, at `point`. A found
     /// proof replaces its marker in the working text, so later markers and
     /// lines see it proven.
     fn searchBlock(self: *RunState, index: usize, point: Analyze.BlockPoint) !void {
         const allocator = self.allocator;
-        const target = self.blocks[index];
         const markers = &self.markers[index];
-        // Every edit so far lies in another block, and every edit this
-        // block makes lies before `cursor` and the next marker after it,
-        // so the marker's offset in the given text is its working offset
-        // less the growth so far.
-        const growth_before = self.growthBefore(target.boundary);
-        var growth = growth_before;
-        const boundary = shift(target.boundary, -growth);
+        const boundary = self.blocks[index].boundary;
+        const given = try allocator.dupe(u8, self.proof_src);
+        allocator.free(self.working);
+        self.working = given;
+        // How much longer the working text is than the given one. Every
+        // edit the block makes lies before `cursor` and the next marker
+        // after it, so the marker's offset in the given text is its
+        // working offset less the growth so far.
+        var growth: isize = 0;
         var cursor = boundary;
         // The found markers whose lines may have holes: where each proof
         // went in the working text, and the growth before it.
@@ -416,7 +418,7 @@ const RunState = struct {
                 // its marker, and has in it the proofs put in the
                 // application's slots before: their edits go, and what
                 // they grew the text by lies inside the span.
-                var before = growth_before;
+                var before: isize = 0;
                 for (markers.items, 0..) |*earlier, at| {
                     const edit = earlier.edit orelse continue;
                     if (shift(edit.span.start, -before) < span.start) {
