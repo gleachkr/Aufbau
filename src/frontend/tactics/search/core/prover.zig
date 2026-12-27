@@ -31,7 +31,10 @@
 //! then: no two shares hold one copy of a member. A step the line itself
 //! writes (`Planned`) sees its shares open under a set law too, and may
 //! divide one between its premises: it is no guess, as the premises, which
-//! the line writes as well, say what each part holds.
+//! the line writes as well, say what each part holds. The bag of such a
+//! step may hold an open part of a step further out, which stands for any
+//! members of that step's bag: the step takes the ones it needs out of it
+//! (`draw`), and leaves the rest open for the others.
 //!
 //! A conclusion node the match postponed with binders it left unbound
 //! (`Terms.postponed`) is checked once the premises are proved and have
@@ -507,6 +510,9 @@ const Split = struct {
     bag: terms_mod.SplitBag,
     /// The split whose premises were being proved when this one was made.
     outer: ?*const Split,
+    /// The line writes the step and the bag has a set law: steps inside may
+    /// divide its open parts, as it may those of splits further out.
+    divides: bool,
     /// Per share, the ground value `sharesFit` last accepted over a ground
     /// bag, which it need not check again. Undoing a binding the bag relied
     /// on only skips that prune: `settle` still decides.
@@ -696,8 +702,11 @@ const Expansion = struct {
 /// to see it with (`Prover.nextWay`).
 const Shares = struct {
     held: []const u32,
-    /// What the other shares leave of the bag, then the whole bag.
-    values: [2]?ExprId,
+    split: *const Split,
+    /// What the other shares leave of the bag, the first value; the second
+    /// is the whole bag (`Prover.wholeBag`).
+    rest: ?ExprId,
+    /// How many of the two values were tried.
     at: usize = 0,
     /// The wvar log's length before the shares took the value being
     /// tried.
@@ -1341,7 +1350,7 @@ pub const Prover = struct {
             try self.wvars.collectUnbound(allocator, goal.expr, &cuts);
             var kept: usize = 0;
             for (cuts.items) |idx| {
-                if (try self.splitOf(idx) != null) solving.shared = true;
+                if (try self.splitOf(self.splits, idx) != null) solving.shared = true;
                 if (!self.wvars.vars.items[idx].cut) continue;
                 cuts.items[kept] = idx;
                 kept += 1;
@@ -1996,11 +2005,10 @@ pub const Prover = struct {
                 }
                 // The rules see the goal with its shares bound: to what
                 // the other shares leave of the bag, or to the whole bag.
-                const rest = try self.remainder(split);
-                const whole = try split.bag.combiner.build(self.terms.theorem, split.bag.members);
                 expansion.shares = .{
                     .held = try allocator.dupe(u32, held.items),
-                    .values = .{ rest, if (whole == rest) null else whole },
+                    .split = split,
+                    .rest = try self.remainder(split),
                 };
                 expansion.at = .shares;
             },
@@ -2013,12 +2021,13 @@ pub const Prover = struct {
                     self.wvars.rollback(start);
                     shares.bound = null;
                 }
-                if (shares.at == shares.values.len) return false;
+                if (shares.at == 2) return false;
                 shares.at += 1;
-                const value = shares.values[shares.at - 1] orelse continue;
                 const start = self.wvars.mark();
-                const fits = for (shares.held) |idx| {
-                    if (!try self.wvars.bind(idx, value)) break false;
+                const value = if (shares.at == 1) shares.rest else try self.wholeBag(shares.split);
+                const skip = value == null or (shares.at == 2 and value == shares.rest);
+                const fits = !skip and for (shares.held) |idx| {
+                    if (!try self.wvars.bind(idx, value.?)) break false;
                 } else true;
                 // With its shares bound, the goal may be one it was reached
                 // through, and the goals below it repeat it in this form:
@@ -2430,6 +2439,16 @@ pub const Prover = struct {
             };
         }
 
+        /// Whether the step may take members out of the unbound wvar `idx`
+        /// in the bag it matches (`draw`), and then which, into `out`.
+        pub fn mayDraw(self: *const Applier, idx: u32, out: *AcuiBag.ExprBag) ProveError!bool {
+            return self.plan != null and try self.prover.mayHold(self.prover.splits, idx, out);
+        }
+
+        pub fn draw(self: *const Applier, idx: u32, member: ExprId) ProveError!?ExprId {
+            return self.prover.draw(self.prover.splits, idx, member);
+        }
+
         /// Whether a conclusion node of rest binders alone divides an open
         /// share: only of a step the line writes, whose premises say how.
         pub fn dividesShares(self: *const Applier) bool {
@@ -2683,7 +2702,13 @@ pub const Prover = struct {
                     var bag = self.terms.split.?;
                     bag.members = try self.records.allocator().dupe(ExprId, bag.members);
                     split = try self.records.allocator().create(Split);
-                    split.?.* = .{ .shares = shares.items, .bag = bag, .outer = self.splits, .fitted = fitted };
+                    split.?.* = .{
+                        .shares = shares.items,
+                        .bag = bag,
+                        .outer = self.splits,
+                        .divides = applier.plan != null and bag.combiner.law.isIdempotent(),
+                        .fitted = fitted,
+                    };
                 }
                 if (self.terms.postponed) |list| checks = (try self.postponedChecks(list, full, filled)) orelse return null;
                 if (!try self.freshBound(entry, bindings, full)) return null;
@@ -3789,11 +3814,11 @@ pub const Prover = struct {
     }
 
     /// The split the unbound wvar `idx` is an open part of (`openParts`),
-    /// if any.
-    fn splitOf(self: *Prover, idx: u32) Error!?*const Split {
+    /// if any, from `first` outwards.
+    fn splitOf(self: *Prover, first: ?*const Split, idx: u32) Error!?*const Split {
         var parts = std.ArrayListUnmanaged(u32).empty;
         defer parts.deinit(self.allocator);
-        var at = self.splits;
+        var at = first;
         while (at) |split| : (at = split.outer) {
             if (std.mem.indexOfScalar(u32, split.shares, idx) != null) return split;
             if (!std.mem.eql(u8, self.wvars.vars.items[idx].sort_name, self.wvars.vars.items[split.shares[0]].sort_name)) continue;
@@ -3825,7 +3850,7 @@ pub const Prover = struct {
                 if (!std.mem.eql(u8, self.wvars.vars.items[part].sort_name, sort)) continue;
                 if (members == null) {
                     members = .{};
-                    for (bag.members) |other| _ = members.?.append(try self.terms.resolveGoal(other));
+                    _ = try self.bagNow(split, &members.?);
                 }
                 if (std.mem.indexOfScalar(ExprId, members.?.slice(), member) != null) continue;
                 if (std.mem.indexOfScalar(u32, out.items, part) == null) try out.append(self.allocator, part);
@@ -3844,16 +3869,151 @@ pub const Prover = struct {
         return false;
     }
 
+    /// The members of `split`'s bag as they now stand, into `out`, which is
+    /// empty, and which of them the template's own members took. A member
+    /// that was an open part of a split further out counts as what it was
+    /// bound to. Under a set law each member is there once.
+    fn bagNow(self: *Prover, split: *const Split, out: *AcuiBag.ExprBag) Error!u64 {
+        const bag = split.bag;
+        const idempotent = bag.combiner.law.isIdempotent();
+        var taken: u64 = 0;
+        for (bag.members, 0..) |raw, from| {
+            const was_taken = bag.taken & (@as(u64, 1) << @intCast(from)) != 0;
+            var held: AcuiBag.ExprBag = .{};
+            const now = try self.terms.resolveGoal(raw);
+            if (now == raw) _ = held.append(raw) else try self.terms.bagMembers(bag.combiner, now, &held);
+            for (held.slice()) |member| {
+                const known = if (idempotent) std.mem.indexOfScalar(ExprId, out.slice(), member) else null;
+                const at = known orelse out.len;
+                if (known == null and !out.append(member)) return error.Unsupported;
+                if (was_taken) taken |= @as(u64, 1) << @intCast(at);
+            }
+        }
+        return taken;
+    }
+
+    /// The whole of `split`'s bag as one expression. A part of it that a
+    /// split further out leaves open is bound to the whole of that one's
+    /// bag. Null when that is refused, or for an empty bag with no unit.
+    fn wholeBag(self: *Prover, split: *const Split) Error!?ExprId {
+        var members: AcuiBag.ExprBag = .{};
+        _ = try self.bagNow(split, &members);
+        for (members.slice()) |member| {
+            const part = self.wvars.of(member) orelse continue;
+            const outer = try self.splitOf(split.outer, part) orelse continue;
+            // The whole of an earlier part's bag may have bound this one.
+            if (!outer.divides or self.wvars.vars.items[part].value != null) continue;
+            const value = try self.wholeBag(outer) orelse return null;
+            if (!try self.wvars.bind(part, value)) return null;
+        }
+        members = .{};
+        _ = try self.bagNow(split, &members);
+        return self.terms.buildBag(split.bag.combiner, &members);
+    }
+
+    /// What the unbound wvar `idx` may still come to hold, into `out`,
+    /// which is empty, when it is an open part of a split, from `first`
+    /// outwards, that others may divide: the split's bag, with what each
+    /// open part in it may hold in the part's place. False when it is none.
+    fn mayHold(self: *Prover, first: ?*const Split, idx: u32, out: *AcuiBag.ExprBag) Error!bool {
+        const own = try self.splitOf(first, idx) orelse return false;
+        if (!own.divides) return false;
+        _ = try self.bagNow(own, out);
+        var parts = std.ArrayListUnmanaged(u32).empty;
+        defer parts.deinit(self.allocator);
+        // The parts in a split's bag are of splits further out, so one walk
+        // outwards replaces them all.
+        var at = own.outer;
+        while (at) |split| : (at = split.outer) {
+            if (!split.divides) continue;
+            parts.clearRetainingCapacity();
+            try self.openParts(split, &parts);
+            var kept: AcuiBag.ExprBag = .{};
+            for (out.slice()) |member| {
+                const part = self.wvars.of(member);
+                if (part == null or std.mem.indexOfScalar(u32, parts.items, part.?) == null) _ = kept.append(member);
+            }
+            if (kept.len == out.len) continue;
+            var members: AcuiBag.ExprBag = .{};
+            _ = try self.bagNow(split, &members);
+            for (members.slice()) |member| {
+                if (!kept.appendDistinct(member)) return error.Unsupported;
+            }
+            out.* = kept;
+        }
+        return true;
+    }
+
+    /// Take `member`, which `mayHold` lists, out of the open part `idx` of a
+    /// split, from `first` outwards: bind the part to the member and a new
+    /// open part, and return that one. Null, binding nothing, when a part
+    /// it is taken out of may not have it as its value.
+    fn draw(self: *Prover, first: ?*const Split, idx: u32, member: ExprId) Error!?ExprId {
+        const split = (try self.splitOf(first, idx)).?;
+        const start = self.wvars.mark();
+        var members: AcuiBag.ExprBag = .{};
+        _ = try self.bagNow(split, &members);
+        if (!try self.drawFromAny(split.outer, members.slice(), member)) return null;
+        const rest = try self.wvars.mint(self.wvars.vars.items[idx].sort_name, &.{}, false);
+        members = .{};
+        _ = members.append(member);
+        _ = members.append(rest);
+        const value = (try self.terms.buildBag(split.bag.combiner, &members)).?;
+        if (try self.wvars.bind(idx, value)) return rest;
+        self.wvars.rollback(start);
+        return null;
+    }
+
+    /// Whether `member` is one of the bag `members`, or can be made one by
+    /// taking it out of an open part among them (`draw`), as is then done.
+    fn drawFromAny(self: *Prover, first: ?*const Split, members: []const ExprId, member: ExprId) Error!bool {
+        if (std.mem.indexOfScalar(ExprId, members, member) != null) return true;
+        for (members) |other| {
+            const part = self.wvars.of(other) orelse continue;
+            var held: AcuiBag.ExprBag = .{};
+            if (!try self.mayHold(first, part, &held)) continue;
+            if (std.mem.indexOfScalar(ExprId, held.slice(), member) == null) continue;
+            if (try self.draw(first, part, member) != null) return true;
+        }
+        return false;
+    }
+
+    /// Settle the parts of `split`'s bag that splits further out leave open:
+    /// a member only a share holds, such as one of a context the line
+    /// writes, is taken out of one of them, and what the shares then do not
+    /// hold of them is nothing. False when a binding is refused.
+    fn settleOuter(self: *Prover, split: *const Split) Error!bool {
+        for (split.shares) |idx| {
+            var held: AcuiBag.ExprBag = undefined;
+            try self.terms.bagMembers(split.bag.combiner, try self.terms.resolveGoal(self.wvars.vars.items[idx].expr), &held);
+            for (held.slice()) |member| {
+                var members: AcuiBag.ExprBag = .{};
+                _ = try self.bagNow(split, &members);
+                // One that is in none may still unify with a member.
+                _ = try self.drawFromAny(split.outer, members.slice(), member);
+            }
+        }
+        var unheld: AcuiBag.ExprBag = .{};
+        if (!try self.left(split, &unheld)) return false;
+        for (unheld.slice()) |member| {
+            const part = self.wvars.of(member) orelse continue;
+            if (try self.splitOf(split.outer, part) == null) continue;
+            const none = (try split.bag.combiner.build(self.terms.theorem, &.{})) orelse return false;
+            if (!try self.wvars.bind(part, none)) return false;
+        }
+        return true;
+    }
+
     /// The members the unbound wvar `idx` may take, into `out`, with its
     /// bag's combiner: those the remainder holds (`left`), or, under a set
     /// law, all the bag's. Null when `idx` is no open part of a split, a
     /// bound share holds more than the bag has, or the bag has a set law
     /// and the step is not `written` on the line (`nextWay`).
     fn shareMembers(self: *Prover, idx: u32, written: bool, out: *AcuiBag.ExprBag) Error!?AcuiBag.Combiner {
-        const split = try self.splitOf(idx) orelse return null;
+        const split = try self.splitOf(self.splits, idx) orelse return null;
         if (split.bag.combiner.law.isIdempotent()) {
             if (!written) return null;
-            for (split.bag.members) |member| _ = out.append(try self.terms.resolveGoal(member));
+            _ = try self.bagNow(split, out);
             return split.bag.combiner;
         }
         if (!try self.left(split, out)) return null;
@@ -3868,7 +4028,7 @@ pub const Prover = struct {
         var found: ?*const Split = null;
         var kept: usize = 0;
         for (held.items) |idx| {
-            const split = try self.splitOf(idx) orelse continue;
+            const split = try self.splitOf(self.splits, idx) orelse continue;
             if (found == null) found = split;
             if (split != found.?) continue;
             held.items[kept] = idx;
@@ -3885,7 +4045,7 @@ pub const Prover = struct {
     fn remainder(self: *Prover, split: *const Split) Error!?ExprId {
         var members: AcuiBag.ExprBag = .{};
         if (!try self.left(split, &members)) return null;
-        return split.bag.combiner.build(self.terms.theorem, members.slice());
+        return self.terms.buildBag(split.bag.combiner, &members);
     }
 
     /// The members of `split`'s bag, resolved, that neither the template's
@@ -3896,8 +4056,7 @@ pub const Prover = struct {
     fn left(self: *Prover, split: *const Split, out: *AcuiBag.ExprBag) Error!bool {
         const bag = split.bag;
         var all: AcuiBag.ExprBag = .{};
-        var used: u64 = bag.taken;
-        for (bag.members) |member| _ = all.append(try self.terms.resolveGoal(member));
+        var used = try self.bagNow(split, &all);
         const idempotent = bag.combiner.law.isIdempotent();
         // An open part a share holds is held through it: only the
         // shares count.
@@ -3949,10 +4108,9 @@ pub const Prover = struct {
                 if (fitted.* == value) continue;
                 if (ground == null) {
                     ground = true;
-                    for (split.bag.members) |member| {
-                        const resolved = try self.terms.resolveGoal(member);
-                        _ = members.append(resolved);
-                        if (try self.wvars.holdsWVar(resolved)) ground = false;
+                    _ = try self.bagNow(split, &members);
+                    for (members.slice()) |member| {
+                        if (try self.wvars.holdsWVar(member)) ground = false;
                     }
                 }
                 var held: AcuiBag.ExprBag = undefined;
@@ -3986,9 +4144,10 @@ pub const Prover = struct {
             const value = (try self.remainder(split)) orelse return .failed;
             if (!try self.wvars.bind(open.items[0], value)) return .failed;
         }
+        if (split.divides and !try self.settleOuter(split)) return .failed;
         const bag = split.bag;
         var members: AcuiBag.ExprBag = .{};
-        for (bag.members) |member| _ = members.append(try self.terms.resolveGoal(member));
+        _ = try self.bagNow(split, &members);
         var strays = std.ArrayListUnmanaged(ExprId).empty;
         for (split.shares) |idx| {
             const value = try self.terms.resolveGoal(self.wvars.vars.items[idx].expr);
@@ -4008,19 +4167,17 @@ pub const Prover = struct {
     /// template's own members did not take. Stops at the first way `tally`
     /// does not pass, which stays in force.
     fn placeStrays(self: *Prover, split: *const Split, strays: []const ExprId, tally: *Tally) Error!bool {
-        const bag = split.bag;
         if (strays.len == 0) return try self.holdsRest(split) and !tally.passes();
         // An earlier placement may have made it a member already.
         const stray = try self.terms.resolveGoal(strays[0]);
-        for (bag.members) |member| {
-            if (try self.terms.resolveGoal(member) == stray) return self.placeStrays(split, strays[1..], tally);
-        }
+        var bag: AcuiBag.ExprBag = .{};
+        _ = try self.bagNow(split, &bag);
+        if (std.mem.indexOfScalar(ExprId, bag.slice(), stray) != null) return self.placeStrays(split, strays[1..], tally);
         const open = try self.wvars.holdsWVar(stray);
         const choices = &tally.route;
         const first = try choices.enter();
         errdefer choices.drop();
-        for (bag.members[first..], first..) |raw, at| {
-            const member = try self.terms.resolveGoal(raw);
+        for (bag.slice()[first..], first..) |member, at| {
             // Two distinct ground members never unify.
             if (!open and !try self.wvars.holdsWVar(member)) continue;
             choices.take(at);

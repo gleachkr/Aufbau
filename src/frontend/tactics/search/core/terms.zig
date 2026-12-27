@@ -581,7 +581,7 @@ pub const Terms = struct {
                     for (members.slice()) |member| {
                         if (!out.append(try self.canonical(member))) return error.Unsupported;
                     }
-                    break :blk try self.buildBag(combiner, &out);
+                    break :blk (try self.buildBag(combiner, &out)) orelse return error.Unsupported;
                 }
                 if (app.args.len > catalog.max_args) return error.Unsupported;
                 var args: [catalog.max_args]ExprId = undefined;
@@ -595,15 +595,13 @@ pub const Terms = struct {
 
     /// The canonical bag of `members`, each already canonical: a
     /// commutative bag sorted, and deduplicated under a set law; a
-    /// sequence as it stands.
-    fn buildBag(self: *Terms, combiner: AcuiBag.Combiner, members: *AcuiBag.ExprBag) Error!ExprId {
+    /// sequence as it stands. Null when it is empty and there is no unit.
+    pub fn buildBag(self: *Terms, combiner: AcuiBag.Combiner, members: *AcuiBag.ExprBag) Error!?ExprId {
         const items = members.items[0..members.len];
-        if (!combiner.law.isCommutative()) {
-            return (try combiner.build(self.theorem, items)) orelse error.Unsupported;
-        }
+        if (!combiner.law.isCommutative()) return combiner.build(self.theorem, items);
         std.mem.sort(ExprId, items, {}, std.sort.asc(ExprId));
         const kept = if (combiner.law.isIdempotent()) AcuiBag.mergeRepeats(items) else items;
-        return (try combiner.build(self.theorem, kept)) orelse error.Unsupported;
+        return combiner.build(self.theorem, kept);
     }
 
     /// `expr` with the current bindings applied, canonical.
@@ -881,7 +879,7 @@ pub const Terms = struct {
                             if (!out.append(member)) return error.Unsupported;
                         }
                     }
-                    return self.buildBag(combiner, &out);
+                    return (try self.buildBag(combiner, &out)) orelse error.Unsupported;
                 }
                 if (app.args.len > catalog.max_args) return error.Unsupported;
                 var args: [catalog.max_args]ExprId = undefined;
@@ -1941,8 +1939,7 @@ fn Matcher(comptime Sink: type) type {
             while (rest != 0) : (rest &= rest - 1) {
                 if (!value.append(self.bindings[@ctz(rest)].?)) return error.Unsupported;
             }
-            if (value.len == 0) return try state.combiner.build(self.terms.theorem, &.{});
-            return try self.terms.buildBag(state.combiner, &value);
+            return self.terms.buildBag(state.combiner, &value);
         }
 
         fn bag(self: *Self, state: BagState, next: ?*const Pending) MatchError!void {
@@ -1967,12 +1964,65 @@ fn Matcher(comptime Sink: type) type {
                 const bit = @as(u64, 1) << @intCast(at);
                 if (state.used & bit != 0 and !overlap) continue;
                 self.take(at);
+                if (state.used & bit == 0) if (try @call(.never_inline, drawable, .{ self, state, member })) |members| {
+                    defer self.terms.allocator.free(members);
+                    try @call(.never_inline, drawPart, .{ self, state, at, members, next });
+                    if (self.cutShort(at + 1 < state.goal.len)) return;
+                    continue;
+                };
                 var after = state;
                 after.used |= bit;
                 after.index += 1;
                 const cell = Pending{ .step = .{ .bag = &after }, .next = next };
                 try self.term(part, member, &cell);
                 if (self.cutShort(at + 1 < state.goal.len)) return;
+            }
+            self.leave();
+        }
+
+        /// The members the step may take out of the goal member `member`
+        /// (`Sink.mayDraw`), for the caller to free; null when it stands
+        /// for itself.
+        fn drawable(self: *Self, state: BagState, member: ExprId) MatchError!?[]const ExprId {
+            if (!@hasDecl(Sink, "mayDraw")) return null;
+            const wvars = self.terms.wvars;
+            const idx = wvars.of(wvars.resolve(member)) orelse return null;
+            if (!state.combiner.law.isIdempotent()) return null;
+            var members: AcuiBag.ExprBag = .{};
+            if (!try self.sink.mayDraw(idx, &members)) return null;
+            return try self.terms.allocator.dupe(ExprId, members.slice());
+        }
+
+        /// Match the next template member against each of `members` in
+        /// turn, taken out of the goal member at `at`, an open part of the
+        /// context: the member joins the goal's, and what is left of the
+        /// part takes the part's place.
+        fn drawPart(self: *Self, state: BagState, at: usize, members: []const ExprId, next: ?*const Pending) MatchError!void {
+            if (!@hasDecl(Sink, "mayDraw")) unreachable;
+            if (members.len == 0) return;
+            // As many as a bag holds, and as `used` counts.
+            if (state.goal.len == AcuiBag.capacity) return error.Unsupported;
+            const wvars = self.terms.wvars;
+            const part = wvars.of(wvars.resolve(state.goal[at])).?;
+            const goal = try self.terms.allocator.alloc(ExprId, state.goal.len + 1);
+            defer self.terms.allocator.free(goal);
+            @memcpy(goal[0..state.goal.len], state.goal);
+            var after = state;
+            after.goal = goal;
+            after.used |= @as(u64, 1) << @intCast(state.goal.len);
+            after.index += 1;
+            const cell = Pending{ .step = .{ .bag = &after }, .next = next };
+            const first = try self.enter();
+            errdefer self.drop();
+            for (members[first..], first..) |member, idx| {
+                self.take(idx);
+                const start = wvars.mark();
+                // A match the sink stopped at stays in force.
+                defer if (!self.stop) wvars.rollback(start);
+                goal[at] = (try self.sink.draw(part, member)) orelse continue;
+                goal[state.goal.len] = member;
+                try self.term(state.template[state.index], member, &cell);
+                if (self.cutShort(idx + 1 < members.len)) return;
             }
             self.leave();
         }
@@ -2039,9 +2089,7 @@ fn Matcher(comptime Sink: type) type {
                 const taken = state.used & (@as(u64, 1) << @intCast(at)) != 0;
                 if (!taken or try self.holds(kept.slice(), member)) _ = left.append(member);
             }
-            // The goal's members are canonical and in order, so the
-            // leftover is canonical as it stands.
-            return state.combiner.build(self.terms.theorem, left.slice());
+            return self.terms.buildBag(state.combiner, &left);
         }
 
         fn startSeq(

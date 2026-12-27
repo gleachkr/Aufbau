@@ -1445,6 +1445,45 @@ test "a step the line writes divides the context an outer step leaves it" {
     try expectOffers(written_split_mm0, line ++ "auto?" ++ after, "auto?", .{}, &.{slot});
 }
 
+test "a step the line writes divides what steps further out leave open" {
+    // The second `cut` has `Q` and what the first leaves it. The first has
+    // not divided its context yet, so that is an open part, out of which
+    // the premises of the second take `R ∧ S` and `T`.
+    const mm0_src = bag_context_rules ++
+        \\term S: wff;
+        \\term T: wff;
+        \\axiom fst (G: ctx) (p q: wff): $ G ⊢ p ∧ q $ > $ G ⊢ p $;
+        \\axiom cut (G H: ctx) (p q: wff): $ G ⊢ p $ > $ H , p ⊢ q $ > $ G , H ⊢ q $;
+        \\axiom weak (G H: ctx) (p: wff): $ G ⊢ p $ > $ G , H ⊢ p $;
+        \\theorem t: $ Q ∧ S , R ∧ S , T ⊢ T $;
+        \\
+    ;
+    const goal = "t\n---\nl1: $ Q ∧ S , R ∧ S , T ⊢ T $ by ";
+    const q = "ax (G := $ ∅ $, p := $ Q ∧ S $) []";
+    const r = "ax (G := $ ∅ $, p := $ R ∧ S $) []";
+    const last = "ax (G := $ ∅ $, p := $ T $) []";
+    // A slot takes all of the context its step may have.
+    inline for (.{
+        .{ "", "R ∧ S , T", "Q ∧ S , (T , Q)", "Q ∧ S , (R ∧ S , (Q , R))" },
+        // Here the line says what the first `cut` leaves the second.
+        .{ ", H := $ R ∧ S , T $", "∅", "T , Q", "R ∧ S , (Q , R)" },
+    }) |case| {
+        const before = "cut (p := $ Q $" ++ case[0] ++ ") [fst [";
+        const middle = "], cut (p := $ R $) [fst [";
+        const after = "], weak (H := $ Q , R $) [";
+        const found = .{ "cut [fst [", "], cut [fst [", "], weak (H := $ Q , R $) [" };
+        try expectOffers(mm0_src, goal ++ before ++ "exact?" ++ middle ++ r ++ after ++ last ++ "]]]", "exact?", .{ .max_results = 1 }, &.{
+            found[0] ++ "ax (G := $ " ++ case[1] ++ " $, p := $ Q ∧ S $) []" ++ found[1] ++ r ++ found[2] ++ last ++ "]]]",
+        });
+        try expectOffers(mm0_src, goal ++ before ++ q ++ middle ++ "exact?" ++ after ++ last ++ "]]]", "exact?", .{ .max_results = 1 }, &.{
+            found[0] ++ q ++ found[1] ++ "ax (G := $ " ++ case[2] ++ " $, p := $ R ∧ S $) []" ++ found[2] ++ last ++ "]]]",
+        });
+        try expectOffers(mm0_src, goal ++ before ++ q ++ middle ++ r ++ after ++ "exact?" ++ "]]]", "exact?", .{ .max_results = 1 }, &.{
+            found[0] ++ q ++ found[1] ++ r ++ found[2] ++ "ax (G := $ " ++ case[3] ++ " $, p := $ T $) []]]]",
+        });
+    }
+}
+
 test "exact? takes one proof of a line for each way to fill its slots" {
     // Each `and_left [ax []]` fits two members of the context, and leaves
     // its rest open: the line has many proofs that fill the slots alike.

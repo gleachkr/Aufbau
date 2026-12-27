@@ -96,7 +96,8 @@ This file records notable user-facing changes to Aufbau. The project follows
   `A , ¬ ¬ B ⊢ B` but not on `¬ ¬ B , A ⊢ B`.
   And where contexts are sets, a step written on the line can now divide
   the part of the context a step further out leaves it, instead of taking
-  all of it or only what no other step has.
+  all of it or only what no other step has; and so can a step inside that
+  one, however deep.
   Two steps of a line can also use a rule such as `∀`- or `∃`-elimination
   with the same bound variable: the second was refused every formula that
   binds it.
