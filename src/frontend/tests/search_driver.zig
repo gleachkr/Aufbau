@@ -713,3 +713,42 @@ test "search driver offers no proof that breaks a line citing the marker's unkno
     try std.testing.expectEqual(@as(usize, 1), result.markers.len);
     try std.testing.expectEqual(.missed, result.markers[0].outcome);
 }
+
+test "search driver checks a proof as the compiler will, whatever the search brought up" {
+    try mm0.CompilerSupport.Tactics.require("search");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const cwd = std.Io.Dir.cwd();
+    const mm0_src = try cwd.readFileAlloc(std.testing.io, "tests/proof_cases/pelletier.mm0", allocator, .unlimited);
+    const auf_src = try cwd.readFileAlloc(std.testing.io, "tests/proof_cases/pelletier.auf", allocator, .unlimited);
+
+    // The proof of a slot deep in `pel34`, whose context comes to hold two
+    // instances of a `∀` for one `all_left`. Which one the checker takes when
+    // the proof does not say must not depend on the variable that came up
+    // first: the search brings them up in another order than the proof does.
+    const theorem = std.mem.indexOf(u8, auf_src, "\npel34\n").?;
+    const slot = "all_left (p := $ ¬ ∀ y (P x ↔ P y) $) [";
+    const start = slot.len + std.mem.lastIndexOf(
+        u8,
+        auf_src[0..std.mem.indexOfPos(u8, auf_src, theorem, "\n\npel35").?],
+        slot,
+    ).?;
+    var end = start;
+    var depth: usize = 1;
+    while (true) : (end += 1) switch (auf_src[end]) {
+        '[' => depth += 1,
+        ']' => {
+            depth -= 1;
+            if (depth == 0) break;
+        },
+        else => {},
+    };
+    const proof_src = try std.mem.concat(allocator, u8, &.{ auf_src[0..start], "auto?", auf_src[end..] });
+    var result = try SearchDriver.run(std.testing.allocator, mm0_src, proof_src, .{});
+    defer result.deinit();
+    try std.testing.expectEqual(@as(usize, 1), result.markers.len);
+    try std.testing.expectEqual(.found, result.markers[0].outcome);
+    var compiler = mm0.Compiler.initWithProof(std.testing.allocator, mm0_src, result.text);
+    std.testing.allocator.free(try compiler.compileMmb(std.testing.allocator));
+}

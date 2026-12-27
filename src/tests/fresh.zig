@@ -43,6 +43,7 @@ const FreshFixture = struct {
             token,
             decl.sort_name,
             decl.sort_id,
+            decl.rank,
         );
     }
 

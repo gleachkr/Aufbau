@@ -190,6 +190,7 @@ pub fn chooseFreshBinding(
         token,
         pool.sort_name,
         pool.sort_id,
+        sort_vars.getTokenDecl(token).?.rank,
     );
     const parser_expr = theorem_vars.get(token) orelse {
         return error.UnknownTheoremVariable;

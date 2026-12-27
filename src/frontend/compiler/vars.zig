@@ -14,6 +14,8 @@ const NameExprMap = std.StringHashMap(*const Expr);
 pub const SortVarDecl = struct {
     sort_name: []const u8,
     sort_id: u8,
+    /// How many were declared before it, of any sort.
+    rank: u32,
 };
 
 pub const SortVarPool = struct {
@@ -38,6 +40,7 @@ pub const SortVarRegistry = struct {
     allocator: std.mem.Allocator,
     tokens: TokenMap,
     pools: std.StringHashMap(SortVarPool),
+    declared: u32 = 0,
 
     pub fn init(allocator: std.mem.Allocator) SortVarRegistry {
         return .{
@@ -87,15 +90,14 @@ pub const SortVarRegistry = struct {
     fn append(
         self: *SortVarRegistry,
         token: []const u8,
-        decl: SortVarDecl,
+        sort_name: []const u8,
+        sort_id: u8,
     ) !void {
-        try self.tokens.put(token, decl);
-        const gop = try self.pools.getOrPut(decl.sort_name);
+        try self.tokens.put(token, .{ .sort_name = sort_name, .sort_id = sort_id, .rank = self.declared });
+        self.declared += 1;
+        const gop = try self.pools.getOrPut(sort_name);
         if (!gop.found_existing) {
-            gop.value_ptr.* = .{
-                .sort_name = decl.sort_name,
-                .sort_id = decl.sort_id,
-            };
+            gop.value_ptr.* = .{ .sort_name = sort_name, .sort_id = sort_id };
         }
         try gop.value_ptr.tokens.append(self.allocator, token);
     }
@@ -133,10 +135,7 @@ pub fn processSortVarAnnotations(
             if (sort_vars.getTokenDecl(token) != null) {
                 return error.DuplicateVarsToken;
             }
-            try sort_vars.append(token, .{
-                .sort_name = sort_name,
-                .sort_id = sort_id,
-            });
+            try sort_vars.append(token, sort_name, sort_id);
         }
     }
 }
@@ -205,6 +204,7 @@ pub fn readMath(
             word.text,
             decl.sort_name,
             decl.sort_id,
+            decl.rank,
         );
     }
 }

@@ -1,0 +1,12 @@
+-- Nothing says whether `drop` takes `P v` or `P w` out of the context. The
+-- checker takes the variable that `@vars` declares first, whichever came up
+-- first in the proof.
+v_first
+-------
+l1: $ P v ↔ P v $ by say
+l2: $ Q $ by both [drop [two (a := $ v $, b := $ w $)], one (a := $ w $)]
+
+w_first
+-------
+l1: $ P w ↔ P w $ by say
+l2: $ Q $ by both [drop [two (a := $ v $, b := $ w $)], one (a := $ w $)]

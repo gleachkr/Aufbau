@@ -476,7 +476,10 @@ pub fn exprIdLessThan(theorem: *const TheoremContext, lhs: ExprId, rhs: ExprId) 
 }
 
 /// Structural order: variables, then placeholders by id, then applications
-/// by term id, arity and arguments.
+/// by term id, arity and arguments. The theorem's own variables come before
+/// those of `@vars`, which go in the order they are declared in: what the
+/// checker takes where a step leaves it a choice goes by this order, and is
+/// not to depend on which variable came up first.
 pub fn compareExprIds(
     theorem: *const TheoremContext,
     lhs: ExprId,
@@ -487,7 +490,7 @@ pub fn compareExprIds(
     const rhs_node = theorem.interner.node(rhs);
     return switch (lhs_node.*) {
         .variable => |lhs_var| switch (rhs_node.*) {
-            .variable => |rhs_var| compareVarIds(lhs_var, rhs_var),
+            .variable => |rhs_var| compareVarIds(theorem, lhs_var, rhs_var),
             .placeholder => .lt,
             .app => .lt,
         },
@@ -514,7 +517,7 @@ pub fn compareExprIds(
     };
 }
 
-fn compareVarIds(lhs: anytype, rhs: @TypeOf(lhs)) std.math.Order {
+fn compareVarIds(theorem: *const TheoremContext, lhs: anytype, rhs: @TypeOf(lhs)) std.math.Order {
     return switch (lhs) {
         .theorem_var => |lhs_id| switch (rhs) {
             .theorem_var => |rhs_id| std.math.order(lhs_id, rhs_id),
@@ -522,7 +525,11 @@ fn compareVarIds(lhs: anytype, rhs: @TypeOf(lhs)) std.math.Order {
         },
         .dummy_var => |lhs_id| switch (rhs) {
             .theorem_var => .gt,
-            .dummy_var => |rhs_id| std.math.order(lhs_id, rhs_id),
+            .dummy_var => |rhs_id| blk: {
+                const dummies = theorem.theorem_dummies.items;
+                const by_rank = std.math.order(dummies[lhs_id].rank, dummies[rhs_id].rank);
+                break :blk if (by_rank != .eq) by_rank else std.math.order(lhs_id, rhs_id);
+            },
         },
     };
 }

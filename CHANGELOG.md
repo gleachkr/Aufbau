@@ -103,6 +103,11 @@ This file records notable user-facing changes to Aufbau. The project follows
   binds it.
   And a step may write a context that holds a formula its rule names as
   well, such as `contra_left (g := $ B , A $, a := $ A $)`.
+- Where nothing says which of two formulas of a context a step uses, and
+  they differ in a `@vars` variable, the checker takes the variable declared
+  first in `@vars`. It took the one that came up first in the proof, so the
+  same line could check in one proof and not in another, and a proof that
+  `auto?` found could fail once it was filled in.
 - Two crashes: on a proof whose lines have holes and use a term the theory
   declares wrongly (with a malformed `@acui`, say), and on listing the rules
   that fit a goal, where a rule's conclusion had to be rewritten to the goal

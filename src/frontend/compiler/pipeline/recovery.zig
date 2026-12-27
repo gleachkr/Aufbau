@@ -167,5 +167,6 @@ pub fn cloneSortVarRegistry(
         .allocator = allocator,
         .tokens = try cloneManagedMap(allocator, &src.tokens),
         .pools = try cloneManagedMap(allocator, &src.pools),
+        .declared = src.declared,
     };
 }

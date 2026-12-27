@@ -4428,8 +4428,8 @@ pub const Prover = struct {
         };
         const theorem = self.terms.theorem;
         if (!self.theorem_vars.contains(token)) {
-            const sort_id = self.context.parser.core.sort_names.get(sort_name) orelse return null;
-            theorem.ensureNamedDummyParserVar(self.context.parser.core.allocator, self.theorem_vars, token, sort_name, sort_id) catch |err| switch (err) {
+            const decl = self.context.sort_vars.getTokenDecl(token) orelse return null;
+            theorem.ensureNamedDummyParserVar(self.context.parser.core.allocator, self.theorem_vars, token, sort_name, decl.sort_id, decl.rank) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => return null,
             };

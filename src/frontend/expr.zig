@@ -47,6 +47,10 @@ pub const DummyInfo = struct {
     sort_name: []const u8,
     sort_id: u8,
     deps: u55,
+    /// The place of a `@vars` variable among all that the theory declares,
+    /// by which it is ordered (`AcuiSupport.compareExprIds`); other dummies
+    /// come after those.
+    rank: u32 = std.math.maxInt(u32),
 };
 
 /// Discriminates the two users of the shared `PlaceholderId` space (one
@@ -1668,6 +1672,7 @@ pub const TheoremContext = struct {
         token: []const u8,
         sort_name: []const u8,
         sort_id: u8,
+        rank: u32,
     ) !void {
         if (theorem_vars.contains(token)) return;
 
@@ -1677,6 +1682,7 @@ pub const TheoremContext = struct {
             .dummy_var => |id| id,
             else => unreachable,
         };
+        self.theorem_dummies.items[dummy_id].rank = rank;
         const dummy_info = try self.requireDummyInfo(dummy_id);
 
         const expr = try parser_allocator.create(Expr);
