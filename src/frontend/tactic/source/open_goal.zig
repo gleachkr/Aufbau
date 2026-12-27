@@ -33,9 +33,9 @@ const types = @import("../types.zig");
 const ExprId = @import("../../expr.zig").ExprId;
 const TheoremContext = @import("../../expr.zig").TheoremContext;
 const ProofScript = @import("../../proof_script.zig");
-const TextUtil = @import("../../text_util.zig");
 const OpenTerms = @import("../../compiler/inference/open_terms.zig");
 const OpenGoals = @import("../../compiler/check/open_goals.zig");
+const UnknownNames = @import("../../compiler/check/unknown_names.zig");
 const mintHintHole = @import("../../compiler/check/inline_hints.zig").mintHintHole;
 const Ref = ProofScript.Ref;
 const ProofLine = ProofScript.ProofLine;
@@ -46,7 +46,6 @@ const Rules = @import("../../rules.zig");
 const TemplateExpr = Rules.TemplateExpr;
 const AcuiBag = @import("../../acui_bag.zig");
 const GlobalEnv = @import("../../env.zig").GlobalEnv;
-const TrustedParser = @FieldType(@import("../../parse_recovery.zig").MM0Parser, "core");
 const Context = types.Context;
 const Goal = types.Goal;
 const SourceSuggestion = types.SourceSuggestion;
@@ -85,7 +84,10 @@ pub fn actions(
         site.block_lines,
     );
     // Only a line states its premises, so only a line names their unknowns.
-    const names: ?NameSet = if (site.top_level) try unknownNames(allocator, site) else null;
+    const names: ?UnknownNames.Set = if (site.top_level)
+        try UnknownNames.ofLines(allocator, &site.context.parser.core, site.block_lines)
+    else
+        null;
     var planned = std.ArrayListUnmanaged(Planned).empty;
     for (candidates) |*candidate| {
         if (try plan(allocator, site, pool, labels, names, candidate)) |p| {
@@ -155,7 +157,7 @@ fn plan(
     pool: []const Fact,
     block_labels: ProofScript.FreshLabels,
     /// The unknown names the proof uses, on a line; null inline.
-    names: ?NameSet,
+    names: ?UnknownNames.Set,
     candidate: *ApplyCandidate,
 ) !?Planned {
     const rule = &site.context.env.rules.items[candidate.rule_id];
@@ -301,7 +303,7 @@ fn nameOpenBinders(
     candidate: *ApplyCandidate,
     /// `openShares` of the candidate.
     shares: []const bool,
-    used: NameSet,
+    used: UnknownNames.Set,
 ) ![]const ?ExprId {
     const parser = &site.context.parser.core;
     const bindings = try allocator.dupe(?ExprId, candidate.bindings);
@@ -318,7 +320,7 @@ fn nameOpenBinders(
         }
         const prefix = parser.sort_unknown_prefixes.get(arg.sort_name) orelse continue;
         const base = arg_name orelse continue;
-        const name = (try freshUnknown(allocator, parser, prefix, base, used, minted.items)) orelse continue;
+        const name = (try UnknownNames.fresh(allocator, parser, prefix, base, 0, used, minted.items)) orelse continue;
         try minted.append(allocator, name);
         bindings[idx] = try candidate.theorem.addNamedLineHolePlaceholder(arg.sort_name, name);
     }
@@ -474,86 +476,6 @@ fn isAnonymousHole(theorem: *const TheoremContext, expr: ExprId) bool {
     };
     const info = theorem.placeholderInfo(pid) orelse return false;
     return info.line_hole and info.name == null;
-}
-
-/// `prefix` and `base`, numbered when `used` or `minted` already has that
-/// name. Null when the token would not read as an unknown with `prefix`.
-fn freshUnknown(
-    allocator: std.mem.Allocator,
-    parser: *const TrustedParser,
-    prefix: []const u8,
-    base: []const u8,
-    used: NameSet,
-    minted: []const []const u8,
-) !?[]const u8 {
-    for (base) |c| {
-        if (parser.left_delims[c] or parser.right_delims[c]) return null;
-    }
-    var number: usize = 0;
-    while (true) : (number += 1) {
-        const name = if (number == 0)
-            try std.mem.concat(allocator, u8, &.{ prefix, base })
-        else
-            try std.fmt.allocPrint(allocator, "{s}{s}{d}", .{ prefix, base, number });
-        const read = parser.unknownPrefixOf(name) orelse return null;
-        if (!std.mem.eql(u8, read, prefix) or parser.hole_tokens.contains(name)) return null;
-        if (!used.contains(name) and !hasName(minted, name)) return name;
-    }
-}
-
-/// Names of unknowns, as written.
-const NameSet = std.StringHashMapUnmanaged(void);
-
-/// The unknown names the `?`'s proof writes: every token of a statement or
-/// a binding value, inline applications' included, that reads as a named
-/// unknown.
-fn unknownNames(allocator: std.mem.Allocator, site: Site) !NameSet {
-    var names: NameSet = .empty;
-    const parser = &site.context.parser.core;
-    if (parser.sort_unknown_prefixes.count() == 0) return names;
-    for (site.block_lines) |line| {
-        try addUnknownNames(allocator, parser, &names, line.assertion.text);
-        try addApplicationNames(allocator, parser, &names, line.application);
-    }
-    return names;
-}
-
-fn addApplicationNames(
-    allocator: std.mem.Allocator,
-    parser: *const TrustedParser,
-    names: *NameSet,
-    application: RuleApplication,
-) !void {
-    for (application.arg_bindings) |binding| {
-        try addUnknownNames(allocator, parser, names, binding.formula.text);
-    }
-    for (application.refs) |ref| switch (ref) {
-        .application => |child| try addApplicationNames(allocator, parser, names, child),
-        .hyp, .line => {},
-    };
-}
-
-fn addUnknownNames(
-    allocator: std.mem.Allocator,
-    parser: *const TrustedParser,
-    names: *NameSet,
-    math: []const u8,
-) !void {
-    var tokens: TextUtil.MathTokenCursor = .{
-        .src = math,
-        .left_delims = parser.left_delims,
-        .right_delims = parser.right_delims,
-    };
-    while (tokens.next()) |token| {
-        if (parser.unknownPrefixOf(token.text) != null) try names.put(allocator, token.text, {});
-    }
-}
-
-fn hasName(names: []const []const u8, name: []const u8) bool {
-    for (names) |other| {
-        if (std.mem.eql(u8, other, name)) return true;
-    }
-    return false;
 }
 
 /// The bindings `candidate` must write for its `@fresh` binders: each one

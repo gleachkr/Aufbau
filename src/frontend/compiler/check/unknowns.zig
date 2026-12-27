@@ -23,6 +23,7 @@ const AcuiBag = @import("../../acui_bag.zig");
 const Canonicalizer = @import("../../normalizer.zig").Canonicalizer;
 const Holes = @import("../holes.zig");
 const SurfaceExpr = @import("../../surface_expr.zig");
+const UnknownNames = @import("./unknown_names.zig");
 
 pub const Unknowns = struct {
     /// Each bound name's value.
@@ -158,17 +159,65 @@ pub const Unknowns = struct {
         }
     }
 
-    /// Which names `writeKnown` writes in: every name something is known
-    /// of, or only those whose value is complete.
-    pub const Which = enum { any, fixed };
+    /// Names for the open parts of shapes that stand for no name yet, so that
+    /// a proof written with the shapes still says which parts are the same.
+    /// Names are allocated from `allocator` and not freed: give it an arena.
+    pub const PartNames = struct {
+        allocator: std.mem.Allocator,
+        parser: *const MM0Parser,
+        /// The names the proof uses, and those given here.
+        used: UnknownNames.Set,
+        given: std.AutoHashMapUnmanaged(PlaceholderId, []const u8) = .empty,
+        /// The terms whose open parts all have names: shapes share parts, and
+        /// each is walked once.
+        covered: std.AutoHashMapUnmanaged(ExprId, void) = .empty,
+
+        /// Name each open part of `shape`, what is known of `name`, that has
+        /// no name: `name` with a number (`?f1`), under the prefix of the
+        /// part's own sort. False when a part's sort has no `@unknown`
+        /// prefix; parts before it keep the names they got.
+        fn cover(
+            self: *PartNames,
+            unknowns: *const Unknowns,
+            theorem: *const TheoremContext,
+            name: []const u8,
+            shape: ExprId,
+        ) !bool {
+            switch (theorem.interner.node(shape).*) {
+                .variable => return true,
+                .placeholder => |pid| {
+                    if (unknowns.open.contains(pid) or self.given.contains(pid)) return true;
+                    const info = theorem.placeholderInfo(pid) orelse return false;
+                    const parser = &self.parser.core;
+                    const prefix = parser.sort_unknown_prefixes.get(info.sort_name) orelse return false;
+                    const own_prefix = parser.unknownPrefixOf(name) orelse return false;
+                    // `?f1`'s parts are `?f2`, .., not `?f11`.
+                    const base = std.mem.trimEnd(u8, name[own_prefix.len..], "0123456789");
+                    const part = (try UnknownNames.fresh(self.allocator, parser, prefix, base, 1, self.used, &.{})) orelse return false;
+                    try self.used.put(self.allocator, part, {});
+                    try self.given.put(self.allocator, pid, part);
+                    return true;
+                },
+                .app => |app| {
+                    if (!theorem.containsPlaceholder(shape) or self.covered.contains(shape)) return true;
+                    for (app.args) |arg| {
+                        if (!try self.cover(unknowns, theorem, name, arg)) return false;
+                    }
+                    try self.covered.put(self.allocator, shape, {});
+                    return true;
+                },
+            }
+        }
+    };
 
     /// `surface` with what is known of each name written in: a solved name
-    /// as its value, a partly solved one as its shape (unless `which` is
-    /// `.fixed`). Every other hole is a fresh placeholder, one per name;
-    /// `names` maps each placeholder that stands for a name (these, and the
-    /// open parts of the shapes) to it. A value is written without the units
-    /// its bags carry (`AcuiBag.withoutUnits`), and not at all where it
-    /// cannot stand (`canStand`). Null when nothing is written in, or a
+    /// as its value, a partly solved one as its shape. With `parts`, a shape
+    /// goes in only when each of its open parts has a name, which `parts`
+    /// gives to those without one. Every other hole is a fresh placeholder,
+    /// one per name; `names` maps each placeholder that stands for a name
+    /// (these, and the open parts of the shapes) to it. A value is written
+    /// without the units its bags carry (`AcuiBag.withoutUnits`), and not at
+    /// all where it cannot stand (`canStand`). Null when nothing is written in, or a
     /// hole's sort is unknown.
     pub fn writeKnown(
         self: *const Unknowns,
@@ -177,7 +226,7 @@ pub const Unknowns = struct {
         env: *const GlobalEnv,
         registry: *const RewriteRegistry,
         surface: *const Expr,
-        which: Which,
+        parts: ?*PartNames,
         names: *std.AutoHashMapUnmanaged(PlaceholderId, []const u8),
     ) !?ExprId {
         var minted: std.StringHashMapUnmanaged(ExprId) = .empty;
@@ -190,7 +239,7 @@ pub const Unknowns = struct {
             registry,
             surface,
             false,
-            which,
+            parts,
             names,
             &minted,
             &any_known,
@@ -200,6 +249,10 @@ pub const Unknowns = struct {
         while (it.next()) |entry| {
             const slot = try names.getOrPut(allocator, entry.key_ptr.*);
             if (!slot.found_existing) slot.value_ptr.* = entry.value_ptr.*;
+        }
+        if (parts) |given| {
+            var part = given.given.iterator();
+            while (part.next()) |entry| try names.put(allocator, entry.key_ptr.*, entry.value_ptr.*);
         }
         return goal;
     }
@@ -212,7 +265,7 @@ pub const Unknowns = struct {
         registry: *const RewriteRegistry,
         expr: *const Expr,
         binds: bool,
-        which: Which,
+        parts: ?*PartNames,
         names: *std.AutoHashMapUnmanaged(PlaceholderId, []const u8),
         minted: *std.StringHashMapUnmanaged(ExprId),
         any_known: *bool,
@@ -223,10 +276,9 @@ pub const Unknowns = struct {
             .hole => |hole| {
                 if (hole.name) |name| {
                     if (try self.known(theorem, name)) |known_value| {
-                        // A bound value can hold a placeholder (`substitute`).
-                        const fixed = known_value.complete and
-                            !theorem.containsPlaceholder(known_value.value);
-                        if ((which == .any or fixed) and try canStand(theorem, known_value.value, binds)) {
+                        if (try canStand(theorem, known_value.value, binds) and
+                            (parts == null or try parts.?.cover(self, theorem, name, known_value.value)))
+                        {
                             any_known.* = true;
                             return try AcuiBag.withoutUnits(allocator, theorem, registry, env, known_value.value);
                         }
@@ -252,7 +304,7 @@ pub const Unknowns = struct {
                         registry,
                         arg,
                         info.bound,
-                        which,
+                        parts,
                         names,
                         minted,
                         any_known,

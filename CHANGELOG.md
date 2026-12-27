@@ -52,6 +52,10 @@ This file records notable user-facing changes to Aufbau. The project follows
 - An inline `?` offers the rules that fit its goal also where the rest of the
   line fixes only part of it, as in `and_r [?]` or `mp [?, ?]`. It offered
   none there. A rule the line would refuse is left out.
+- **Fill in available unknowns** also writes a named unknown the proof has
+  fixed only in part: `?f` becomes `?f1 ∧ q` once a line needs its right side
+  to be `q`. Each open part gets a new name, the same one wherever the part
+  occurs, or the name of the unknown it is known to equal.
 - `exact?` answers faster where many proofs fit: it checks those it offers,
   not every one it finds.
 - The compiler and the verifier no longer share an MM0 parser. The

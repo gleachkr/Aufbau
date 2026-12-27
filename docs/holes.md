@@ -709,9 +709,13 @@ unknowns** action writes every name the proof has fixed as its value,
 wherever the proof names it, in one edit: each assertion and explicit
 binding that names one is reprinted with the fixed names written in and
 the open ones kept, so `?Γh , ?φp ⊢ ⊥` becomes `?Γh , ¬ P x ⊢ ⊥` once
-another line fixes `?φp`. A name whose value the pre-pass only shaped is
-left as written. The values are the ones the walk wrote into the lines it
-checked (`writeBoundUnknowns`), less the units of their `@acui` bags where
+another line fixes `?φp`. A name the pre-pass only shaped is written as
+its shape: when `and_r [l1]` proves `q`, `l1: $ ?f $` becomes
+`l1: $ ?f1 ∧ q $`. An open part that stands for another name is written as
+that name, any other as a new one, the unknown's own with a number, the same
+wherever the part occurs (`PartNames`). The name is left as written when an
+open part's sort has no `@unknown` prefix. The values are the ones the walk
+wrote into the lines it checked (`writeBoundUnknowns`), less the units of their `@acui` bags where
 the unit laws remove them (`AcuiBag.withoutUnits`): `ax`'s `g , a` with `g`
 left to the empty context `_` fixes a name as `_ , p`, written and shown
 as `p`, the same context up to those laws. So the proof checks the same

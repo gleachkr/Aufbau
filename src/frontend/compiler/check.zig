@@ -66,6 +66,7 @@ const NewLine = @import("../tactic/api.zig").NewLine;
 const Land = @import("../tactic/source/land.zig");
 const NamedUnknowns = @import("./check/unknowns.zig");
 const UnknownsSolve = @import("./check/unknowns_solve.zig");
+const UnknownNames = @import("./check/unknown_names.zig");
 const Apply = @import("./check/apply.zig");
 const Idents = @import("../idents.zig");
 const RuleDecl = @import("../env.zig").RuleDecl;
@@ -547,7 +548,7 @@ pub const LineWalk = struct {
             &self.theory.env,
             &self.theory.registry,
             surface,
-            .any,
+            null,
             &names,
         )) orelse return null;
         return try OpenGoals.formatGoalNamed(
@@ -1023,14 +1024,21 @@ pub const LineWalk = struct {
     }
 
     /// Once the lines are walked, each math string of the block that names
-    /// a fixed unknown (a line's assertion, an explicit binding's value),
-    /// written with every fixed name as its value and the others kept. A
-    /// value goes in as the walk wrote it into the line it checked
-    /// (`writeBoundUnknowns`), so the written proof checks as this one did.
+    /// an unknown the proof fixes, in whole or in part (a line's assertion,
+    /// an explicit binding's value), written with every such name as its
+    /// value or its shape and the others kept. Both go in as the walk wrote
+    /// them into the line it checked (`writeBoundUnknowns`), but that a
+    /// shape's open parts are named, the same part alike in every line
+    /// (`Unknowns.PartNames`), so the written proof checks as this one did.
     pub fn writeFixedUnknowns(self: *LineWalk) !void {
         const sink = self.compiler.hole_inference_sink orelse return;
         if (!sink.fixed_unknowns) return;
         if (self.unknowns.bound.count() == 0 and self.unknowns.partial.count() == 0) return;
+        var parts: NamedUnknowns.Unknowns.PartNames = .{
+            .allocator = self.allocator,
+            .parser = &self.theory.parser,
+            .used = try UnknownNames.ofLines(self.allocator, &self.theory.parser.core, self.block.lines),
+        };
         for (self.block.lines) |line| {
             const parsed = Holes.parseAssertion(
                 &self.theory.parser,
@@ -1044,9 +1052,9 @@ pub const LineWalk = struct {
             };
             switch (parsed) {
                 .concrete => {},
-                .holey => |surface| try self.writeFixedIn(sink, line.assertion.span, surface),
+                .holey => |surface| try self.writeFixedIn(sink, line.assertion.span, surface, &parts),
             }
-            try self.writeFixedInBindings(sink, line.application);
+            try self.writeFixedInBindings(sink, line.application, &parts);
         }
     }
 
@@ -1056,9 +1064,10 @@ pub const LineWalk = struct {
         self: *LineWalk,
         sink: *HoleInferenceSink,
         app: ProofScript.RuleApplication,
+        parts: *NamedUnknowns.Unknowns.PartNames,
     ) !void {
         for (app.refs) |ref| switch (ref) {
-            .application => |child| try self.writeFixedInBindings(sink, child),
+            .application => |child| try self.writeFixedInBindings(sink, child, parts),
             else => {},
         };
         if (app.arg_bindings.len == 0) return;
@@ -1066,7 +1075,7 @@ pub const LineWalk = struct {
         const rule = &self.theory.env.rules.items[rule_id];
         for (app.arg_bindings) |binding| {
             const surface = (try self.bindingSurface(rule, binding)) orelse continue;
-            try self.writeFixedIn(sink, binding.formula.span, surface.expr);
+            try self.writeFixedIn(sink, binding.formula.span, surface.expr, parts);
         }
     }
 
@@ -1077,6 +1086,7 @@ pub const LineWalk = struct {
         sink: *HoleInferenceSink,
         math: Span,
         surface: *const Expr,
+        parts: *NamedUnknowns.Unknowns.PartNames,
     ) !void {
         if (!NamedUnknowns.hasNamed(surface)) return;
         var names: std.AutoHashMapUnmanaged(PlaceholderId, []const u8) = .empty;
@@ -1087,7 +1097,7 @@ pub const LineWalk = struct {
             &self.theory.env,
             &self.theory.registry,
             surface,
-            .fixed,
+            parts,
             &names,
         )) orelse return;
         const text = (try OpenGoals.formatGoalNamed(

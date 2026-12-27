@@ -2088,7 +2088,9 @@ const Solver = struct {
     /// drops its units and every anonymous open part but the first (but
     /// the first of each run of neighbours, without commutativity), and
     /// keeps its nesting otherwise. One left with a single anonymous open
-    /// part is that part.
+    /// part is that part. A part kept for others too is a variable of its
+    /// own: `G , H , p` shows as `_ , p`, and that `_` is not `G`, which
+    /// another shape may hold.
     fn writtenShape(self: *Solver, shape: ExprId, read_out: *ReadOut) anyerror!ExprId {
         const theorem = self.inputs.theorem;
         const app = switch (theorem.interner.node(shape).*) {
@@ -2118,7 +2120,12 @@ const Solver = struct {
 
     fn writtenBag(self: *Solver, combiner: AcuiBag.Combiner, bag: ExprId, read_out: *ReadOut) !ExprId {
         var merge: BagMerge = .{ .commutative = combiner.law == .set or combiner.law == .multiset };
-        if (try self.writtenMembers(combiner, bag, read_out, &merge)) |written| return written;
+        var written = try self.writtenMembers(combiner, bag, read_out, &merge);
+        if (merge.merged) {
+            merge = .{ .commutative = merge.commutative, .stand_in = true };
+            written = try self.writtenMembers(combiner, bag, read_out, &merge);
+        }
+        if (written) |members| return members;
         // Only units: the unit law removes them all.
         return (try combiner.build(self.inputs.theorem, &.{})) orelse bag;
     }
@@ -2129,6 +2136,10 @@ const Solver = struct {
         open_kept: bool = false,
         /// The last member kept is one.
         last_open: bool = false,
+        /// An open part went with the one kept before it.
+        merged: bool = false,
+        /// Whether to keep a new variable in place of each open part kept.
+        stand_in: bool = false,
     };
 
     /// `node`'s members under `combiner` as `writtenShape` keeps them, in
@@ -2157,9 +2168,13 @@ const Solver = struct {
         defer merge.last_open = anonymous;
         if (!anonymous) return try self.writtenShape(node, read_out);
         const merges = if (merge.commutative) merge.open_kept else merge.last_open;
-        if (merges) return null;
+        if (merges) {
+            merge.merged = true;
+            return null;
+        }
         merge.open_kept = true;
-        return node;
+        if (!merge.stand_in) return node;
+        return try self.mint(try SurfaceExpr.exprIdSortName(theorem, &self.inputs.theory.env, node));
     }
 
     /// Whether the resolved `expr` mentions a variable.

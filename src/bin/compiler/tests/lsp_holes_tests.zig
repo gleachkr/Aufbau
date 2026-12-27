@@ -450,6 +450,102 @@ test "LSP code action writes the fixed named unknowns throughout the proof" {
     try std.testing.expectEqualStrings("$ (r -> s) /\\ p $", edits[2].newText);
 }
 
+/// `proof_text` with "Fill in available unknowns" applied at its line `l1`,
+/// or null when it is not offered.
+fn fillUnknowns(arena: std.mem.Allocator, mm0_text: []const u8, proof_text: []const u8) !?[]const u8 {
+    const mm0_uri = "file:///tmp/lsp-shaped-unknowns.mm0";
+    const proof_uri = "file:///tmp/lsp-shaped-unknowns.auf";
+    var session: Session = undefined;
+    session.init();
+    defer session.deinit();
+    try session.handler.putDocument(mm0_uri, mm0_text, 1);
+    try session.handler.putDocument(proof_uri, proof_text, 1);
+    const l1 = std.mem.indexOf(u8, proof_text, "l1:").?;
+    const action = (try codeActionTitled(&session.handler, session.arena(), proof_uri, proof_text, l1, "Fill in available unknowns")) orelse
+        return null;
+    var text = proof_text;
+    const edits = action.edit.?.changes.?.map.get(proof_uri).?;
+    // Later edits first, so the ranges of the others stay right.
+    var left = edits.len;
+    while (left > 0) {
+        left -= 1;
+        const loc = lsp.offsets.rangeToLoc(text, edits[left].range, .@"utf-16");
+        text = try std.mem.concat(arena, u8, &.{ text[0..loc.start], edits[left].newText, text[loc.end..] });
+    }
+    return text;
+}
+
+test "LSP writes a partly known unknown as its shape, its open parts named" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const theory =
+        \\delimiter $ ( ) $;
+        \\--| @hole _wff
+        \\--| @unknown ?
+        \\provable sort wff;
+        \\--| @hole _nat
+        \\sort nat;
+        \\term an (a b: wff): wff; infixl an: $/\$ prec 35;
+        \\term is (n: nat): wff;
+        \\axiom and_l (a b: wff): $ a /\ b $ > $ a $;
+        \\axiom and_r (a b: wff): $ a /\ b $ > $ b $;
+        \\axiom dbl (a b: wff): $ (a /\ a) /\ b $ > $ b $;
+        \\axiom of (n: nat) (a: wff): $ is n /\ a $ > $ a $;
+        \\theorem main (p q: wff): $ p $ > $ q $;
+    ;
+    const cases = [_][3][]const u8{
+        // An open part gets a name.
+        .{ "l1: $ ?f $ by ?\nl2: $ q $ by and_r [l1]", "$ ?f1 /\\ q $", "" },
+        // The same part gets the same one, and none the proof uses.
+        .{
+            "l1: $ ?f $ by ?\nl2: $ q $ by dbl [l1]\nl3: $ ?f1 $ by ?\nl4: $ q $ by and_r [l3]",
+            "$ ?f2 /\\ ?f2 /\\ q $",
+            "$ ?f3 /\\ q $",
+        },
+        // A part another name stands for is written as that name.
+        .{ "l1: $ ?f $ by ?\nl2: $ ?g $ by and_l [l1]\nl3: $ q $ by and_r [l1]", "$ ?g /\\ q $", "l2: $ ?g $" },
+    };
+    for (cases) |case| {
+        const proof_text = try std.mem.concat(arena, u8, &.{ "main\n----\n", case[0] });
+        const filled = (try fillUnknowns(arena, theory, proof_text)) orelse return error.ExpectedFixedUnknownsAction;
+        errdefer std.debug.print("{s}\n", .{filled});
+        for (case[1..]) |part| try std.testing.expect(std.mem.indexOf(u8, filled, part) != null);
+        // Nothing more is known of the names it wrote.
+        try std.testing.expectEqual(null, try fillUnknowns(arena, theory, filled));
+    }
+    // `nat` has no `@unknown` prefix to name the open part with.
+    try std.testing.expectEqual(null, try fillUnknowns(arena, theory, "main\n----\nl1: $ ?f $ by ?\nl2: $ q $ by of [l1]"));
+}
+
+test "LSP names a context's open share apart from the members it stands for" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // `split`'s `G` and `H` are both open. `?Γa` is `G , s`; `?Γc` is
+    // `G , H , r`, where one name says all there is to say of `G , H`. That
+    // name is not `G`'s: `H` may have members `G` does not.
+    const theory = try std.mem.replaceOwned(
+        u8,
+        arena,
+        try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "tests/proof_cases/pass_unknown_binding_discharge.mm0", arena, .unlimited),
+        "theorem ipm",
+        \\axiom split (g h: ctx) (a b c d: wff): $ g , c ⊢ a $ > $ h ⊢ b $ > $ g , h , d ⊢ b $;
+        \\theorem ipm
+        ,
+    );
+    const filled = (try fillUnknowns(arena, theory,
+        \\ipm
+        \\---
+        \\l1: $ ?Γa ⊢ p $ by ?
+        \\l2: $ ?Γc ⊢ q $ by split (c := $ p $, d := $ q $) [l1, ?]
+        \\l3: $ _ ⊢ p → q → p $ by ?
+    )) orelse return error.ExpectedFixedUnknownsAction;
+    errdefer std.debug.print("{s}\n", .{filled});
+    try std.testing.expect(std.mem.indexOf(u8, filled, "$ ?Γa1 , p ⊢ p $") != null);
+    try std.testing.expect(std.mem.indexOf(u8, filled, "$ ?Γc1 , q ⊢ q $") != null);
+}
+
 test "LSP offers no fixed-unknowns fill in a proof without named unknowns" {
     const mm0_uri = "file:///tmp/lsp-fixed-unknowns-none.mm0";
     const proof_uri = "file:///tmp/lsp-fixed-unknowns-none.auf";

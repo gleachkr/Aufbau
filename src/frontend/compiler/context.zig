@@ -49,7 +49,8 @@ pub const FilledAssertion = struct {
 };
 
 /// A math string of a proof, a line's assertion or an explicit binding's
-/// value, with every fixed named unknown in it written as its value.
+/// value, with every named unknown in it that the proof fixes written as its
+/// value, or as its shape when it is fixed in part.
 pub const FixedUnknowns = struct {
     /// The math string, `$` delimiters included.
     math: Span,
