@@ -2140,7 +2140,7 @@ test "a slot whose statement an abstraction reads takes a fact only" {
             \\l1: $ g ⊢ P d $ by eq_replace [#1, auto?]
         , &counters);
         defer suggestions.deinit();
-        try expectOffered(suggestions.items, &.{"eq_replace [#1, #2]"});
+        try expectOffered(suggestions.items, &.{"#2"});
     }
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

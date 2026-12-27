@@ -60,7 +60,9 @@ place, trims the bindings (below) and renders the text. Nothing a tactic
 returns is offered unchecked. A tactic picks the labels of its new lines
 (`ProofScript.FreshLabels`); bindings on a new line are not trimmed. A
 fragment may stand for the line's whole application in place of the marker
-(`Fragment.whole_line`): the edit then replaces everything after `by`.
+(`Fragment.whole_line`): the edit then replaces everything after `by`. But
+when what the fragment has in the marker's place checks there, in the line as
+it is written, `land` offers that alone (`slotPart`).
 
 Written `name!` the tactic is called by the checker instead: `call.zig` runs
 it on a copy of the walk and hands the line back with the proof in place
@@ -130,7 +132,7 @@ theorem amortize.
   one whose goal the core declines for a variable a definition hides
   (`types.CoreDeclined.hidden_variable`), once no reference fills it: the line's
   application is the search's plan (below), its `auto?` slots the plan's
-  holes, and the proof found replaces the application. A line that holds another marker, a `?`
+  holes, and the proof found stands for the application. A line that holds another marker, a `?`
   or a binding with a hole is not searched whole, and the slot is
   searched alone, one step deep.
 - **`conversion?`** → `conversion.zig:run` (below).

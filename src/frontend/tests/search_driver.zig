@@ -470,6 +470,7 @@ const shared_slot_mm0 =
     \\axiom rq: $ R -> Q $;
     \\axiom r: $ R $;
     \\axiom r3 (a: wff): $ S $ > $ a -> Q $ > $ a $ > $ Q $;
+    \\axiom r4 (a: wff): $ a -> Q $ > $ a $ > $ S $ > $ Q $;
     \\axiom mp (a b: wff): $ a -> b $ > $ a $ > $ b $;
     \\theorem t: $ Q $;
 ;
@@ -532,12 +533,12 @@ test "search driver searches a line whole once for all its markers when that mis
 
 test "search driver folds a slot's proof into the proof of its line's application" {
     try mm0.CompilerSupport.Tactics.require("search");
-    // `exact?` fills its slot; the `auto?` beside it is then searched with
-    // the line, and its proof has the first one in it.
+    // `exact?` fills its slot. One proof then fills both `auto?` slots, so
+    // it replaces the line's application, and has the first one in it.
     const proof_src =
         \\t
         \\---
-        \\l1: $ Q $ by mp [exact?, auto?]
+        \\l1: $ Q $ by r4 [exact?, auto?, auto?]
     ;
     var result = try SearchDriver.run(std.testing.allocator, shared_slot_mm0, proof_src, .{});
     defer result.deinit();
@@ -551,7 +552,7 @@ test "search driver folds a slot's proof into the proof of its line's applicatio
     try std.testing.expectEqualStrings(
         \\t
         \\---
-        \\l1: $ Q $ by mp [rq [], r []]
+        \\l1: $ Q $ by r4 [rq [], r [], s []]
     , filled);
 }
 

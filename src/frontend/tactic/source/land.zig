@@ -20,6 +20,7 @@ const candidate_mod = @import("../candidate.zig");
 const report_mod = @import("./report.zig");
 const trim_mod = @import("./trim.zig");
 const proof_fit = @import("./proof_fit.zig");
+const applicationAtPath = @import("./placeholders.zig").applicationAtPath;
 const ProofScript = @import("../../proof_script.zig");
 const RuleApplication = ProofScript.RuleApplication;
 const Ref = ProofScript.Ref;
@@ -64,7 +65,8 @@ pub fn land(site: *Site, outcome: tactic.Outcome) !SourceSuggestions {
     var items: std.ArrayListUnmanaged(SourceSuggestion) = .empty;
     for (outcome.fragments) |fragment| {
         if (items.items.len >= max_results) break;
-        const item = (try offer(site, landing, fragment)) orelse continue;
+        const own = if (try slotPart(site, fragment)) |part| try offer(site, landing, part) else null;
+        const item = own orelse try offer(site, landing, fragment) orelse continue;
         if (offers(items.items, item.replacement)) continue;
         try items.append(work, item);
     }
@@ -277,6 +279,22 @@ fn lineOf(new: tactic.NewLine, assertion: []const u8) ProofScript.ProofLine {
         .application = new.by,
         .span = none,
     };
+}
+
+/// What `fragment`, a proof for the marker's whole line, puts in the marker's
+/// place: offered alone when it checks there, as it leaves the rest of the
+/// line as the user wrote it. Null when it is no proof for the whole line,
+/// or the line has another marker, which it fills too.
+fn slotPart(site: *const Site, fragment: tactic.Fragment) !?tactic.Fragment {
+    if (!fragment.whole_line or site.path.len == 0) return null;
+    const last = site.path.len - 1;
+    const parent = applicationAtPath(fragment.by.application, site.path[0..last]) orelse return null;
+    if (site.path[last] >= parent.refs.len) return null;
+    var part = fragment;
+    part.by = parent.refs[site.path[last]];
+    part.whole_line = false;
+    const line = (try replacedLine(site, part)).?;
+    return if (ProofScript.applicationHasSearchPlaceholder(line.application)) null else part;
 }
 
 /// The edit for `fragment`, or null when it does not check.

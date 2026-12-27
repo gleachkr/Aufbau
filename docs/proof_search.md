@@ -345,6 +345,9 @@ ask for `?a → b` and `?a`. They are proved together: the proof found for
 the first fixes `?a` for the second. The code action then replaces the
 line's whole application, `mp [auto?, auto?]`, whichever of its `auto?`
 slots it was asked on, and that slot's parameters are the ones that apply.
+When the line has no other placeholder, only the slot is filled and the rest
+of the line stays as you wrote it, unless the proof does not check that way:
+the line may lack a binding, or have one that the proof found needs otherwise.
 A slot whose own goal is determined is searched with the line too while
 another `auto?` slot is open: no proof of it alone checks beside that one.
 So is a slot whose goal mentions a bound variable that a definition hides.
@@ -372,8 +375,8 @@ the slot asks for `?H ⊢ ?q ∧ ?q`, and the line's context `Q` leaves `?H` no
 member but `Q`. `exact?` proposes only proofs in such a context, such as
 `and_intro [l1, l1]`; one from a hypothesis `R ⊢ R`, which states a goal
 of the slot's shape in a context the line has no room for, is never tried.
-The references that fill such a slot come first, for the slot alone; a
-proof by a rule replaces the line's whole application, as `auto?`'s does.
+The references that fill such a slot come first. A proof by a rule fills
+the slot alone, or replaces the line's whole application, as `auto?`'s does.
 Each way to fill the slots, by its rules and references, is proposed once,
 though the steps around them may check with several choices of bindings.
 

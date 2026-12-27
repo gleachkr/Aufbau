@@ -319,7 +319,7 @@ const inherited_unknown_mm0 =
 test "auto and exact search a slot with its line when a step above leaves its goal open" {
     // `both` adds no unknown to the goal `H ?a`, but `?a` is `cut`'s, and
     // `fd` beside the slot fixes it. `hc` proves the slot alone.
-    const wanted: []const []const u8 = &.{"cut [both [fd [], hd []]]"};
+    const wanted: []const []const u8 = &.{"hd []"};
     try expectOffers(inherited_unknown_mm0, "t\n---\nl1: $ Q $ by cut [both [fd [], auto?]]", "auto?", .{
         .generate = .{ .enabled = true },
     }, wanted);
@@ -351,7 +351,7 @@ test "auto searches a slot with its line when its goal holds a variable a defini
     });
     defer suggestions.deinit();
 
-    try expectOffered(suggestions.items, &.{"all_intro [px (a := $ a $, b := $ z $) []]"});
+    try expectOffered(suggestions.items, &.{"px (a := $ a $, b := $ z $) []"});
 }
 
 test "auto fills a slot whose goal holds a hidden variable with a line that fits" {
@@ -601,7 +601,7 @@ test "auto lets a line's context hole hold a variable its rule's context may dep
     });
     defer suggestions.deinit();
 
-    try expectOffered(suggestions.items, &.{"ex_use [ax (G := $ ∅ $, p := $ ∃ x E x $) [], #1]"});
+    try expectOffered(suggestions.items, &.{"ax (G := $ ∅ $, p := $ ∃ x E x $) []"});
 }
 
 test "a budget charges several candidates at once" {
@@ -1381,7 +1381,7 @@ test "exact fills a slot whatever the order of the context above it" {
         "t\n---\nl1: $ Q ∧ Q , R ⊢ R $ by and_left [exact?]",
         "exact?",
         .{},
-        &.{"and_left [ax []]"},
+        &.{"ax []"},
     );
     try expectOffers(
         swap_left_mm0,
@@ -1417,10 +1417,10 @@ test "exact? in an open slot keeps to the context its line leaves it" {
     defer suggestions.deinit();
 
     try expectOffered(suggestions.items, &.{
-        "side [l1, and_intro [l1, l1]]",
-        "side [l1, and_intro [l1, ax (G := $ ∅ $, p := $ Q $) []]]",
-        "side [l1, and_intro [ax (G := $ ∅ $, p := $ Q $) [], l1]]",
-        "side [l1, and_intro [ax (G := $ ∅ $, p := $ Q $) [], ax (G := $ ∅ $, p := $ Q $) []]]",
+        "and_intro [l1, l1]",
+        "and_intro [l1, ax (G := $ ∅ $, p := $ Q $) []]",
+        "and_intro [ax (G := $ ∅ $, p := $ Q $) [], l1]",
+        "and_intro [ax (G := $ ∅ $, p := $ Q $) [], ax (G := $ ∅ $, p := $ Q $) []]",
     });
     try std.testing.expectEqual(suggestions.items.len, counters.full_try_candidate_calls);
 }
@@ -1441,7 +1441,7 @@ test "a step the line writes divides the context an outer step leaves it" {
     const before = "and2 [and2 [ax (G := $ ∅ $, p := $ Q $) [], ";
     const after = "], ax (G := $ ∅ $, p := $ Q $) []]";
     const line = "split\n---\nl1: $ Q , R ⊢ Q ∧ R ∧ Q $ by " ++ before;
-    try expectOffers(written_split_mm0, line ++ "exact?" ++ after, "exact?", .{}, &.{before ++ slot ++ after});
+    try expectOffers(written_split_mm0, line ++ "exact?" ++ after, "exact?", .{}, &.{slot});
     try expectOffers(written_split_mm0, line ++ "auto?" ++ after, "auto?", .{}, &.{slot});
 }
 
@@ -1462,26 +1462,26 @@ test "a step the line writes divides what steps further out leave open" {
     const q = "ax (G := $ ∅ $, p := $ Q ∧ S $) []";
     const r = "ax (G := $ ∅ $, p := $ R ∧ S $) []";
     const last = "ax (G := $ ∅ $, p := $ T $) []";
-    // A slot takes all of the context its step may have.
+    // A slot takes all of the context its step may have, and says so where
+    // the checker would not find it.
     inline for (.{
-        .{ "", "R ∧ S , T", "Q ∧ S , (T , Q)", "Q ∧ S , (R ∧ S , (Q , R))" },
+        .{ "", "ax []", "ax (G := $ Q ∧ S , (T , Q) $, p := $ R ∧ S $) []", "ax (G := $ Q ∧ S , (R ∧ S , (Q , R)) $, p := $ T $) []" },
         // Here the line says what the first `cut` leaves the second.
-        .{ ", H := $ R ∧ S , T $", "∅", "T , Q", "R ∧ S , (Q , R)" },
+        .{ ", H := $ R ∧ S , T $", "ax []", "ax []", "ax (G := $ R ∧ S , (Q , R) $, p := $ T $) []" },
     }) |case| {
         const before = "cut (p := $ Q $" ++ case[0] ++ ") [fst [";
         const middle = "], cut (p := $ R $) [fst [";
         const after = "], weak (H := $ Q , R $) [";
-        const found = .{ "cut [fst [", "], cut [fst [", "], weak (H := $ Q , R $) [" };
-        try expectOffers(mm0_src, goal ++ before ++ "exact?" ++ middle ++ r ++ after ++ last ++ "]]]", "exact?", .{ .max_results = 1 }, &.{
-            found[0] ++ "ax (G := $ " ++ case[1] ++ " $, p := $ Q ∧ S $) []" ++ found[1] ++ r ++ found[2] ++ last ++ "]]]",
-        });
-        try expectOffers(mm0_src, goal ++ before ++ q ++ middle ++ "exact?" ++ after ++ last ++ "]]]", "exact?", .{ .max_results = 1 }, &.{
-            found[0] ++ q ++ found[1] ++ "ax (G := $ " ++ case[2] ++ " $, p := $ R ∧ S $) []" ++ found[2] ++ last ++ "]]]",
-        });
-        try expectOffers(mm0_src, goal ++ before ++ q ++ middle ++ r ++ after ++ "exact?" ++ "]]]", "exact?", .{ .max_results = 1 }, &.{
-            found[0] ++ q ++ found[1] ++ r ++ found[2] ++ "ax (G := $ " ++ case[3] ++ " $, p := $ T $) []]]]",
-        });
+        try expectOffers(mm0_src, goal ++ before ++ "exact?" ++ middle ++ r ++ after ++ last ++ "]]]", "exact?", .{ .max_results = 1 }, &.{case[1]});
+        try expectOffers(mm0_src, goal ++ before ++ q ++ middle ++ "exact?" ++ after ++ last ++ "]]]", "exact?", .{ .max_results = 1 }, &.{case[2]});
+        try expectOffers(mm0_src, goal ++ before ++ q ++ middle ++ r ++ after ++ "exact?" ++ "]]]", "exact?", .{ .max_results = 1 }, &.{case[3]});
     }
+    // The inner `cut` concludes `G , H ⊢ q`, and the order of the context it
+    // is given does not say which members are its `H`: the last slot's
+    // context is open.
+    try expectOffers(mm0_src, goal ++ "cut (p := $ Q $) [fst [" ++ q ++ "], cut (p := $ R $) [fst [" ++ r ++ "], exact?]]", "exact?", .{ .max_results = 1 }, &.{
+        "ax (G := $ Q , R $, p := $ T $) []",
+    });
 }
 
 test "exact? takes one proof of a line for each way to fill its slots" {
@@ -1531,7 +1531,7 @@ test "two steps bind one variable that their rule keeps out of nothing" {
             "and2 [use [ax (G := $ ∅ $, p := $ ∀ x (P x) $) []], use [exact?]]",
         "exact?",
         .{},
-        &.{"and2 [use [ax []], use [ax []]]"},
+        &.{"ax []"},
     );
 }
 
@@ -1579,7 +1579,7 @@ test "a step the line writes keeps a member of a set its rule takes too" {
         "t\n---\nl1: $ Q ∧ Q , R , n R ⊢ Q $ by both [exact?, clash (G := $ Q ∧ Q , Q , R $, p := $ R $) []]",
         "exact?",
         .{ .max_results = 1 },
-        &.{"both [ax [], clash (G := $ Q ∧ Q , (R , Q) $, p := $ R $) []]"},
+        &.{"ax []"},
     );
 }
 

@@ -46,6 +46,9 @@ This file records notable user-facing changes to Aufbau. The project follows
   line that inference had not settled.
 - Proofs with many inline steps check faster, about twice as fast where the
   statements are long.
+- `exact?` and `auto?` in a slot offer a proof for the slot alone wherever it
+  checks in the line as written. Where they had searched the whole line, the
+  offer rewrote all of it.
 - `exact?` answers faster where many proofs fit: it checks those it offers,
   not every one it finds.
 - The compiler and the verifier no longer share an MM0 parser. The
