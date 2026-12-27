@@ -527,3 +527,30 @@ test "LSP writes and shows a fixed context without its empty members" {
     };
     try std.testing.expect(std.mem.indexOf(u8, rendered, "$ p $") != null);
 }
+
+test "LSP fills a hole without the empty members of its context" {
+    var session: Session = undefined;
+    session.init();
+    defer session.deinit();
+    const arena = session.arena();
+    const mm0_uri = "file:///tmp/lsp-fill-unit.mm0";
+    const proof_uri = "file:///tmp/lsp-fill-unit.auf";
+    const mm0_text = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "tests/proof_cases/pass_unknown_binding_discharge.mm0", arena, .unlimited);
+    // `ax` (`g , a ⊢ a`) takes the empty context `_` for its `g`.
+    const proof_text =
+        \\ipm
+        \\---
+        \\l1: $ _ctx ⊢ p $ by ax
+        \\l2: $ ?Γa ⊢ p $ by ax
+    ;
+    try session.handler.putDocument(mm0_uri, mm0_text, 1);
+    try session.handler.putDocument(proof_uri, proof_text, 1);
+    const l1 = std.mem.indexOf(u8, proof_text, "l1:").?;
+    const action = (try fillHolesAction(&session.handler, arena, proof_uri, proof_text, l1)) orelse
+        return error.ExpectedFillAction;
+    const edit = codeActionSingleEdit(action, proof_uri) orelse return error.ExpectedCodeActionEdit;
+    try std.testing.expectEqualStrings("$ p ⊢ p $", edit.newText);
+    // A line with only names has nothing to fill.
+    const l2 = std.mem.indexOf(u8, proof_text, "l2:").?;
+    try std.testing.expect((try fillHolesAction(&session.handler, arena, proof_uri, proof_text, l2)) == null);
+}

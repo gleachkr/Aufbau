@@ -653,7 +653,8 @@ are printed, but the searches still run.
 **Options:**
 
 - `--fill` writes the root `.auf` to standard output with every proof put
-  in place and its line's holes filled. Misses are left as written. The
+  in place and its line's holes filled. A named unknown keeps its name, as
+  other lines may use it. Misses are left as written. The
   report goes to standard error. A proof found in another file is not
   written, and a warning names it. The output compiles once no
   placeholder is left in the unit:

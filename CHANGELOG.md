@@ -111,6 +111,12 @@ This file records notable user-facing changes to Aufbau. The project follows
   first in `@vars`. It took the one that came up first in the proof, so the
   same line could check in one proof and not in another, and a proof that
   `auto?` found could fail once it was filled in.
+- `abc search --fill` and **Fill in the holes** keep the named unknowns of a
+  line and fill only its anonymous holes. They wrote a name's value on that one
+  line, and another line that used the name could then no longer be checked.
+  **Fill in available unknowns** writes a name's value everywhere. Nor do they
+  write the empty context any more where a hover leaves it out, as in
+  `_ , p ⊢ p`.
 - Two crashes: on a proof whose lines have holes and use a term the theory
   declares wrongly (with a malformed `@acui`, say), and on listing the rules
   that fit a goal, where a rule's conclusion had to be rewritten to the goal

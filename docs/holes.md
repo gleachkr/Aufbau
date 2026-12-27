@@ -693,10 +693,10 @@ has not fixed says so. A named unknown is a name of its proof to the
 editor: highlighting one marks its occurrences in that proof, and renaming
 it renames them all, provided the new name has the same prefix and is not
 another unknown of the proof. On
-a holey line it also offers a **Fill in the holes** code action, which
-replaces the whole assertion with the line's checked conclusion. A line
-whose named unknowns earlier lines already bound counts as holey here: the
-action writes each name's value in its place. It
+a line with anonymous holes it also offers a **Fill in the holes** code
+action, which writes the line's checked conclusion over the assertion, each
+hole as a hover shows it. A named unknown keeps its name, as another line may
+name it and have its value from this one; the action below writes names. It
 reprints the whole assertion rather than splicing each filling, so the
 printer adds whatever parentheses the surrounding notation needs. The
 action is not offered when the conclusion mentions a variable with no

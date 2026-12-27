@@ -37,6 +37,7 @@ const TheoryState = @import("./theory_state.zig").TheoryState;
 const CompilerVars = @import("./vars.zig");
 const SortVarRegistry = CompilerVars.SortVarRegistry;
 const Holes = @import("./holes.zig");
+const SurfaceExpr = @import("../surface_expr.zig");
 const addBoundaryAttemptNotes = DiagNotes.addBoundaryAttemptNotes;
 
 pub const NameExprMap = @import("./check/types.zig").NameExprMap;
@@ -1721,35 +1722,95 @@ fn collectHoleInferences(
         concrete,
     );
     if (!sink.fills) return;
-    const filled = try ViewTrace.formatExprSource(
-        sink.allocator,
+    // The checked line does not show where the names stand.
+    if (fill == null and NamedUnknowns.hasNamed(surface)) return;
+    var filler: HoleFiller = .{
+        .allocator = allocator,
+        .theorem = theorem,
+        .env = env,
+        .registry = apply_context.registry,
+    };
+    const valued = try filler.fill(surface, concrete);
+    if (!filler.filled_any) return;
+    const checked_text = try ViewTrace.formatExprSource(
+        allocator,
         theorem,
         env,
         &names,
-        concrete,
+        valued,
         .fail,
     ) orelse return;
+    defer allocator.free(checked_text);
     // Offer the filled line only if it checks as written: a holey line can
     // check where its filled form does not (a rewrite the concrete path
-    // needs a congruence for, or a print that does not parse back).
-    const checks = filledLineChecks(
+    // needs a congruence for, or a print that does not parse back). A name
+    // it keeps is checked as its value.
+    if (!try filledLineChecks(
         self,
         apply_context,
         checked_mark,
         theorem,
         theorem_vars,
         line,
-        filled,
-    ) catch |err| {
-        sink.allocator.free(filled);
-        return err;
-    };
-    if (!checks) {
-        sink.allocator.free(filled);
-        return;
-    }
-    try sink.addAssertionOwned(line.span, line.assertion.span, filled);
+        checked_text,
+    )) return;
+    filler.keep_names = true;
+    const text = try OpenGoals.formatStatement(
+        sink.allocator,
+        theorem,
+        env,
+        parser,
+        theorem_vars,
+        try filler.fill(surface, concrete),
+    ) orelse return;
+    try sink.addAssertionOwned(line.span, line.assertion.span, text);
 }
+
+/// Writes a line's anonymous holes as what the check put there, without the
+/// units its bags carry, as a hover shows it.
+const HoleFiller = struct {
+    allocator: std.mem.Allocator,
+    theorem: *TheoremContext,
+    env: *const GlobalEnv,
+    registry: *const RewriteRegistry,
+    /// Whether a named unknown stays: other lines may name it, and have its
+    /// value from this one. Its value is written otherwise.
+    keep_names: bool = false,
+    /// Whether an anonymous hole was filled.
+    filled_any: bool = false,
+
+    /// `concrete`, the line that `surface` states.
+    fn fill(self: *HoleFiller, surface: *const Expr, concrete: ExprId) !ExprId {
+        if (!Holes.contains(surface)) return concrete;
+        switch (surface.*) {
+            .variable => unreachable,
+            .hole => |hole| {
+                const name = hole.name orelse {
+                    self.filled_any = true;
+                    return self.withoutUnits(concrete);
+                };
+                if (!self.keep_names) return self.withoutUnits(concrete);
+                const sort_name = SurfaceExpr.sortNameById(self.env, hole.sort) orelse return concrete;
+                return self.theorem.addNamedLineHolePlaceholder(sort_name, name);
+            },
+            .term => |term| {
+                const app = switch (self.theorem.interner.node(concrete).*) {
+                    .app => |app| app,
+                    else => return concrete,
+                };
+                if (term.id != app.term_id or term.args.len != app.args.len) return concrete;
+                const args = try self.allocator.dupe(ExprId, app.args);
+                defer self.allocator.free(args);
+                for (term.args, args) |arg, *out| out.* = try self.fill(arg, out.*);
+                return try self.theorem.interner.internApp(term.id, args);
+            },
+        }
+    }
+
+    fn withoutUnits(self: *HoleFiller, value: ExprId) !ExprId {
+        return AcuiBag.withoutUnits(self.allocator, self.theorem, self.registry, self.env, value);
+    }
+};
 
 /// Whether `line` checks with the assertion `text` against the lines checked
 /// before it (`apply_context.checked` up to `checked_mark`). Runs on clones

@@ -459,6 +459,52 @@ test "search driver proves two markers of a line together when one's goal is a h
     , filled);
 }
 
+test "search driver fills a line's anonymous holes and keeps its named unknowns" {
+    try mm0.CompilerSupport.Tactics.require("search");
+    // `l1` alone says what `?x` is, and `l2` needs it.
+    const mm0_src =
+        \\delimiter $ ( ) $;
+        \\--| @hole _
+        \\--| @unknown ?
+        \\provable sort wff;
+        \\term P: wff;
+        \\term Q: wff;
+        \\term pair (a b: wff): wff;
+        \\axiom pq: $ pair P Q $;
+        \\axiom weak (a b: wff): $ a $ > $ Q $;
+        \\theorem named: $ Q $;
+        \\theorem mixed: $ Q $;
+    ;
+    const proof_src =
+        \\named
+        \\-----
+        \\l1: $ pair ?x Q $ by exact?
+        \\l2: $ Q $ by weak (b := $ ?x $) [l1]
+        \\
+        \\mixed
+        \\-----
+        \\l1: $ pair ?x _ $ by exact?
+        \\l2: $ Q $ by weak (b := $ ?x $) [l1]
+    ;
+    var result = try SearchDriver.run(std.testing.allocator, mm0_src, proof_src, .{});
+    defer result.deinit();
+    const filled = try applyEdits(proof_src, result.markers);
+    defer std.testing.allocator.free(filled);
+    try std.testing.expectEqualStrings(
+        \\named
+        \\-----
+        \\l1: $ pair ?x Q $ by pq
+        \\l2: $ Q $ by weak (b := $ ?x $) [l1]
+        \\
+        \\mixed
+        \\-----
+        \\l1: $ pair ?x Q $ by pq
+        \\l2: $ Q $ by weak (b := $ ?x $) [l1]
+    , filled);
+    var compiler = mm0.Compiler.initWithProof(std.testing.allocator, mm0_src, filled);
+    std.testing.allocator.free(try compiler.compileMmb(std.testing.allocator));
+}
+
 const shared_slot_mm0 =
     \\provable sort wff;
     \\term im: wff > wff > wff;
