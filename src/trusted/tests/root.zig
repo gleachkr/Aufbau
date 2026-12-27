@@ -2215,29 +2215,13 @@ test "MMB parser rejects misaligned backing bytes" {
     );
 }
 
-test "MMB parser rejects duplicate index tables" {
+test "MMB parser leaves out a damaged index table" {
     var bytes: [256]u8 align(8) = buildIndexedMmb();
-    writeValue(
-        bytes[0..],
-        112,
-        IndexEntryWire{ .id = .{ 'N', 'a', 'm', 'e' }, .data = 0, .ptr = 192 },
-    );
-
-    try std.testing.expectError(
-        error.DuplicateIndexTable,
-        Mmb.parse(std.testing.allocator, bytes[0..235]),
-    );
-}
-
-test "MMB index validates proof pointer in name table" {
-    var bytes: [256]u8 align(8) = buildIndexedMmb();
-    writeValue(bytes[0..], 144, NameEntryWire{ .proof = 81, .name = 224 });
+    writeValue(bytes[0..], 144, NameEntryWire{ .proof = 80, .name = 1000 });
 
     const mmb = try Mmb.parse(std.testing.allocator, bytes[0..235]);
-    try std.testing.expectError(
-        error.BadIndexLookup,
-        mmb.index.validateSortProof(0, 80),
-    );
+    try std.testing.expectEqual(null, try mmb.sortName(0));
+    try std.testing.expect(try mmb.theoremHypNames(0) != null);
 }
 
 // Statement-end unification fixtures: a leading Sort statement, then a

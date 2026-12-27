@@ -9,9 +9,10 @@ const Term = @import("./terms.zig").Term;
 const Theorem = @import("./theorems.zig").Theorem;
 const Index = @import("./mmb.zig").Index;
 
-const ProofCmd = @import("./proof.zig").ProofCmd;
-const StmtCmd = @import("./proof.zig").StmtCmd;
-const Cmd = @import("./proof.zig").Cmd;
+const Proof = @import("./proof.zig");
+const ProofCmd = Proof.ProofCmd;
+const StmtCmd = Proof.StmtCmd;
+const Cmd = Proof.Cmd;
 const UnifyReplay = @import("./unify_replay.zig");
 
 const Expr = @import("./expressions.zig").Expr;
@@ -391,6 +392,7 @@ pub const Verifier = struct {
             switch (@as(StmtCmd, @fromBackingInt(@intCast(cmd.op)))) {
                 .End => {
                     if (cmd.size != 1) return error.UnknownStatement;
+                    try Proof.checkReadAhead(self.file_bytes, stmt_start);
                     break;
                 },
                 .Sort => {
@@ -625,27 +627,18 @@ pub const Verifier = struct {
                     return error.SortCountMismatch;
                 }
                 self.current_statement = .{ .sort = statement_idx };
-                if (self.index) |index| {
-                    try index.validateSortProof(statement_idx, stmt_start);
-                }
             },
             .term => {
                 if (statement_idx >= self.term_table.len) {
                     return error.TermCountMismatch;
                 }
                 self.current_statement = .{ .term = statement_idx };
-                if (self.index) |index| {
-                    try index.validateTermProof(statement_idx, stmt_start);
-                }
             },
             .theorem => {
                 if (statement_idx >= self.thm_table.len) {
                     return error.TheoremCountMismatch;
                 }
                 self.current_statement = .{ .theorem = statement_idx };
-                if (self.index) |index| {
-                    try index.validateTheoremProof(statement_idx, stmt_start);
-                }
             },
         }
 
@@ -892,29 +885,17 @@ pub const Verifier = struct {
     }
 
     fn opRef(self: *Verifier, heap_id: u32) !void {
-        const heap = &self.heap;
-        const stack = &self.stack;
-        const entry = try heap.get(heap_id);
-
-        // Fast path: most refs just push the heap entry.
-        switch (entry) {
-            .conv => |conv| {
-                if (stack.top > 0) {
-                    switch (try stack.peek()) {
-                        .conv_obligation => |obl| {
-                            _ = try stack.pop();
-                            if (obl.left != conv.left or obl.right != conv.right)
-                                return error.ConvMismatch;
-                            return;
-                        },
-                        else => {},
-                    }
-                }
-            },
-            else => {},
-        }
-
-        try stack.push(entry);
+        const entry = try self.heap.get(heap_id);
+        const conv = switch (entry) {
+            .conv => |c| c,
+            else => return self.stack.push(entry),
+        };
+        // A saved conversion is never pushed: it closes an obligation.
+        const obl = switch (try self.stack.pop()) {
+            .conv_obligation => |o| o,
+            else => return error.ExpectedConvObligation,
+        };
+        if (obl.left != conv.left or obl.right != conv.right) return error.ConvMismatch;
     }
 
     fn opDummy(self: *Verifier, sort_id: u32) !void {
@@ -1118,7 +1099,8 @@ pub const Verifier = struct {
         self.unify_context = context;
         defer self.unify_context = prev_context;
 
-        try UnifyReplay.run(self.file_bytes, start_pos, self);
+        const end_pos = try UnifyReplay.run(self.file_bytes, start_pos, self);
+        try Proof.checkReadAhead(self.file_bytes, end_pos);
         if (context == .theorem_end and self.hyps.len != 0)
             return error.HypStackNotEmpty;
         if (self.ustack.top != 0) return error.UnifyStackNotEmpty;

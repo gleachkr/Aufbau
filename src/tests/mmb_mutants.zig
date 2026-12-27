@@ -21,6 +21,12 @@ const mm0 = @import("../lib.zig");
 // The tutorial has no def with a dummy, so dummy_def.mmb (compiled by abc
 // from dummy_def.mm0) supplies one: `any_top`'s unify stream is
 // `UTerm all, UDummy nat, UTerm top` at 0x70, its sort id at 0x72.
+//
+// small.mmb is written by hand: a sort and one theorem, its tables after its
+// proofs and without an index. The theorem's proof proves `a = a` on the way
+// and keeps it as heap entry 2, then has three `Save`s at 0x3f that serve
+// only to be patched. The theorem's unify stream comes last, its `END` 5
+// bytes from the end of the file.
 
 const Patch = struct {
     at: usize,
@@ -349,7 +355,32 @@ const mutants = [_]Mutant{
         .mm0c = "bad ref step",
     },
 
-    // Conversion proofs, all in or_left.
+    // Reading ahead: 5 bytes from an `END` to the end of the file.
+    .{
+        .name = "file ends 4 bytes from the end of the statements",
+        .truncate = 0x546,
+        .expected = error.TruncatedCommand,
+        .mm0c = "proof command out of range",
+    },
+    .{
+        .name = "file ends 4 bytes from the end of a unify stream",
+        .base = "small.mmb",
+        .spec = "small.mm0",
+        .truncate = 97,
+        .expected = error.TruncatedCommand,
+        .mm0c = "command out of range",
+    },
+
+    // Conversion proofs, the first in small.mmb, the others in or_left.
+    .{
+        // `Ref 2; ConvSave`: nothing is to be converted there.
+        .name = "Ref of a conversion without an obligation",
+        .base = "small.mmb",
+        .spec = "small.mm0",
+        .patches = &.{.{ .at = 0x3f, .bytes = &.{ 0x52, 2, 0x1e } }},
+        .expected = error.ExpectedConvObligation,
+        .mm0c = "bad stack slot",
+    },
     .{
         .name = "Refl on an obligation whose sides differ",
         .patches = &.{.{ .at = 0x53b, .bytes = &.{0x18} }},
@@ -593,13 +624,82 @@ fn runMm0c(
     return .{ .term = term, .stderr = stderr };
 }
 
-test "mmb mutants: unmodified tutorial verifies" {
+const Accepted = struct {
+    name: []const u8,
+    base: []const u8 = "tutorial.mmb",
+    spec: []const u8 = "tutorial.mm0",
+    patches: []const Patch = &.{},
+};
+
+// The tutorial's index is at 0xab8: the number of its tables, then an entry
+// for each of `Name`, `VarN` and `HypN`, with its data field 4 bytes in and
+// its pointer 8 bytes in. `Name` begins at 0x868, with the place of `wff`'s
+// statement and then of its name. No verdict depends on any of it.
+const accepted = [_]Accepted{
+    .{ .name = "tutorial as it is" },
+    .{ .name = "tables after the proofs", .base = "small.mmb", .spec = "small.mm0" },
+    .{
+        .name = "index past the end of the file",
+        .patches = &.{.{ .at = 32, .bytes = &le32(0x100000) }},
+    },
+    .{
+        .name = "index before the proofs",
+        .patches = &.{.{ .at = 32, .bytes = &le32(1) }},
+    },
+    .{
+        .name = "index with more tables than fit",
+        .patches = &.{.{ .at = 0xab8, .bytes = &le32(1000) }},
+    },
+    .{
+        .name = "index table past the end of the file",
+        .patches = &.{.{ .at = 0xac8, .bytes = &le32(0x100000) }},
+    },
+    .{
+        .name = "index table given twice",
+        .patches = &.{.{ .at = 0xad0, .bytes = "Name" }},
+    },
+    .{
+        .name = "index entry that places a statement elsewhere",
+        .patches = &.{.{ .at = 0x868, .bytes = &le32(1) }},
+    },
+    .{
+        .name = "index name past the end of the file",
+        .patches = &.{.{ .at = 0x870, .bytes = &le32(0x100000) }},
+    },
+};
+
+test "mmb mutants: what both verifiers accept" {
     const allocator = std.testing.allocator;
-    const spec = try readMutantFile(allocator, "tutorial.mm0");
-    defer allocator.free(spec);
-    const mmb = try readMutantFile(allocator, "tutorial.mmb");
-    defer allocator.free(mmb);
-    try mm0.verifyPair(allocator, spec, mmb);
+    var dir = std.testing.tmpDir(.{});
+    defer dir.cleanup();
+
+    var failures: usize = 0;
+    for (accepted) |row| {
+        const mutant: Mutant = .{
+            .name = row.name,
+            .base = row.base,
+            .spec = row.spec,
+            .patches = row.patches,
+            .expected = undefined,
+            .mm0c = undefined,
+        };
+        const spec = try buildSpec(allocator, mutant);
+        defer allocator.free(spec);
+        const mmb = try buildMmb(allocator, mutant);
+        defer allocator.free(mmb);
+
+        mm0.verifyPair(allocator, spec, mmb) catch |err| {
+            std.debug.print("{s}: {s}\n", .{ row.name, @errorName(err) });
+            failures += 1;
+        };
+        const oracle = try runMm0c(allocator, dir, mmb, spec) orelse continue;
+        defer allocator.free(oracle.stderr);
+        if (oracle.term != .exited or oracle.term.exited != 0) {
+            std.debug.print("{s}: mm0-c refuses it:\n{s}\n", .{ row.name, oracle.stderr });
+            failures += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 0), failures);
 }
 
 test "mmb mutants: each mutant is rejected as mm0-c rejects it" {

@@ -214,7 +214,7 @@ pub const CrossChecker = struct {
         // unify streams are emitted as `concl, UHyp, hyp_n, ..., UHyp, hyp_1`,
         // we consume the hypothesis list from the end here.
         self.unify_hyp_idx = hyps.len;
-        try UnifyReplay.run(file_bytes, start_pos, self);
+        _ = try UnifyReplay.run(file_bytes, start_pos, self);
 
         if (self.ustack_top != 0) return error.UnifyStackNotEmpty;
         if (mode == .theorem and self.unify_hyp_idx != 0) {

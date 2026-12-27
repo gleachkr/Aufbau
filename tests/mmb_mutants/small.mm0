@@ -1,0 +1,2 @@
+provable sort wff;
+theorem t (a: wff): $ a $ > $ a $;

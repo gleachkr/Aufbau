@@ -805,7 +805,7 @@ fn strictInferBindingsDetailed(
     );
     defer inference.deinit();
 
-    UnifyReplay.run(unify, 0, &inference) catch |err| {
+    _ = UnifyReplay.run(unify, 0, &inference) catch |err| {
         return .{ .failed = .{
             .err = err,
             .partial_bindings = try clonePartialBindings(

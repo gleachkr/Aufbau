@@ -85,36 +85,6 @@ pub const Index = struct {
         return try readOptionalCString(file_bytes, names.thms[theorem_id].name);
     }
 
-    pub fn validateSortProof(
-        self: Index,
-        sort_id: usize,
-        stmt_start: usize,
-    ) !void {
-        const names = self.names orelse return;
-        if (sort_id >= names.sorts.len) return error.BadIndexLookup;
-        try validateNameProof(names.sorts[sort_id], stmt_start);
-    }
-
-    pub fn validateTermProof(
-        self: Index,
-        term_id: usize,
-        stmt_start: usize,
-    ) !void {
-        const names = self.names orelse return;
-        if (term_id >= names.terms.len) return error.BadIndexLookup;
-        try validateNameProof(names.terms[term_id], stmt_start);
-    }
-
-    pub fn validateTheoremProof(
-        self: Index,
-        theorem_id: usize,
-        stmt_start: usize,
-    ) !void {
-        const names = self.names orelse return;
-        if (theorem_id >= names.thms.len) return error.BadIndexLookup;
-        try validateNameProof(names.thms[theorem_id], stmt_start);
-    }
-
     pub fn termVarNames(
         self: Index,
         file_bytes: []const u8,
@@ -193,7 +163,7 @@ pub const Mmb = struct {
         );
         try validateTheoremTable(theorem_table, file_bytes, header.num_sorts);
 
-        const index = try parseIndex(file_bytes, header);
+        const index = parseIndex(file_bytes, header) catch Index{};
 
         return .{
             .file_bytes = file_bytes,
@@ -230,20 +200,11 @@ pub const Mmb = struct {
     }
 };
 
+/// Each table is checked to lie in the file as it is read (`readTableSlice`).
+/// Their order in the file is free.
 fn validateHeaderLayout(header: Header, file_len: usize) !void {
     if (header.num_sorts > MAX_SORTS) return error.TooManySorts;
-    const header_end = @sizeOf(Header) + @as(usize, header.num_sorts);
-    const p_terms = try usizeFromU32(header.p_terms);
-    const p_thms = try usizeFromU32(header.p_thms);
-    const p_proof = try usizeFromU32(header.p_proof);
-    const p_index = try usizeFromU64(header.p_index);
-
-    if (header_end > p_terms) return error.SuspectHeader;
-    if (p_terms > p_thms) return error.SuspectHeader;
-    if (p_thms > p_proof) return error.SuspectHeader;
-    if (p_proof > file_len) return error.SuspectHeader;
-    if (p_index != 0 and p_index < p_proof) return error.SuspectHeader;
-    if (p_index > file_len) return error.SuspectHeader;
+    if (try usizeFromU32(header.p_proof) > file_len) return error.SuspectHeader;
 }
 
 fn validateSortTable(sort_table: []const Sort) !void {
@@ -291,6 +252,9 @@ fn validateArg(arg: Arg, num_sorts: u8) !void {
     if (arg.sort >= num_sorts) return error.InvalidSort;
 }
 
+/// The debugging index only names things in messages. Nothing about it makes
+/// a file invalid, so a damaged table, or the whole index when its list of
+/// tables cannot be read, is left out.
 fn parseIndex(
     file_bytes: []const u8,
     header: Header,
@@ -298,16 +262,12 @@ fn parseIndex(
     if (header.p_index == 0) return .{};
 
     const p_index = try usizeFromU64(header.p_index);
-    if (p_index % @alignOf(u64) != 0) return error.MisalignedIndex;
-
     const count = try readScalar(u64, file_bytes, p_index, error.ShortIndex);
-    const entry_offset = p_index + @sizeOf(u64);
-    const entry_count = try usizeFromU64(count);
     const entries = try readTableSlice(
         IndexEntry,
         file_bytes,
-        entry_offset,
-        entry_count,
+        p_index + @sizeOf(u64),
+        count,
         error.ShortIndex,
         error.MisalignedIndex,
     );
@@ -315,17 +275,11 @@ fn parseIndex(
     var index = Index{};
     for (entries) |entry| {
         if (std.mem.eql(u8, &entry.id, &NAME_ID)) {
-            if (entry.data != 0) return error.BadIndexData;
-            if (index.names != null) return error.DuplicateIndexTable;
-            index.names = try parseNameTable(file_bytes, entry.ptr, header);
+            index.names = parseNameTable(file_bytes, entry.ptr, header) catch null;
         } else if (std.mem.eql(u8, &entry.id, &VAR_ID)) {
-            if (entry.data != 0) return error.BadIndexData;
-            if (index.vars != null) return error.DuplicateIndexTable;
-            index.vars = try parseVarTable(file_bytes, entry.ptr, header);
+            index.vars = parseVarTable(file_bytes, entry.ptr, header) catch null;
         } else if (std.mem.eql(u8, &entry.id, &HYP_ID)) {
-            if (entry.data != 0) return error.BadIndexData;
-            if (index.hyps != null) return error.DuplicateIndexTable;
-            index.hyps = try parseHypTable(file_bytes, entry.ptr, header);
+            index.hyps = parseHypTable(file_bytes, entry.ptr, header) catch null;
         }
     }
 
@@ -436,12 +390,6 @@ fn parseHypTable(
 
 fn validateNameEntry(file_bytes: []const u8, entry: NameEntry) !void {
     _ = try readOptionalCString(file_bytes, entry.name);
-}
-
-fn validateNameProof(entry: NameEntry, stmt_start: usize) !void {
-    if (entry.proof != 0 and entry.proof != stmt_start) {
-        return error.BadIndexLookup;
-    }
 }
 
 fn readOptionalStringList(

@@ -125,6 +125,12 @@ This file records notable user-facing changes to Aufbau. The project follows
 - A compile, or the check in an editor, could run for ever on a proof with a
   hole for a context (an `@acui` sum) that must hold a definition with a
   hidden variable.
+- `mm0-zig` agrees with `mm0-c` and the MMB specification in four more places.
+  It accepts a file whose debugging index is damaged, and leaves the damaged
+  tables out; and one with its tables in another order. It refuses a file
+  with fewer than 5 bytes from the `END` of the statements, or of a unify
+  stream, to the end of the file, and a proof that refers to a saved
+  conversion where there is nothing to convert.
 
 ## [0.0.22] - 2026-12-22
 

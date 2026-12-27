@@ -12,17 +12,20 @@ const Proof = @import("./proof.zig");
 // - `uopRef(heap_id)`
 // - `uopDummy(sort_id)`
 // - `uopHyp()`
+//
+// Returns the position of the stream's `END`.
 pub fn run(
     file_bytes: []const u8,
     start_pos: usize,
     context: anytype,
-) !void {
+) !usize {
     var pos = start_pos;
     while (true) {
+        const at = pos;
         const cmd = try Proof.Cmd.read(file_bytes, pos, file_bytes.len);
         pos += cmd.size;
         switch (@as(Proof.UnifyCmd, @fromBackingInt(@intCast(cmd.op)))) {
-            .End => break,
+            .End => return at,
             .UTerm => try context.uopTerm(cmd.data, false),
             .UTermSave => try context.uopTerm(cmd.data, true),
             .URef => try context.uopRef(cmd.data),

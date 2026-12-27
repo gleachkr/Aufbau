@@ -83,3 +83,9 @@ pub const Cmd = struct {
         };
     }
 };
+
+/// `mmb.md` asks for 5 bytes, the longest command, from an `END` to the end
+/// of the file, so that a verifier may read ahead.
+pub fn checkReadAhead(file_bytes: []const u8, end_pos: usize) !void {
+    if (file_bytes.len - end_pos < 5) return error.TruncatedCommand;
+}
