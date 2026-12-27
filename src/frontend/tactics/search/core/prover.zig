@@ -4117,7 +4117,8 @@ pub const Prover = struct {
     /// `H` or `c`), except under an argument's own binders where `@freshen`
     /// renames it (`c` again), which goes on `frees`. One that every other
     /// argument may depend on (`all_elim`'s `x`) is no eigenvariable: the
-    /// rule keeps it out of nothing, so it is a bound name (`wvars.zig`).
+    /// rule keeps it out of nothing but its other bound variables, so it is
+    /// a bound name (`wvars.zig`).
     /// With `holes`, a step to plan, a γ cut is a hole wvar.
     fn cut(
         self: *Prover,
@@ -4159,7 +4160,17 @@ pub const Prover = struct {
                     break :blk try self.wvars.mint(arg.sort_name, capture.items, true);
                 },
                 .delta => blk: {
-                    if (allMayDependOn(args, c.arg)) break :blk try self.wvars.introduceName(arg.sort_name, null);
+                    if (allMayDependOn(args, c.arg)) {
+                        const name = try self.wvars.introduceName(arg.sort_name, null);
+                        // Two bound binders are never one variable.
+                        var others = std.ArrayListUnmanaged(ExprId).empty;
+                        for (args, full, filled) |other, value, known| {
+                            if (known and other.bound) try others.append(self.records.allocator(), value);
+                        }
+                        const clear = try self.wvars.bar(self.wvars.of(name).?, others.items);
+                        std.debug.assert(clear);
+                        break :blk name;
+                    }
                     var fresh_in = std.ArrayListUnmanaged(ExprId).empty;
                     const first = frees.items.len;
                     for (args, full, filled, 0..) |other, value, known, idx| {
@@ -4177,10 +4188,11 @@ pub const Prover = struct {
         };
     }
 
-    /// Whether every other argument of `args` may depend on bound binder `idx`.
+    /// Whether every argument of `args` that is not itself a bound variable
+    /// may depend on bound binder `idx`.
     fn allMayDependOn(args: []const ArgInfo, idx: usize) bool {
-        for (args, 0..) |other, other_idx| {
-            if (other_idx != idx and other.deps & args[idx].deps == 0) return false;
+        for (args) |arg| {
+            if (!arg.bound and arg.deps & args[idx].deps == 0) return false;
         }
         return true;
     }

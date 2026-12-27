@@ -97,8 +97,9 @@ This file records notable user-facing changes to Aufbau. The project follows
   And where contexts are sets, a step written on the line can now divide
   the part of the context a step further out leaves it, instead of taking
   all of it or only what no other step has.
-  Two steps of a line can also use a rule such as `∀`-elimination with the
-  same bound variable: the second was refused every formula that binds it.
+  Two steps of a line can also use a rule such as `∀`- or `∃`-elimination
+  with the same bound variable: the second was refused every formula that
+  binds it.
   And a step may write a context that holds a formula its rule names as
   well, such as `contra_left (g := $ B , A $, a := $ A $)`.
 - Two crashes: on a proof whose lines have holes and use a term the theory

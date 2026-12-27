@@ -1496,6 +1496,34 @@ test "two steps bind one variable that their rule keeps out of nothing" {
     );
 }
 
+test "two steps bind one variable that their rule keeps out of only its other bound variable" {
+    // As above, but no two bound variables of `use` are one, so its `y` is
+    // an argument that cannot depend on its `x`.
+    const mm0_src = bag_context_rules ++
+        \\--| @vars v w
+        \\sort obj;
+        \\term P (a: obj): wff;
+        \\term S (a: obj): wff;
+        \\term all {x: obj} (p: wff x): wff;
+        \\prefix all: $∀$ prec 41;
+        \\--| @congr
+        \\axiom all_congr {x: obj} (p q: wff x): $ p ↔ q $ > $ ∀ x p ↔ ∀ x q $;
+        \\axiom and2 (G H: ctx) (p q: wff): $ G ⊢ p $ > $ H ⊢ q $ > $ G , H ⊢ p ∧ q $;
+        \\axiom refl {y: obj}: $ ∅ ⊢ S y $;
+        \\axiom use {x y: obj} (G: ctx x) (p: wff x): $ G ⊢ ∀ x p $ > $ ∅ ⊢ S y $ > $ G ⊢ Q $;
+        \\theorem t {x: obj}: $ ∀ x (P x) , ∀ x (S x) ⊢ Q ∧ Q $;
+        \\
+    ;
+    try expectOffers(
+        mm0_src,
+        "t\n---\nl1: $ ∀ x (P x) , ∀ x (S x) ⊢ Q ∧ Q $ by " ++
+            "and2 [use [ax (G := $ ∅ $, p := $ ∀ x (P x) $) [], refl []], use [exact?, refl []]]",
+        "exact?",
+        .{},
+        &.{"and2 [use [ax [], refl (y := $ v $) []], use [ax [], refl (y := $ v $) []]]"},
+    );
+}
+
 test "a step the line writes keeps a member of a set its rule takes too" {
     // The slot leaves `both`'s `p` open, so the line is searched whole. The
     // context is known there, and `clash` takes `R` and `n R` of it: its
