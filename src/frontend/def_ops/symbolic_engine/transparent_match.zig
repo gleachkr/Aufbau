@@ -914,92 +914,7 @@ pub fn matchSymbolicToExprState(
     actual: ExprId,
     state: *MatchSession,
 ) anyerror!bool {
-    if (state.rewrites != .all) return try matchSymbolicToExprOnce(self, symbolic, actual, state);
-    var snapshot = try WitnessState.saveMatchSnapshot(self, state);
-    defer WitnessState.deinitMatchSnapshot(self, &snapshot);
-    if (try matchSymbolicToExprOnce(self, symbolic, actual, state)) return true;
-    try WitnessState.restoreMatchSnapshot(self, &snapshot, state);
-    return try matchNormalForms(self, symbolic, try self.allocSymbolic(.{ .fixed = actual }), state);
-}
-
-fn matchSymbolicToExprOnce(
-    self: anytype,
-    symbolic: *const SymbolicExpr,
-    actual: ExprId,
-    state: *MatchSession,
-) anyerror!bool {
-    if (holeyActual(self, actual) and (symbolic.* != .app or
-        self.shared.theorem.isPlaceholder(actual))) return true;
-    return switch (symbolic.*) {
-        .binder => |idx| blk: {
-            break :blk try WitnessState.assignBinderFromExpr(
-                self,
-                idx,
-                actual,
-                state,
-                .transparent,
-            );
-        },
-        .fixed => |expr_id| {
-            return try fixedMatches(self, expr_id, actual, state);
-        },
-        .dummy => |slot| {
-            const info = state.symbolic_dummy_infos.items[slot];
-            return try WitnessState.matchSymbolicDummyState(
-                self,
-                slot,
-                info,
-                actual,
-                state,
-            );
-        },
-        .app => |app| {
-            var snapshot = try WitnessState.saveMatchSnapshot(self, state);
-            defer WitnessState.deinitMatchSnapshot(self, &snapshot);
-
-            const actual_node = self.shared.theorem.interner.node(actual);
-            if (actual_node.* == .app) {
-                const actual_app = actual_node.app;
-                if (actual_app.term_id == app.term_id and
-                    actual_app.args.len == app.args.len)
-                {
-                    const mismatch: ?usize = for (app.args, actual_app.args, 0..) |sym_arg, actual_arg, idx| {
-                        if (!try matchSymbolicToExprState(
-                            self,
-                            sym_arg,
-                            actual_arg,
-                            state,
-                        )) break idx;
-                    } else null;
-                    const idx = mismatch orelse return true;
-                    try WitnessState.restoreMatchSnapshot(self, &snapshot, state);
-                    if (head_class.argDetermined(
-                        self.shared.env,
-                        self.shared.registry,
-                        app.term_id,
-                        idx,
-                    )) return false;
-                }
-            }
-
-            const matched = switch (laterDef(self, app.term_id, exprHead(self, actual)) orelse return false) {
-                .lhs => try matchSymbolicToExprState(
-                    self,
-                    try openedForMatch(self, try expandSymbolicApp(self, app, state), state) orelse return false,
-                    actual,
-                    state,
-                ),
-                .rhs => try matchSymbolicToSymbolicState(
-                    self,
-                    symbolic,
-                    try openedForMatch(self, try expandConcreteDef(self, actual, state), state) orelse return false,
-                    state,
-                ),
-            };
-            if (!matched) try WitnessState.restoreMatchSnapshot(self, &snapshot, state);
-            return matched;
-        },
-    };
+    return try matchExprToSymbolic(self, actual, symbolic, state, .transparent);
 }
 
 pub fn matchExprToSymbolic(
@@ -1450,6 +1365,33 @@ pub fn fixedSymbolicDeps(
     return deps;
 }
 
+/// `body` with the arguments `subst` begins with and, in the rest of it, a new
+/// hidden variable for each of `term`'s dummies, which is none an argument
+/// depends on.
+fn openBody(
+    self: anytype,
+    term: *const TermDecl,
+    body: TemplateExpr,
+    subst: []*const SymbolicExpr,
+    state: *MatchSession,
+) anyerror!*const SymbolicExpr {
+    var forbidden_deps: u55 = 0;
+    if (term.dummy_args.len != 0) for (subst[0..term.args.len]) |arg| {
+        forbidden_deps |= try fixedSymbolicDeps(self, arg);
+    };
+    const distinct_group = state.symbolic_dummy_infos.items.len;
+    for (term.dummy_args, subst[term.args.len..]) |dummy_arg, *out| {
+        const slot = try state.addDummyInfo(self.shared.allocator, .{
+            .sort_name = dummy_arg.sort_name,
+            .bound = dummy_arg.bound,
+            .forbidden_deps = forbidden_deps,
+            .distinct_group = if (dummy_arg.bound) distinct_group else null,
+        });
+        out.* = try self.allocSymbolic(.{ .dummy = slot });
+    }
+    return try symbolicFromStableTemplateSubst(self, body, subst);
+}
+
 pub fn expandTemplateApp(
     self: anytype,
     app: TemplateExpr.App,
@@ -1465,24 +1407,8 @@ pub fn expandTemplateApp(
         *const SymbolicExpr,
         term.args.len + term.dummy_args.len,
     );
-    var forbidden_deps: u55 = 0;
-    for (app.args, 0..) |arg, idx| {
-        subst[idx] = try symbolicFromTemplate(self, arg);
-        forbidden_deps |= try fixedSymbolicDeps(self, subst[idx]);
-    }
-    const distinct_group = state.symbolic_dummy_infos.items.len;
-    for (term.dummy_args, 0..) |dummy_arg, idx| {
-        const slot = try state.addDummyInfo(self.shared.allocator, .{
-            .sort_name = dummy_arg.sort_name,
-            .bound = dummy_arg.bound,
-            .forbidden_deps = forbidden_deps,
-            .distinct_group = if (dummy_arg.bound) distinct_group else null,
-        });
-        subst[term.args.len + idx] = try self.allocSymbolic(
-            .{ .dummy = slot },
-        );
-    }
-    return try symbolicFromStableTemplateSubst(self, body, subst);
+    for (app.args, subst[0..app.args.len]) |arg, *out| out.* = try symbolicFromTemplate(self, arg);
+    return try openBody(self, term, body, subst, state);
 }
 
 pub fn expandConcreteDef(
@@ -1496,26 +1422,10 @@ pub fn expandConcreteDef(
         *const SymbolicExpr,
         def.term.args.len + def.term.dummy_args.len,
     );
-    // Only the dummy slots read the argument deps.
-    const has_dummies = def.term.dummy_args.len != 0;
-    var forbidden_deps: u55 = 0;
-    for (def.app.args, 0..) |arg, idx| {
-        subst[idx] = try self.allocSymbolic(.{ .fixed = arg });
-        if (has_dummies) forbidden_deps |= try WitnessState.exprDeps(self, arg);
+    for (def.app.args, subst[0..def.app.args.len]) |arg, *out| {
+        out.* = try self.allocSymbolic(.{ .fixed = arg });
     }
-    const distinct_group = state.symbolic_dummy_infos.items.len;
-    for (def.term.dummy_args, 0..) |dummy_arg, idx| {
-        const slot = try state.addDummyInfo(self.shared.allocator, .{
-            .sort_name = dummy_arg.sort_name,
-            .bound = dummy_arg.bound,
-            .forbidden_deps = forbidden_deps,
-            .distinct_group = if (dummy_arg.bound) distinct_group else null,
-        });
-        subst[def.term.args.len + idx] = try self.allocSymbolic(
-            .{ .dummy = slot },
-        );
-    }
-    return try symbolicFromStableTemplateSubst(self, def.body, subst);
+    return try openBody(self, def.term, def.body, subst, state);
 }
 
 pub fn expandSymbolicApp(
@@ -1531,23 +1441,7 @@ pub fn expandSymbolicApp(
         term.args.len + term.dummy_args.len,
     );
     @memcpy(subst[0..term.args.len], app.args);
-    var forbidden_deps: u55 = 0;
-    for (app.args) |arg| {
-        forbidden_deps |= try fixedSymbolicDeps(self, arg);
-    }
-    const distinct_group = state.symbolic_dummy_infos.items.len;
-    for (term.dummy_args, 0..) |dummy_arg, idx| {
-        const slot = try state.addDummyInfo(self.shared.allocator, .{
-            .sort_name = dummy_arg.sort_name,
-            .bound = dummy_arg.bound,
-            .forbidden_deps = forbidden_deps,
-            .distinct_group = if (dummy_arg.bound) distinct_group else null,
-        });
-        subst[term.args.len + idx] = try self.allocSymbolic(
-            .{ .dummy = slot },
-        );
-    }
-    return try symbolicFromStableTemplateSubst(self, body, subst);
+    return try openBody(self, term, body, subst, state);
 }
 
 pub fn symbolicFromTemplate(
