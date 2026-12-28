@@ -477,6 +477,16 @@ pub const CheckMemo = struct {
         return self.lookups.items.len + added.primary.items.len + added.warnings.items.len;
     }
 
+    /// How many warnings the check being recorded has given, for
+    /// `takeBackWarnings`.
+    pub fn warningCount(self: *const CheckMemo) usize {
+        return self.added.?.warnings.items.len;
+    }
+
+    pub fn takeBackWarnings(self: *CheckMemo, count: usize) void {
+        self.added.?.warnings.shrinkRetainingCapacity(count);
+    }
+
     /// Called at the catalog lookup site while a check is being recorded.
     pub fn noteCatalogLookup(self: *CheckMemo, name: []const u8, later: bool) void {
         if (!self.recording) return;

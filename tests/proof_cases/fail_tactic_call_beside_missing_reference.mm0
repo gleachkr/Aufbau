@@ -1,0 +1,6 @@
+delimiter $ ( ) $;
+provable sort wff;
+term an (a b: wff): wff; infixl an: $/\$ prec 30;
+axiom an_i (a b: wff): $ a $ > $ b $ > $ a /\ b $;
+axiom an_l (a b: wff): $ a /\ b $ > $ a $;
+theorem t (a b: wff): $ a $ > $ b $ > $ a /\ b $;

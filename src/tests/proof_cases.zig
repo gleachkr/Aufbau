@@ -1123,6 +1123,8 @@ const proof_cases = [_]ProofCase{
     // A tactic is not for the proofs of the theories its own imports.
     .{ .stem = "fail_lua_later", .outcome = .{ .fail = error.UnknownTactic }, .calls_tactics = true },
     .{ .stem = "fail_tactic_call_miss", .outcome = .{ .fail = error.TacticFailed }, .calls_tactics = true },
+    .{ .stem = "fail_tactic_call_beside_unknown_label", .outcome = .{ .fail = error.UnknownLabel }, .calls_tactics = true },
+    .{ .stem = "fail_tactic_call_beside_missing_reference", .outcome = .{ .fail = error.RefCountMismatch }, .calls_tactics = true },
     .{ .stem = "fail_tactic_call_unknown", .outcome = .{ .fail = error.UnknownTactic }, .calls_tactics = true },
     .{ .stem = "fail_tactic_call_arguments", .outcome = .{ .fail = error.TacticArguments }, .calls_tactics = true },
     .{ .stem = "fail_tactic_call_parameter", .outcome = .{ .fail = error.TacticParameter }, .calls_tactics = true },

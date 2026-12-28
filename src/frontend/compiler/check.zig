@@ -19,6 +19,7 @@ const Span = ProofScript.Span;
 const TheoremBlock = @import("../proof_script.zig").TheoremBlock;
 const CompilerDiag = @import("../diag.zig");
 const CompilerContext = @import("./context.zig").CompilerContext;
+const WarningSnapshot = @import("./context.zig").WarningSnapshot;
 const KeepChecking = @import("./context.zig").KeepChecking;
 const HoleInferenceSink = @import("./context.zig").HoleInferenceSink;
 const ViewTrace = @import("../view_trace.zig");
@@ -724,25 +725,7 @@ pub const LineWalk = struct {
             return .next;
         }
 
-        const apply_context: RuleApplyContext = .{
-            .allocator = allocator,
-            .parser = &self.theory.parser,
-            .env = &self.theory.env,
-            .registry = &self.theory.registry,
-            .rule_catalog = &self.theory.rule_catalog,
-            .fresh_bindings = &self.theory.fresh_bindings,
-            .freshen_bindings = &self.theory.freshen_bindings,
-            .views = &self.theory.views,
-            .sort_vars = &self.theory.sort_vars,
-            .assertion = assertion,
-            .labels = &self.labels,
-            .block_lines = self.block.lines,
-            .checked = &self.checked,
-            .diag_scratch = &self.diag_scratch,
-            .rule_unify_cache = &self.rule_unify_cache,
-            .open_goals = &self.open_goals,
-            .unknowns = &self.unknowns,
-        };
+        const apply_context = self.applyContext();
         if (ProofScript.isOpenGoalRuleName(line.application.rule_name)) {
             return try self.admitOpenGoalLine(&apply_context, line, parsed_assertion);
         }
@@ -786,6 +769,28 @@ pub const LineWalk = struct {
         return .next;
     }
 
+    pub fn applyContext(self: *LineWalk) RuleApplyContext {
+        return .{
+            .allocator = self.allocator,
+            .parser = &self.theory.parser,
+            .env = &self.theory.env,
+            .registry = &self.theory.registry,
+            .rule_catalog = &self.theory.rule_catalog,
+            .fresh_bindings = &self.theory.fresh_bindings,
+            .freshen_bindings = &self.theory.freshen_bindings,
+            .views = &self.theory.views,
+            .sort_vars = &self.theory.sort_vars,
+            .assertion = self.assertion,
+            .labels = &self.labels,
+            .block_lines = self.block.lines,
+            .checked = &self.checked,
+            .diag_scratch = &self.diag_scratch,
+            .rule_unify_cache = &self.rule_unify_cache,
+            .open_goals = &self.open_goals,
+            .unknowns = &self.unknowns,
+        };
+    }
+
     /// Check `line`, which has tactic calls and states `parsed`, written as
     /// `written`. In an editor, what they came to in an earlier check is
     /// used where it can be (`kept_calls.zig`).
@@ -814,12 +819,17 @@ pub const LineWalk = struct {
             return failed.err;
         };
         const recorded = memo.recorded();
+        const warnings = WarningSnapshot.capture(compiler);
+        const recorded_warnings = memo.warningCount();
         var calls: TacticCall.Calls = .{ .use_kept = true };
         const next = self.checkWithCalls(line, written, parsed, &calls) catch |first| next: {
             if (first == error.OutOfMemory or compiler.only_kept) return first;
             var err = first;
             if (calls.kept != 0) {
                 compiler.restoreDiagnostic(null);
+                warnings.restore(compiler);
+                memo.takeBackWarnings(recorded_warnings);
+                self.open_goals.clearRetainingCapacity();
                 calls = .{};
                 if (self.checkWithCalls(line, written, parsed, &calls)) |next| break :next next else |again| err = again;
             }
@@ -1958,25 +1968,9 @@ fn checkOpenGoalRefs(
     theorem_vars: *NameExprMap,
 ) !void {
     for (refs) |ref| switch (ref) {
-        .hyp => |hyp| {
-            const resolved = ProofScript.resolveHypRef(
-                theorem.theorem_hyp_names,
-                theorem.theorem_hyps.items.len,
-                hyp,
-            );
-            if (resolved == .index) continue;
-            return Apply.reportHypRef(
-                compiler,
-                context.assertion.name,
-                line.label,
-                hyp,
-                resolved == .ambiguous,
-            );
-        },
-        .line => |label| {
-            if (context.labels.contains(label.label)) continue;
-            if (ProofScript.containsLabel(unfinished, label.label)) continue;
-            return Apply.reportUnknownLabel(compiler, context, line.label, label);
+        .hyp, .line => {
+            if (ref == .line and ProofScript.containsLabel(unfinished, ref.line.label)) continue;
+            _ = try Apply.citedFact(compiler, context, theorem, line.label, ref);
         },
         .application => |inline_app| {
             // Reported with the line; it has no goal to check against.

@@ -457,6 +457,25 @@ pub const EditorHooks = struct {
     progress: ?AnalysisProgress = null,
 };
 
+/// How many warnings there were, to take back those of a check that is
+/// given up.
+pub const WarningSnapshot = struct {
+    warning_count: usize,
+    dropped_warning_count: usize,
+
+    pub fn capture(context: *const CompilerContext) WarningSnapshot {
+        return .{
+            .warning_count = context.diagnostics.warning_count,
+            .dropped_warning_count = context.diagnostics.dropped_warning_count,
+        };
+    }
+
+    pub fn restore(self: WarningSnapshot, context: *CompilerContext) void {
+        context.diagnostics.warning_count = self.warning_count;
+        context.diagnostics.dropped_warning_count = self.dropped_warning_count;
+    }
+};
+
 pub const CompilerContext = struct {
     source: []const u8,
     proof_source: ?[]const u8,

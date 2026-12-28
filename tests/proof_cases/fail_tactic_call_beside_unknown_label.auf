@@ -1,0 +1,4 @@
+-- The call has a proof; the label beside it is the mistake.
+t
+---
+l1: $ a /\ b $ by an_i [nosuch, auto!]

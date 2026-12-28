@@ -1,0 +1,4 @@
+-- The call has a proof; `an_l` lacks its premise.
+t
+---
+l1: $ a /\ b $ by an_i [an_l [], auto!]

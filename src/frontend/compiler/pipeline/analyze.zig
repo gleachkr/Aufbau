@@ -26,7 +26,7 @@ const TheoryState = @import("../theory_state.zig").TheoryState;
 const tactic = @import("../../tactic/api.zig");
 
 const Diagnostic = CompilerDiag.Diagnostic;
-const WarningSnapshot = Recovery.WarningSnapshot;
+const WarningSnapshot = @import("../context.zig").WarningSnapshot;
 const TermRecoverySnapshot = Recovery.TermRecoverySnapshot;
 const AssertionRecoverySnapshot = Recovery.AssertionRecoverySnapshot;
 const ProofItemStream = Common.ProofItemStream;

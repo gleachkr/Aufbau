@@ -3,10 +3,12 @@
 //!
 //! Two things are kept, by theorem:
 //!
-//! - The proof a call found, under its goal and its arguments. It stands in
-//!   for the call when the line is checked again, like any proof, and the
-//!   tactic runs only when that check fails. It need not be what the
-//!   tactic would find now; the compile, which keeps nothing, runs it.
+//! - The proof a call found, under its goal and its arguments, and under
+//!   the whole proof's text where the line leaves the goal open: it was
+//!   chosen to suit the lines around it. It stands in for the call when the
+//!   line is checked again, like any proof, and the tactic runs only when
+//!   that check fails. It need not be what the tactic would find now; the
+//!   compile, which keeps nothing, runs it.
 //! - The error of a line whose calls came to nothing. No check can confirm
 //!   a miss, so it is kept under everything the line's check can see: the
 //!   theory, the facts before it and the line itself.

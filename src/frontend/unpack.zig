@@ -92,13 +92,15 @@ pub fn unpackAtSourceOffset(
         &conclusions,
     )) orelse return null;
 
-    // Gate 2: the rewritten proof must check too.
+    // Gate 2: the rewritten proof must check too. It stands where the block
+    // did, which decides the tactics it may call.
     const rewritten_src = try std.mem.concat(work, u8, &.{
-        proof_src[block.span.start..line.span.start],
+        proof_src[0..line.span.start],
         built.replacement,
         proof_src[line.span.end..block.span.end],
     });
     var parser = ProofScript.Parser.init(work, rewritten_src);
+    parser.pos = block.span.start;
     const rewritten = (try parser.nextBlockRecovering()) orelse return null;
     if (!try checks(work, mm0_src, rewritten_src, point, rewritten, null)) return null;
 

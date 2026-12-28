@@ -509,22 +509,10 @@ fn applyRuleCandidateCore(
     const assertion = context.assertion;
     const checked = context.checked;
     const rule = &env.rules.items[rule_id];
-    const expected_ref_count = switch (kind) {
+    try checkRefCount(self, application, switch (kind) {
         .full_application => rule.hyps.len,
         .conclusion_probe => 0,
-    };
-
-    if (application.refs.len != expected_ref_count) {
-        self.setProof(CompilerDiag.withPhase(.{
-            .kind = .ref_count_mismatch,
-            .err = error.RefCountMismatch,
-            .theorem_name = diag_context.theorem_name,
-            .line_label = diag_context.line_label,
-            .rule_name = application.rule_name,
-            .span = application.refsOrRuleSpan(),
-        }, .theorem_application));
-        return error.RefCountMismatch;
-    }
+    }, diag_context);
 
     const partial_bindings = try parseBindings(
         self,
@@ -596,10 +584,10 @@ fn applyRuleCandidateCore(
         );
     }
 
-    const refs = try allocator.alloc(CheckedRef, expected_ref_count);
+    const refs = try allocator.alloc(CheckedRef, application.refs.len);
     var refs_owned = true;
     errdefer if (refs_owned) allocator.free(refs);
-    const ref_exprs = try allocator.alloc(ExprId, expected_ref_count);
+    const ref_exprs = try allocator.alloc(ExprId, application.refs.len);
     defer allocator.free(ref_exprs);
 
     if (kind == .full_application) while (true) {
@@ -2132,30 +2120,8 @@ fn elaborateRef(
     ref: Ref,
     slot: PremiseSlot,
 ) anyerror!KnownRef {
-    const assertion = context.assertion;
     const inline_app = switch (ref) {
-        .hyp => |hyp| {
-            const resolved = ProofScript.resolveHypRef(
-                theorem.theorem_hyp_names,
-                theorem.theorem_hyps.items.len,
-                hyp,
-            );
-            return switch (resolved) {
-                .index => |idx| .{ .ref = .{ .hyp = idx }, .expr = theorem.theorem_hyps.items[idx] },
-                .unknown, .ambiguous => reportHypRef(
-                    self,
-                    assertion.name,
-                    line.label,
-                    hyp,
-                    resolved == .ambiguous,
-                ),
-            };
-        },
-        .line => |label| {
-            const idx = context.labels.get(label.label) orelse
-                return reportUnknownLabel(self, context, line.label, label);
-            return .{ .ref = .{ .line = idx }, .expr = context.checked.at(idx).expr };
-        },
+        .hyp, .line => return citedFact(self, context, theorem, line.label, ref),
         .application => |app| app,
     };
     const hint = try refinedInlineHint(context, theorem, slot);
@@ -2182,7 +2148,7 @@ fn elaborateRef(
         .implicit_whole_conclusion,
         hint,
         .{
-            .theorem_name = assertion.name,
+            .theorem_name = context.assertion.name,
             .line_label = line.label,
             .span = inline_app.span,
         },
@@ -2236,6 +2202,78 @@ fn knownRef(
         },
         .application => null,
     };
+}
+
+/// What `ref`, a hypothesis or an earlier line, cites and states. One that
+/// names nothing is reported.
+pub fn citedFact(
+    self: *CompilerContext,
+    context: *const RuleApplyContext,
+    theorem: *const TheoremContext,
+    line_label: []const u8,
+    ref: Ref,
+) !KnownRef {
+    if (knownRef(context, theorem, ref)) |known| return known;
+    return switch (ref) {
+        .hyp => |hyp| reportHypRef(self, context.assertion.name, line_label, hyp, ProofScript.resolveHypRef(
+            theorem.theorem_hyp_names,
+            theorem.theorem_hyps.items.len,
+            hyp,
+        ) == .ambiguous),
+        .line => |label| reportUnknownLabel(self, context, line_label, label),
+        .application => unreachable,
+    };
+}
+
+/// Report the first thing `application` names that is not there: a rule, a
+/// premise of one, a hypothesis or a line. A line that has a tactic call and
+/// such a mistake checks with no proof the tactic could find.
+pub fn checkNames(
+    self: *CompilerContext,
+    context: *const RuleApplyContext,
+    theorem: *const TheoremContext,
+    application: RuleApplication,
+    diag_context: ApplicationDiagnosticContext,
+) !void {
+    const name = application.rule_name;
+    if (self.isMarker(name) or ProofScript.isOpenGoalRuleName(name)) return;
+    if (!ProofScript.isTacticCallName(name) and !ProofScript.isSorryRuleName(name)) {
+        const rule_id = try lookupRuleApplicationId(
+            self,
+            context.env,
+            context.rule_catalog,
+            context.parser.core.pos,
+            context.labels,
+            diag_context,
+            application,
+        );
+        // A rule tried in its place may take another number of premises.
+        if (context.registry.getFallbackRule(rule_id) == null) {
+            try checkRefCount(self, application, context.env.rules.items[rule_id].hyps.len, diag_context);
+        }
+    }
+    for (application.refs) |ref| switch (ref) {
+        .hyp, .line => _ = try citedFact(self, context, theorem, diag_context.line_label.?, ref),
+        .application => |child| try checkNames(self, context, theorem, child, diag_context),
+    };
+}
+
+noinline fn checkRefCount(
+    self: *CompilerContext,
+    application: RuleApplication,
+    expected: usize,
+    diag_context: ApplicationDiagnosticContext,
+) !void {
+    if (application.refs.len == expected) return;
+    self.setProof(CompilerDiag.withPhase(.{
+        .kind = .ref_count_mismatch,
+        .err = error.RefCountMismatch,
+        .theorem_name = diag_context.theorem_name,
+        .line_label = diag_context.line_label,
+        .rule_name = application.rule_name,
+        .span = application.refsOrRuleSpan(),
+    }, .theorem_application));
+    return error.RefCountMismatch;
 }
 
 /// Analysis only: a marker (`isMarker`) nested in an application, admitted

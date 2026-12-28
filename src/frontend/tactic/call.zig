@@ -21,7 +21,7 @@ const tunables = @import("./tunables.zig");
 const applicationAtPath = @import("./source/placeholders.zig").applicationAtPath;
 const expectedGoalForInlineTarget = @import("./source/inline_target.zig").expectedGoalForInlineTarget;
 const Goal = @import("./types.zig").Goal;
-const check_stack_guard_bytes = @import("../compiler/check/apply.zig").check_stack_guard_bytes;
+const Apply = @import("../compiler/check/apply.zig");
 const ProofScript = @import("../proof_script.zig");
 const RuleApplication = ProofScript.RuleApplication;
 const Ref = ProofScript.Ref;
@@ -75,6 +75,13 @@ pub fn run(
         return fail(walk, line, line.application, error.TacticNesting, .none, line.application.rule_span);
     }
     var application = try asMarkers(walk, line, line.application);
+    try Apply.checkNames(
+        walk.compiler,
+        &walk.applyContext(),
+        walk.theorem,
+        line.application,
+        .fromLine(walk.assertion, line),
+    );
     var lines: std.ArrayListUnmanaged(ProofScript.ProofLine) = .empty;
     var path: std.ArrayListUnmanaged(usize) = .empty;
     while (try markerPath(allocator, application, &path)) {
@@ -112,9 +119,7 @@ fn asMarkers(
             if (registry.broken_scripts) |reason| .{ .tactic_failure = .{ .reason = reason } } else .none,
             application.rule_span,
         )).*;
-        if (tactic.takes_arguments) {
-            for (application.refs) |ref| try checkCitation(walk, line, application, ref);
-        } else if (application.refs_span orelse blk: {
+        if (!tactic.takes_arguments) if (application.refs_span orelse blk: {
             break :blk if (application.arg_bindings.len == 0) null else application.arg_bindings[0].span;
         }) |span| return fail(walk, line, application, error.TacticArguments, .none, span);
         // The messages name the tactic as it is written here.
@@ -134,33 +139,6 @@ fn asMarkers(
     };
     out.refs = refs;
     return out;
-}
-
-/// Report `ref`, an argument of the call `application`, when it cites
-/// nothing.
-fn checkCitation(
-    walk: *const Check.LineWalk,
-    line: ProofScript.ProofLine,
-    application: RuleApplication,
-    ref: Ref,
-) !void {
-    const err: CompilerDiag.DiagnosticError, const span = switch (ref) {
-        .application => return,
-        .line => |cited| if (walk.labels.get(cited.label) == null)
-            .{ error.UnknownLabel, cited.span }
-        else
-            return,
-        .hyp => |cited| switch (ProofScript.resolveHypRef(
-            walk.theorem.theorem_hyp_names,
-            walk.theorem.theorem_hyps.items.len,
-            cited,
-        )) {
-            .index => return,
-            .unknown => .{ error.UnknownHypothesisRef, cited.span },
-            .ambiguous => .{ error.AmbiguousHypothesisRef, cited.span },
-        },
-    };
-    return fail(walk, line, application, err, .none, span);
 }
 
 /// Append the path to the first marker of `application` to `path`; false
@@ -280,7 +258,11 @@ fn prove(
         hasher.application(marker);
         if (tactic.scripted) hasher.number(theory.provider_states.registry.scriptsAt(walk.block.span.start));
         hasher.number(@intFromBool(path.len == 0));
-        // A goal not known whole is known by its line.
+        // The proof of a goal not known whole is one that suits the rest of
+        // the proof.
+        if (goal == null or theorem.containsPlaceholder(goal.?)) {
+            hasher.text(proof_src[walk.block.span.start..walk.block.span.end]);
+        }
         hasher.text(if (goal) |expr| try OpenGoals.formatGoal(
             work,
             &theorem,
@@ -363,7 +345,7 @@ fn prove(
 
 /// The stack the checks and tactics around a run may have used when it
 /// starts. The rest of what the checker allows is for the run.
-const run_stack_bytes = check_stack_guard_bytes / 4 * 3;
+const run_stack_bytes = Apply.check_stack_guard_bytes / 4 * 3;
 
 /// Fail the call `marker` when too little of the stack is left to run it.
 fn checkStack(walk: *const Check.LineWalk, line: ProofScript.ProofLine, marker: RuleApplication) !void {

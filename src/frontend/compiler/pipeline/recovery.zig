@@ -16,27 +16,6 @@ const cloneManagedMap = Containers.cloneManagedMap;
 
 const SortVarRegistry = CompilerVars.SortVarRegistry;
 
-pub const WarningSnapshot = struct {
-    warning_count: usize,
-    dropped_warning_count: usize,
-
-    pub fn capture(self: *CompilerContext) WarningSnapshot {
-        return .{
-            .warning_count = self.diagnostics.warning_count,
-            .dropped_warning_count = self.diagnostics.dropped_warning_count,
-        };
-    }
-
-    pub fn restore(
-        self: WarningSnapshot,
-        context: *CompilerContext,
-    ) void {
-        context.diagnostics.warning_count = self.warning_count;
-        context.diagnostics.dropped_warning_count =
-            self.dropped_warning_count;
-    }
-};
-
 const ProviderStates = @import("../../tactic/api.zig").States;
 
 /// The annotation data a declaration may add to, copied before it.
