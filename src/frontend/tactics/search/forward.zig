@@ -1899,9 +1899,9 @@ pub const ResolvedRecipe = struct {
 
 /// Resolve every binding value across the recipe tree through the pins,
 /// recording one value-set per occurrence in DFS order. Returns false when any
-/// layer still holds a meta. Recipes are
-/// acyclic by construction (a derived source always has a strictly lower pool
-/// index), so visiting every occurrence terminates.
+/// layer still holds a meta. Recipes are acyclic by construction (a derived
+/// source always has a strictly lower pool index), so visiting every
+/// occurrence terminates.
 ///
 /// Each layer's `pinned_metas` ground the *universal* metas its nested sources
 /// require (a forward join grounded a family's `?t` to a concrete witness).

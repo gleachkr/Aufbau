@@ -228,10 +228,10 @@ fn checkProofFreeCongruenceDeps(
         binding_idx += width;
     }
     if (binding_idx != bindings.len) return;
-    if (try CheckedIr.ruleDepViolation(
+    if (try BindingValidation.ruleDepViolation(
         self.env,
         self.theorem,
-        congr_rule.rule_id,
+        &self.env.rules.items[congr_rule.rule_id],
         bindings,
     )) |detail| {
         return failCongruenceDeps(self, congr_rule.rule_id, detail, bindings);
@@ -353,10 +353,10 @@ pub fn emitCongruenceLine(
 
     // A binder of the term may bind a variable that one of its other
     // arguments mentions, where the @congr rule's own arguments may not.
-    if (try CheckedIr.ruleDepViolation(
+    if (try BindingValidation.ruleDepViolation(
         self.env,
         self.theorem,
-        congr_rule.rule_id,
+        &self.env.rules.items[congr_rule.rule_id],
         bindings,
     )) |detail| {
         return failCongruenceDeps(self, congr_rule.rule_id, detail, bindings);

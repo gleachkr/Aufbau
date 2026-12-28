@@ -17,9 +17,11 @@ const DebugTrace = @import("../../debug.zig");
 const ExprInfo = BindingValidation.ExprInfo;
 pub const DepViolationDetail = CompilerDiag.DepViolationDiagnosticDetail;
 
-pub fn validateResolvedBindingsWithDebug(
+/// Report the first value in `bindings`, a slice of `ExprId` or `?ExprId`, that
+/// its argument of `rule` does not take, or the first two that share a variable
+/// the rule keeps apart. One not known yet is passed over.
+pub fn validateBindings(
     self: *CompilerContext,
-    debug: DebugConfig,
     env: *const GlobalEnv,
     theorem: *TheoremContext,
     parser: ?*const ParseRecovery.MM0Parser,
@@ -27,9 +29,10 @@ pub fn validateResolvedBindingsWithDebug(
     assertion: AssertionStmt,
     line: anytype,
     rule: *const RuleDecl,
-    bindings: []const ExprId,
+    bindings: anytype,
 ) !void {
-    for (bindings, 0..) |binding, idx| {
+    for (bindings, 0..) |maybe, idx| {
+        const binding = @as(?ExprId, maybe) orelse continue;
         validateBindingExpr(
             env,
             theorem,
@@ -61,13 +64,7 @@ pub fn validateResolvedBindingsWithDebug(
             return err;
         };
     }
-    if (try firstDepViolation(
-        env,
-        theorem,
-        rule.args,
-        rule.arg_names,
-        bindings,
-    )) |found_detail| {
+    if (try BindingValidation.ruleDepViolation(env, theorem, rule, bindings)) |found_detail| {
         var detail = found_detail;
         var text_bufs: DepViolationTextBufs = .{};
         attachDepViolationBindingTexts(
@@ -81,13 +78,13 @@ pub fn validateResolvedBindingsWithDebug(
             bindings[detail.second_arg_idx],
         );
         DebugTrace.traceDependency(
-            debug,
+            self.debug,
             "rule {s} on line {s} violates dependency constraints",
             .{ rule.name, line.label },
         );
         if (detail.first_arg_name) |first_name| {
             DebugTrace.traceDependency(
-                debug,
+                self.debug,
                 "  conflicting binders: {s} and {s}",
                 .{
                     first_name,
@@ -96,7 +93,7 @@ pub fn validateResolvedBindingsWithDebug(
             );
         }
         DebugTrace.traceDependency(
-            debug,
+            self.debug,
             "  deps: first=0x{x} second=0x{x}",
             .{ detail.first_deps, detail.second_deps },
         );
@@ -111,135 +108,6 @@ pub fn validateResolvedBindingsWithDebug(
         }, .theorem_application));
         return error.DepViolation;
     }
-}
-
-pub fn validateResolvedBindings(
-    self: *CompilerContext,
-    env: *const GlobalEnv,
-    theorem: *TheoremContext,
-    parser: ?*const ParseRecovery.MM0Parser,
-    theorem_vars: ?*const NameExprMap,
-    assertion: AssertionStmt,
-    line: anytype,
-    rule: *const RuleDecl,
-    bindings: []const ExprId,
-) !void {
-    return validateResolvedBindingsWithDebug(
-        self,
-        .none,
-        env,
-        theorem,
-        parser,
-        theorem_vars,
-        assertion,
-        line,
-        rule,
-        bindings,
-    );
-}
-
-pub fn bindingsRespectRuleDeps(
-    env: *const GlobalEnv,
-    theorem: *TheoremContext,
-    rule_args: []const ArgInfo,
-    rule_arg_names: []const ?[]const u8,
-    bindings: []const ExprId,
-) !bool {
-    return (try firstDepViolation(
-        env,
-        theorem,
-        rule_args,
-        rule_arg_names,
-        bindings,
-    )) == null;
-}
-
-pub fn firstDepViolation(
-    env: *const GlobalEnv,
-    theorem: *TheoremContext,
-    rule_args: []const ArgInfo,
-    rule_arg_names: []const ?[]const u8,
-    bindings: []const ExprId,
-) !?DepViolationDetail {
-    var scratch = BindingValidation.infoScratch(theorem.allocator);
-    const allocator = scratch.get();
-    const infos = try allocator.alloc(ExprInfo, bindings.len);
-    defer allocator.free(infos);
-    for (bindings, infos) |binding, *info| {
-        info.* = try BindingValidation.exprInfo(env, theorem, binding);
-    }
-    return depViolationDetailOf(rule_args, rule_arg_names, infos);
-}
-
-/// `firstDepViolation` for a partial binding: an unbound binder holds no
-/// variables yet, so it can neither clash nor be clashed with.
-pub fn firstPartialDepViolation(
-    env: *const GlobalEnv,
-    theorem: *TheoremContext,
-    rule_args: []const ArgInfo,
-    rule_arg_names: []const ?[]const u8,
-    bindings: []const ?ExprId,
-) !?DepViolationDetail {
-    var scratch = BindingValidation.infoScratch(theorem.allocator);
-    const allocator = scratch.get();
-    const infos = try allocator.alloc(ExprInfo, bindings.len);
-    defer allocator.free(infos);
-    for (bindings, infos) |binding, *info| {
-        info.* = if (binding) |expr_id|
-            try BindingValidation.exprInfo(env, theorem, expr_id)
-        else
-            .{ .sort_name = "", .bound = false, .deps = 0 };
-    }
-    return depViolationDetailOf(rule_args, rule_arg_names, infos);
-}
-
-fn depViolationDetailOf(
-    rule_args: []const ArgInfo,
-    rule_arg_names: []const ?[]const u8,
-    infos: []const ExprInfo,
-) ?DepViolationDetail {
-    const violation = BindingValidation.firstDepViolation(
-        rule_args,
-        infos,
-    ) orelse return null;
-    return depViolationDetail(
-        rule_args,
-        rule_arg_names,
-        violation.first_idx,
-        infos[violation.first_idx],
-        violation.second_idx,
-        infos[violation.second_idx],
-    );
-}
-
-fn depViolationDetail(
-    rule_args: []const ArgInfo,
-    rule_arg_names: []const ?[]const u8,
-    first_idx: usize,
-    first_info: ExprInfo,
-    second_idx: usize,
-    second_info: ExprInfo,
-) DepViolationDetail {
-    return .{
-        .first_arg_idx = first_idx,
-        .second_arg_idx = second_idx,
-        .first_arg_name = if (first_idx < rule_arg_names.len)
-            rule_arg_names[first_idx]
-        else
-            null,
-        .second_arg_name = if (second_idx < rule_arg_names.len)
-            rule_arg_names[second_idx]
-        else
-            null,
-        .first_deps = first_info.deps,
-        .second_deps = second_info.deps,
-        .first_bound = first_info.bound,
-        .second_bound = second_info.bound,
-        .first_rule_bound = first_idx < rule_args.len and
-            rule_args[first_idx].bound,
-        .second_rule_bound = second_idx < rule_args.len and
-            rule_args[second_idx].bound,
-    };
 }
 
 pub const NameExprMap = std.StringHashMap(

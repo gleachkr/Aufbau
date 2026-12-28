@@ -313,27 +313,15 @@ fn applyViewBindingsWithConclusion(
         }
     }
 
-    if (debug_views) {
-        try matchViewAgainstConclusionDebug(
-            allocator,
-            theorem,
-            env,
-            &session,
-            view,
-            conclusion,
-            holey_bindings,
-            ref_exprs,
-        );
-    } else {
-        try matchViewAgainstConclusion(
-            env,
-            &session,
-            view,
-            conclusion,
-            holey_bindings,
-            ref_exprs,
-        );
-    }
+    try matchViewAgainstConclusion(
+        env,
+        &session,
+        view,
+        conclusion,
+        holey_bindings,
+        ref_exprs,
+        debug_views,
+    );
     if (holey_bindings) |bindings| {
         recordHoleyParts(theorem, view.concl, conclusion.?.holey, bindings);
     }
@@ -356,23 +344,7 @@ fn applyViewBindingsWithConclusion(
     // Keep view reuse on the resolved path, then replay only the cited refs
     // once more so symbolic witnesses prefer the concrete proof shapes
     // before @recover / @abstract try to read them back out.
-    if (debug_views) {
-        try matchViewHypsAgainstConcreteExprsDebug(
-            allocator,
-            theorem,
-            env,
-            &session,
-            view,
-            ref_exprs,
-            "ref replay",
-        );
-    } else {
-        try matchViewHypsAgainstConcreteExprs(
-            &session,
-            view,
-            ref_exprs,
-        );
-    }
+    try matchViewHypsAgainstConcreteExprs(env, &session, view, ref_exprs, "ref replay", debug_views);
     if (debug_views) {
         const replay_bindings = try session.materializeOptionalBindings();
         defer allocator.free(replay_bindings);
@@ -650,58 +622,68 @@ fn matchViewAgainstConclusion(
     conclusion: ?ViewConclusion,
     holey_bindings: ?[]?ExprId,
     ref_exprs: []const ExprId,
+    trace: bool,
 ) !void {
+    const actual_conclusion = conclusion orelse {
+        if (trace) ViewTrace.printMessage("view conclusion skipped for implicit application", .{});
+        return matchViewHypsAgainstConcreteExprs(env, session, view, ref_exprs, "initial hypothesis match", trace);
+    };
     var initial_state: ?DefOps.MatchSeedState = null;
     defer if (initial_state) |*state| {
         state.deinit(session.shared.allocator);
     };
-    if (conclusion != null and ref_exprs.len != 0) {
-        initial_state = try session.saveSeedState();
-    }
+    if (ref_exprs.len != 0) initial_state = try session.saveSeedState();
 
-    if (conclusion) |actual_conclusion| {
-        const matched = try matchViewConclusion(
-            env,
-            session,
-            view,
-            actual_conclusion,
-            holey_bindings,
-            ref_exprs,
-        );
-        if (!matched) {
-            const state = initial_state orelse {
-                return error.ViewConclusionMismatch;
-            };
-            try session.restoreFromSeedState(&state);
-            if (try matchViewHypsBeforeConclusion(
-                env,
-                session,
-                view,
-                actual_conclusion,
-                ref_exprs,
-                false,
-            )) return;
-            return error.ViewConclusionMismatch;
-        }
-    }
-    matchViewHypsAgainstConcreteExprs(
+    const mismatch = if (!try matchConclusionMaybeTraced(
+        env,
+        session,
+        view,
+        actual_conclusion,
+        holey_bindings,
+        ref_exprs,
+        trace,
+    ))
+        error.ViewConclusionMismatch
+    else if (matchViewHypsAgainstConcreteExprs(
+        env,
         session,
         view,
         ref_exprs,
-    ) catch |err| {
-        if (err != error.ViewHypothesisMismatch) return err;
-        const state = initial_state orelse return err;
-        try session.restoreFromSeedState(&state);
-        if (try matchViewHypsBeforeConclusion(
-            env,
-            session,
-            view,
-            conclusion.?,
-            ref_exprs,
-            false,
-        )) return;
-        return err;
+        "initial hypothesis match",
+        trace,
+    )) |_|
+        return
+    else |err| switch (err) {
+        error.ViewHypothesisMismatch => error.ViewHypothesisMismatch,
+        else => return err,
     };
+
+    // Try again from the start, the hypotheses first.
+    const state = initial_state orelse return mismatch;
+    try session.restoreFromSeedState(&state);
+    if (trace) {
+        ViewTrace.printMessage("{s}; matching the hypotheses first", .{switch (mismatch) {
+            error.ViewConclusionMismatch => "conclusion match failed",
+            error.ViewHypothesisMismatch => "hypothesis match failed",
+        }});
+        const allocator = session.shared.allocator;
+        const bindings = try session.materializeOptionalBindings();
+        defer allocator.free(bindings);
+        const seeds = try session.resolveBindingSeeds();
+        defer allocator.free(seeds);
+        try ViewTrace.printViewBindings(
+            allocator,
+            session.shared.theorem,
+            env,
+            view.arg_names,
+            "after retry restore",
+            bindings,
+            seeds,
+        );
+    }
+    if (!try matchViewHypsBeforeConclusion(env, session, view, actual_conclusion, ref_exprs, trace)) {
+        return mismatch;
+    }
 }
 
 /// What `Wildcards` replaces.
@@ -953,6 +935,7 @@ fn matchHypsThenConclusion(
             hyp_template,
             ref_expr,
             idx,
+            "hyps-first",
             trace,
         )) {
             return false;
@@ -990,6 +973,7 @@ fn matchConclusionAfterHyps(
         session,
         view,
         conclusion,
+        null,
         ref_exprs,
         trace,
     )) {
@@ -1015,6 +999,7 @@ fn matchConclusionAfterHyps(
             session,
             view,
             conclusion,
+            null,
             ref_exprs,
             trace,
         );
@@ -1027,22 +1012,30 @@ fn matchConclusionMaybeTraced(
     session: *DefOps.RuleMatchSession,
     view: *const ViewDecl,
     conclusion: ViewConclusion,
+    holey_bindings: ?[]?ExprId,
     ref_exprs: []const ExprId,
     trace: bool,
 ) !bool {
-    if (trace) {
-        return try matchViewConclusionDebug(
-            session.shared.allocator,
-            session.shared.theorem,
-            env,
-            session,
-            view,
-            conclusion,
-            null,
-            ref_exprs,
-        );
+    const matched = try matchViewConclusion(env, session, view, conclusion, holey_bindings, ref_exprs);
+    if (!trace) return matched;
+    switch (conclusion) {
+        .concrete => |line_expr| {
+            const allocator = session.shared.allocator;
+            const text = try ViewTrace.formatExpr(allocator, session.shared.theorem, env, line_expr);
+            defer allocator.free(text);
+            if (matched) {
+                ViewTrace.printMessage("view conclusion matched: {s}", .{text});
+            } else {
+                ViewTrace.printMessage("view conclusion mismatch: {s}", .{text});
+            }
+        },
+        .holey => if (matched) {
+            ViewTrace.printMessage("view conclusion matched holey assertion", .{});
+        } else {
+            ViewTrace.printMessage("view conclusion mismatch with holey assertion", .{});
+        },
     }
-    return try matchViewConclusion(env, session, view, conclusion, null, ref_exprs);
+    return matched;
 }
 
 fn matchHypRef(
@@ -1051,6 +1044,7 @@ fn matchHypRef(
     hyp_template: TemplateExpr,
     ref_expr: ExprId,
     hyp_idx: usize,
+    phase: []const u8,
     trace: bool,
 ) !bool {
     if (!trace) {
@@ -1066,14 +1060,14 @@ fn matchHypRef(
     defer allocator.free(ref_text);
     if (try session.matchModuloRewrites(hyp_template, ref_expr)) {
         ViewTrace.printMessage(
-            "hyps-first: hyp {d} matched: {s}",
-            .{ hyp_idx, ref_text },
+            "{s}: hyp {d} matched: {s}",
+            .{ phase, hyp_idx, ref_text },
         );
         return true;
     }
     ViewTrace.printMessage(
-        "hyps-first: hyp {d} mismatch: {s}",
-        .{ hyp_idx, ref_text },
+        "{s}: hyp {d} mismatch: {s}",
+        .{ phase, hyp_idx, ref_text },
     );
     return false;
 }
@@ -1375,135 +1369,6 @@ fn matchWithWildcards(
     try wildcards.narrow(allocator, session.shared.theorem, &out);
     try session.restoreFromSeedState(&out);
     return true;
-}
-
-fn matchViewAgainstConclusionDebug(
-    allocator: std.mem.Allocator,
-    theorem: *const TheoremContext,
-    env: *const GlobalEnv,
-    session: *DefOps.RuleMatchSession,
-    view: *const ViewDecl,
-    conclusion: ?ViewConclusion,
-    holey_bindings: ?[]?ExprId,
-    ref_exprs: []const ExprId,
-) !void {
-    var initial_state: ?DefOps.MatchSeedState = null;
-    defer if (initial_state) |*state| {
-        state.deinit(session.shared.allocator);
-    };
-    if (conclusion != null and ref_exprs.len != 0) {
-        initial_state = try session.saveSeedState();
-    }
-
-    if (conclusion) |actual_conclusion| {
-        if (!try matchViewConclusionDebug(
-            allocator,
-            theorem,
-            env,
-            session,
-            view,
-            actual_conclusion,
-            holey_bindings,
-            ref_exprs,
-        )) {
-            const state = initial_state orelse {
-                return error.ViewConclusionMismatch;
-            };
-            ViewTrace.printMessage(
-                "conclusion match failed; retrying hypotheses first",
-                .{},
-            );
-            try session.restoreFromSeedState(&state);
-            {
-                const restored_bindings =
-                    try session.materializeOptionalBindings();
-                defer allocator.free(restored_bindings);
-                const restored_seeds = try session.resolveBindingSeeds();
-                defer allocator.free(restored_seeds);
-                try ViewTrace.printViewBindings(
-                    allocator,
-                    theorem,
-                    env,
-                    view.arg_names,
-                    "after retry restore",
-                    restored_bindings,
-                    restored_seeds,
-                );
-            }
-            if (try matchViewHypsBeforeConclusion(
-                env,
-                session,
-                view,
-                actual_conclusion,
-                ref_exprs,
-                true,
-            )) return;
-            return error.ViewConclusionMismatch;
-        }
-    } else {
-        ViewTrace.printMessage(
-            "view conclusion skipped for implicit application",
-            .{},
-        );
-    }
-
-    matchViewHypsAgainstConcreteExprsDebug(
-        allocator,
-        theorem,
-        env,
-        session,
-        view,
-        ref_exprs,
-        "initial hypothesis match",
-    ) catch |err| {
-        if (err != error.ViewHypothesisMismatch) return err;
-        const state = initial_state orelse return err;
-        ViewTrace.printMessage(
-            "hypothesis match failed; retrying hypotheses before conclusion",
-            .{},
-        );
-        try session.restoreFromSeedState(&state);
-        const actual_conclusion = conclusion orelse return err;
-        if (try matchViewHypsBeforeConclusion(
-            env,
-            session,
-            view,
-            actual_conclusion,
-            ref_exprs,
-            true,
-        )) return;
-        return err;
-    };
-}
-
-fn matchViewConclusionDebug(
-    allocator: std.mem.Allocator,
-    theorem: *const TheoremContext,
-    env: *const GlobalEnv,
-    session: *DefOps.RuleMatchSession,
-    view: *const ViewDecl,
-    conclusion: ViewConclusion,
-    holey_bindings: ?[]?ExprId,
-    ref_exprs: []const ExprId,
-) !bool {
-    const matched = try matchViewConclusion(env, session, view, conclusion, holey_bindings, ref_exprs);
-    switch (conclusion) {
-        .concrete => |line_expr| {
-            const concl_text = try ViewTrace.formatExpr(allocator, theorem, env, line_expr);
-            defer allocator.free(concl_text);
-            if (matched) {
-                ViewTrace.printMessage("view conclusion matched: {s}", .{concl_text});
-            } else {
-                ViewTrace.printMessage("view conclusion mismatch: {s}", .{concl_text});
-            }
-        },
-        .holey => if (matched) {
-            ViewTrace.printMessage("view conclusion matched holey assertion", .{});
-        } else {
-            ViewTrace.printMessage("view conclusion mismatch with holey assertion", .{});
-        },
-    }
-    return matched;
 }
 
 fn matchConcreteViewConclusion(
@@ -1810,15 +1675,15 @@ fn holeyMatchesConcrete(
 }
 
 fn matchViewHypsAgainstConcreteExprs(
+    env: *const GlobalEnv,
     session: *DefOps.RuleMatchSession,
     view: *const ViewDecl,
     ref_exprs: []const ExprId,
+    phase: []const u8,
+    trace: bool,
 ) !void {
-    for (view.hyps, ref_exprs) |hyp_template, ref_expr| {
-        if (!try session.matchModuloRewrites(
-            hyp_template,
-            ref_expr,
-        )) {
+    for (view.hyps, ref_exprs, 0..) |hyp_template, ref_expr, hyp_idx| {
+        if (!try matchHypRef(env, session, hyp_template, ref_expr, hyp_idx, phase, trace)) {
             return error.ViewHypothesisMismatch;
         }
     }
@@ -2093,6 +1958,7 @@ fn trialSplitCandidates(
         view.hyps[hyp_idx],
         ref_exprs[hyp_idx],
         hyp_idx,
+        "hyps-first",
         trace,
     )) {
         return false;
@@ -2125,6 +1991,7 @@ fn trialCandidate(
         view.hyps[hyp_idx],
         ref_exprs[hyp_idx],
         hyp_idx,
+        "hyps-first",
         false,
     )) {
         return false;
@@ -2270,38 +2137,6 @@ fn sourceValueOfMember(
             }
             return member_app.args[0];
         },
-    }
-}
-
-fn matchViewHypsAgainstConcreteExprsDebug(
-    allocator: std.mem.Allocator,
-    theorem: *const TheoremContext,
-    env: *const GlobalEnv,
-    session: *DefOps.RuleMatchSession,
-    view: *const ViewDecl,
-    ref_exprs: []const ExprId,
-    phase: []const u8,
-) !void {
-    for (view.hyps, ref_exprs, 0..) |hyp_template, ref_expr, hyp_idx| {
-        const ref_text = try ViewTrace.formatExpr(
-            allocator,
-            theorem,
-            env,
-            ref_expr,
-        );
-        defer allocator.free(ref_text);
-        if (try session.matchModuloRewrites(hyp_template, ref_expr)) {
-            ViewTrace.printMessage(
-                "{s}: hyp {d} matched: {s}",
-                .{ phase, hyp_idx, ref_text },
-            );
-            continue;
-        }
-        ViewTrace.printMessage(
-            "{s}: hyp {d} mismatch: {s}",
-            .{ phase, hyp_idx, ref_text },
-        );
-        return error.ViewHypothesisMismatch;
     }
 }
 

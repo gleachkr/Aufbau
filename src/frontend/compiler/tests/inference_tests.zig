@@ -1887,7 +1887,7 @@ test "compiler points binding validation errors at explicit assignments" {
     );
     try std.testing.expectError(
         error.SortMismatch,
-        CompilerInference.validateResolvedBindings(
+        CompilerInference.validateBindings(
             &compiler_context,
             &env,
             &theorem,
@@ -1896,7 +1896,7 @@ test "compiler points binding validation errors at explicit assignments" {
             assertion,
             line,
             rule,
-            &.{binding_expr},
+            @as([]const FrontendExpr.ExprId, &.{binding_expr}),
         ),
     );
 

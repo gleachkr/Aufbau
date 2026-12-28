@@ -1902,17 +1902,18 @@ pub fn findOpenGoal(application: RuleApplication) ?RuleApplication {
     return null;
 }
 
+/// The first search placeholder in `application`, itself included.
+pub fn findSearchPlaceholder(application: RuleApplication) ?RuleApplication {
+    if (isSearchPlaceholderRuleName(application.rule_name)) return application;
+    for (application.refs) |ref| switch (ref) {
+        .application => |child| if (findSearchPlaceholder(child)) |found| return found,
+        .hyp, .line => {},
+    };
+    return null;
+}
+
 pub fn applicationHasSearchPlaceholder(application: RuleApplication) bool {
-    if (isSearchPlaceholderRuleName(application.rule_name)) return true;
-    for (application.refs) |ref| {
-        switch (ref) {
-            .application => |child| {
-                if (applicationHasSearchPlaceholder(child)) return true;
-            },
-            .hyp, .line => {},
-        }
-    }
-    return false;
+    return findSearchPlaceholder(application) != null;
 }
 
 pub fn containsLabel(labels: []const []const u8, label: []const u8) bool {

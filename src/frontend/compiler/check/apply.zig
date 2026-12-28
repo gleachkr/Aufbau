@@ -40,6 +40,7 @@ const CheckedIr = @import("../../checked_ir.zig");
 const CheckedLines = CheckedIr.CheckedLines;
 const CheckedRef = CheckedIr.CheckedRef;
 const Inference = @import("../inference.zig");
+const BindingValidation = @import("../../binding_validation.zig");
 const Matching = @import("./matching.zig");
 const DiagNotes = @import("./diag_notes.zig");
 const FreshenRetry = @import("./freshen_retry.zig");
@@ -72,7 +73,6 @@ const ApplicationLine = @import("./types.zig").ApplicationLine;
 const RuleApplyContext = @import("./types.zig").RuleApplyContext;
 const resolveLineAssertionForBindings = @import("./bindings.zig").resolveLineAssertionForBindings;
 const inferCandidateOptionalBindings = @import("./bindings.zig").inferCandidateOptionalBindings;
-const validateOptionalBindingsForProbe = @import("./bindings.zig").validateOptionalBindingsForProbe;
 const inferCandidateBindings = @import("./bindings.zig").inferCandidateBindings;
 const elaborateCandidateLine = @import("./bindings.zig").elaborateCandidateLine;
 const validateAttemptCheckedIrRange = @import("./checked_range.zig").validateAttemptCheckedIrRange;
@@ -795,7 +795,7 @@ noinline fn finishCandidate(
         );
         defer allocator.free(optional_bindings);
 
-        validateOptionalBindingsForProbe(
+        Inference.validateBindings(
             self,
             env,
             theorem,
@@ -1260,9 +1260,8 @@ fn validateOrFreshen(
     const diag_scratch = context.diag_scratch;
     const rule = &env.rules.items[rule_id];
     var resolved_bindings = bindings;
-    Inference.validateResolvedBindingsWithDebug(
+    Inference.validateBindings(
         self,
-        self.debug,
         env,
         theorem,
         parser,
@@ -1275,13 +1274,7 @@ fn validateOrFreshen(
         if (err != error.DepViolation) return err;
         const rule_freshen = context.freshen_bindings.get(rule_id) orelse
             return err;
-        var dep_detail = (try Inference.firstDepViolation(
-            env,
-            theorem,
-            rule.args,
-            rule.arg_names,
-            resolved_bindings,
-        )) orelse return err;
+        var dep_detail = (try BindingValidation.ruleDepViolation(env, theorem, rule, resolved_bindings)) orelse return err;
         // Repair blocked targets one at a time: each pass alpha-renames the
         // single argument named by the current violation, then re-checks.
         // One application can need several passes — e.g. ex_elim with the
@@ -1382,13 +1375,7 @@ fn validateOrFreshen(
             };
             try steps.append(allocator, step);
             resolved_bindings = step.bindings;
-            dep_detail = (try Inference.firstDepViolation(
-                env,
-                theorem,
-                rule.args,
-                rule.arg_names,
-                resolved_bindings,
-            )) orelse break;
+            dep_detail = (try BindingValidation.ruleDepViolation(env, theorem, rule, resolved_bindings)) orelse break;
             if (steps.items.len > rule_freshen.len) {
                 var remaining_text_bufs: Inference.DepViolationTextBufs = .{};
                 Inference.attachDepViolationBindingTexts(
@@ -1425,9 +1412,8 @@ fn validateOrFreshen(
             }
         }
         restoreDiagnostic(self, null);
-        try Inference.validateResolvedBindingsWithDebug(
+        try Inference.validateBindings(
             self,
-            self.debug,
             env,
             theorem,
             parser,
@@ -1866,13 +1852,7 @@ const NodeInference = struct {
             allocator.free(bindings);
             return null;
         }
-        if (through_defs and (try Inference.firstDepViolation(
-            n.context.env,
-            n.theorem,
-            n.rule.args,
-            n.rule.arg_names,
-            bindings,
-        )) != null) {
+        if (through_defs and (try BindingValidation.ruleDepViolation(n.context.env, n.theorem, n.rule, bindings)) != null) {
             allocator.free(bindings);
             return null;
         }

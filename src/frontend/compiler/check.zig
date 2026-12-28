@@ -59,7 +59,6 @@ pub const buildTheoremVarMap = @import("./check/types.zig").buildTheoremVarMap;
 pub const cloneNameExprMap = @import("./check/types.zig").cloneNameExprMap;
 
 const ensureConcreteCheckedIrRange = @import("./check/checked_range.zig").ensureConcreteCheckedIrRange;
-const findSearchPlaceholder = @import("./check/suggest.zig").findSearchPlaceholder;
 const OpenGoals = @import("./check/open_goals.zig");
 const AcuiBag = @import("../acui_bag.zig");
 const TacticCall = @import("../tactic/call.zig");
@@ -588,7 +587,7 @@ pub const LineWalk = struct {
             (calls_tactic and !compiler.run_tactics);
         if (has_placeholder and !compiler.allow_search_placeholders) {
             const placeholder =
-                findSearchPlaceholder(line.application) orelse line.application;
+                ProofScript.findSearchPlaceholder(line.application) orelse line.application;
             var diag = CompilerDiag.withPhase(.{
                 .kind = .unresolved_search_placeholder,
                 .err = error.UnknownRule,

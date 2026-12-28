@@ -2,6 +2,8 @@ const std = @import("std");
 const ExprId = @import("./expr.zig").ExprId;
 const TheoremContext = @import("./expr.zig").TheoremContext;
 const GlobalEnv = @import("./env.zig").GlobalEnv;
+const RuleDecl = @import("./env.zig").RuleDecl;
+const DepViolationDetail = @import("./diag.zig").DepViolationDiagnosticDetail;
 const ArgInfo = @import("parse_recovery.zig").ArgInfo;
 const max_bound_vars = @import("parse_recovery.zig").max_bound_vars;
 
@@ -57,6 +59,47 @@ pub fn firstCurrentViolation(
         info.* = try exprInfo(env, theorem, binding);
     }
     return firstViolation(expected_args, infos);
+}
+
+/// The first two arguments of `rule` whose values in `bindings`, a slice of
+/// `ExprId` or `?ExprId`, share a variable that the rule keeps apart. A value
+/// not known yet holds none.
+pub fn ruleDepViolation(
+    env: *const GlobalEnv,
+    theorem: *TheoremContext,
+    rule: *const RuleDecl,
+    bindings: anytype,
+) !?DepViolationDetail {
+    // Only a bound argument can clash with another.
+    for (rule.args) |arg| {
+        if (arg.bound) break;
+    } else return null;
+
+    var scratch = infoScratch(theorem.allocator);
+    const allocator = scratch.get();
+    const infos = try allocator.alloc(ExprInfo, bindings.len);
+    defer allocator.free(infos);
+    for (bindings, infos) |binding, *info| {
+        info.* = if (@as(?ExprId, binding)) |known|
+            try exprInfo(env, theorem, known)
+        else
+            .{ .sort_name = "", .bound = false, .deps = 0 };
+    }
+    const violation = firstDepViolation(rule.args, infos) orelse return null;
+    const first = violation.first_idx;
+    const second = violation.second_idx;
+    return .{
+        .first_arg_idx = first,
+        .second_arg_idx = second,
+        .first_arg_name = rule.arg_names[first],
+        .second_arg_name = rule.arg_names[second],
+        .first_deps = infos[first].deps,
+        .second_deps = infos[second].deps,
+        .first_bound = infos[first].bound,
+        .second_bound = infos[second].bound,
+        .first_rule_bound = rule.args[first].bound,
+        .second_rule_bound = rule.args[second].bound,
+    };
 }
 
 /// Sort, boundness and dependency mask of `expr_id` in the theorem's own

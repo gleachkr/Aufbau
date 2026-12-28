@@ -18,12 +18,7 @@ pub const RuleInferenceContext = Context.RuleInferenceContext;
 pub const InferenceContext = Context.InferenceContext;
 pub const HiddenWitnessFreshContext = Context.HiddenWitnessFreshContext;
 
-pub const validateResolvedBindingsWithDebug =
-    Validation.validateResolvedBindingsWithDebug;
-pub const validateResolvedBindings = Validation.validateResolvedBindings;
-pub const bindingsRespectRuleDeps = Validation.bindingsRespectRuleDeps;
-pub const firstDepViolation = Validation.firstDepViolation;
-pub const firstPartialDepViolation = Validation.firstPartialDepViolation;
+pub const validateBindings = Validation.validateBindings;
 pub const validateBindingExpr = Validation.validateBindingExpr;
 pub const exprInfo = @import("../binding_validation.zig").exprInfo;
 pub const buildMissingBinderDiagnostic =

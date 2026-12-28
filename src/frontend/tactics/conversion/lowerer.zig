@@ -1470,10 +1470,10 @@ pub const Lowerer = struct {
             bindings[pair[0]] = old;
             bindings[pair[1]] = new;
         }
-        const violation = CheckedIr.ruleDepViolation(
+        const violation = BindingValidation.ruleDepViolation(
             self.context.env,
             self.theorem,
-            congr_rule,
+            &self.context.env.rules.items[congr_rule],
             bindings,
         ) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,

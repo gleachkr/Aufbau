@@ -181,8 +181,6 @@ pub fn validateLinesCached(
     }
 }
 
-/// Deps come from `BindingValidation.currentExprInfoCached`, which memoizes
-/// per app node on `theorem`, hence the mutable pointer.
 pub fn firstDepViolation(
     env: *const GlobalEnv,
     theorem: *TheoremContext,
@@ -193,12 +191,9 @@ pub fn firstDepViolation(
             .rule => |rule| rule,
             .transport, .sorry => continue,
         };
-        const detail = try ruleDepViolation(
-            env,
-            theorem,
-            rule.rule_id,
-            rule.bindings,
-        ) orelse continue;
+        if (rule.rule_id >= env.rules.items.len) return error.UnknownRule;
+        const decl = &env.rules.items[rule.rule_id];
+        const detail = try BindingValidation.ruleDepViolation(env, theorem, decl, rule.bindings) orelse continue;
         return .{
             .line_idx = line_idx,
             .rule_id = rule.rule_id,
@@ -206,71 +201,6 @@ pub fn firstDepViolation(
         };
     }
     return null;
-}
-
-/// The first pair of `bindings` whose dependencies rule `rule_id` forbids.
-pub fn ruleDepViolation(
-    env: *const GlobalEnv,
-    theorem: *TheoremContext,
-    rule_id: u32,
-    bindings: []const ExprId,
-) !?CompilerDiag.DepViolationDiagnosticDetail {
-    if (rule_id >= env.rules.items.len) return error.UnknownRule;
-    const rule_decl = &env.rules.items[rule_id];
-    // Only a bound argument can clash with another.
-    for (rule_decl.args) |arg| {
-        if (arg.bound) break;
-    } else return null;
-
-    var scratch = BindingValidation.infoScratch(theorem.allocator);
-    const allocator = scratch.get();
-    const infos = try allocator.alloc(BindingValidation.ExprInfo, bindings.len);
-    defer allocator.free(infos);
-    for (bindings, infos) |binding, *info| {
-        info.* = try BindingValidation.exprInfo(env, theorem, binding);
-    }
-    const violation = BindingValidation.firstDepViolation(
-        rule_decl.args,
-        infos,
-    ) orelse return null;
-    return depViolationDetail(
-        rule_decl.args,
-        rule_decl.arg_names,
-        violation.first_idx,
-        infos[violation.first_idx],
-        violation.second_idx,
-        infos[violation.second_idx],
-    );
-}
-
-fn depViolationDetail(
-    rule_args: []const ArgInfo,
-    rule_arg_names: []const ?[]const u8,
-    first_idx: usize,
-    first_info: BindingValidation.ExprInfo,
-    second_idx: usize,
-    second_info: BindingValidation.ExprInfo,
-) CompilerDiag.DepViolationDiagnosticDetail {
-    return .{
-        .first_arg_idx = first_idx,
-        .second_arg_idx = second_idx,
-        .first_arg_name = if (first_idx < rule_arg_names.len)
-            rule_arg_names[first_idx]
-        else
-            null,
-        .second_arg_name = if (second_idx < rule_arg_names.len)
-            rule_arg_names[second_idx]
-        else
-            null,
-        .first_deps = first_info.deps,
-        .second_deps = second_info.deps,
-        .first_bound = first_info.bound,
-        .second_bound = second_info.bound,
-        .first_rule_bound = first_idx < rule_args.len and
-            rule_args[first_idx].bound,
-        .second_rule_bound = second_idx < rule_args.len and
-            rule_args[second_idx].bound,
-    };
 }
 
 pub fn appendRuleLine(

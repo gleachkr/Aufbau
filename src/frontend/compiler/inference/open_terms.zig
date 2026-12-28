@@ -12,7 +12,7 @@ const RewriteRegistry = @import("../../rewrite_registry.zig").RewriteRegistry;
 const StructuralCombiner =
     @import("../../rewrite_registry.zig").StructuralCombiner;
 
-/// Mints the leaf for an open binder: an anonymous hole, or a line hole.
+/// The leaf an open binder gets: an anonymous hole, or a line hole.
 pub const HoleKind = enum { meta, line };
 
 fn mintHole(theorem: *TheoremContext, sort_name: []const u8, kind: HoleKind) !ExprId {

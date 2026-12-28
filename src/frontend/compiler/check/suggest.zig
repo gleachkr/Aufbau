@@ -59,19 +59,6 @@ const findRuleArgIndex = Idents.findRuleArgIndex;
 const LabelIndexMap = @import("./types.zig").LabelIndexMap;
 const ApplicationDiagnosticContext = @import("./types.zig").ApplicationDiagnosticContext;
 
-pub fn findSearchPlaceholder(application: RuleApplication) ?RuleApplication {
-    if (ProofScript.isSearchPlaceholderRuleName(application.rule_name)) {
-        return application;
-    }
-    for (application.refs) |ref| switch (ref) {
-        .application => |child| {
-            if (findSearchPlaceholder(child)) |found| return found;
-        },
-        .hyp, .line => {},
-    };
-    return null;
-}
-
 /// Bounded Levenshtein distance: returns null when the distance exceeds
 /// `max`. Used only on failed name lookups, so the quadratic cost is paid
 /// once per diagnostic.
