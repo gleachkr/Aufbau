@@ -61,59 +61,18 @@ pub const DummyInfo = struct {
 ///   u55 mask space (`addPlaceholderResolved`), or none where no dependency
 ///   check reads it (`addDepFreePlaceholderResolved`).
 /// - `meta`: a search metavariable leaf minted without consuming a dep bit
-///   (`addMetaPlaceholderResolved`); a reconciliation seed meta reuses the
-///   bit of the hidden variable it stands for. Its assignment state lives in the
-///   branch-local `MetaStore` (`compiler/inference/meta_store.zig`), never in
-///   the interner node. Search-scale minting must not consume dep bits, and
-///   rigid `.placeholder` matching arms / the emission leakage guard need to
-///   tell the two apart.
+///   (`addMetaPlaceholderResolved`). Search-scale minting must not consume
+///   dep bits, and rigid `.placeholder` matching arms / the emission leakage
+///   guard need to tell the two apart.
 pub const PlaceholderClass = enum {
     standard,
     meta,
-};
-
-/// What a placeholder leaf stands for, read off its `PlaceholderInfo` (see
-/// `TheoremContext.placeholderKind`). The three meta kinds are exclusive by
-/// construction: each mint path sets at most one of `reconciliation_meta` and
-/// `meta_id`.
-pub const PlaceholderKind = enum {
-    /// A def-unfold dummy: the one `.standard` kind.
-    dummy,
-    /// An eliminator seed meta standing for a def's hidden variable
-    /// (`reconciliation_meta`).
-    seed_meta,
-    /// A search metavariable with a stable `meta_id` (a `MetaStore` leaf).
-    store_meta,
-    /// Any other `.meta` leaf: an anonymous hole.
-    hole,
 };
 
 pub const PlaceholderInfo = struct {
     sort_name: []const u8,
     deps: u55,
     class: PlaceholderClass = .standard,
-    /// Stable cross-interner identity of a search metavariable, allocated from
-    /// the owning `MetaStore`'s global counter. Unlike the interner-local
-    /// `PlaceholderId` (a dense array index that `clone()` reuses across sibling
-    /// clones), this survives cloning *and* cross-interner reinterning, so one
-    /// shared `MetaStore` can key a meta consistently wherever its leaf appears
-    /// (the carry-to-leaf witness channel). Null for non-search placeholders.
-    meta_id: ?u64 = null,
-    /// True for an eliminator-reconciliation seed meta: a `.meta` leaf that
-    /// `makeExactRuleCandidate` minted to replace a def-unfold dummy the seed
-    /// keeps (see `seed.partitionSeedBindings`). It stands for that dummy's
-    /// variable, so it keeps the dummy's dep bit and leaf info reports it as
-    /// bound (a substitution over it reduces as over the dummy).
-    /// The meta-aware hypothesis match (`match.tryMetaAwareHypMatch`) keys
-    /// on this so it resolves *only* these — never upstream carry-to-leaf/witness
-    /// metas, which must stay deferred to leaf forcing. Travels with the leaf
-    /// across `clone()`, so no candidate-side bookkeeping is needed.
-    reconciliation_meta: bool = false,
-    /// True for a `.bound_choice` search meta: it stands for a bound
-    /// variable not yet named, so leaf info reports it bound with its own
-    /// dependency bit, and a substitution over it reduces as over that
-    /// variable (`MetaStore.mintBoundVar`).
-    bound_var: bool = false,
     /// True for a hole the checker put in an inline sub-proof's expected goal
     /// (`addLineHolePlaceholder`): a line's hole or a binder the holey line
     /// leaves open. An anonymous meta otherwise; the flag tells the checker
@@ -184,11 +143,11 @@ const ExprIdIndex = std.HashMapUnmanaged(
 /// have different unit costs, so the budget combines them weighted (see
 /// `GlobalBudget`).
 /// `work_ticks_walk` counts per-node visits of the non-interning tree walks:
-/// the shape builder (`search/shape.zig`), the meta walks
-/// (`MetaStore.deref`/`hasUnsolvedMeta`),
-/// suggestion rendering (`pretty_print.renderNode`), and the inference
-/// solver's branch clones and structural item collection
-/// (`inference_solver/branch_state.zig`, `items.zig`).
+/// the shape builder (`search/shape.zig`), the walks for universal metas
+/// (`tactic/universals.zig`), suggestion rendering
+/// (`pretty_print.renderNode`), and the inference solver's branch clones and
+/// structural item collection (`inference_solver/branch_state.zig`,
+/// `items.zig`).
 pub threadlocal var work_ticks: u64 = 0;
 pub threadlocal var work_ticks_sym: u64 = 0;
 pub threadlocal var work_ticks_walk: u64 = 0;
@@ -532,11 +491,6 @@ pub const TheoremContext = struct {
     /// apart from `meta_placeholder_count`, which the search gates read on
     /// its own (`hasMetaPlaceholders`).
     has_line_holes: bool = false,
-    /// Count of `reconciliation_meta`-flagged placeholders ever minted (a subset
-    /// of `meta_placeholder_count`). Lets the eliminator meta-aware match gate
-    /// out candidates that carry *only* carry-to-leaf/witness metas (common —
-    /// drinker/rex) in O(1), without a per-binding scan.
-    reconciliation_meta_count: u32 = 0,
 
     /// def_ops transparent-match memoization assumes a theorem context is used
     /// with one fixed `GlobalEnv`. Registry absence/presence is part of the
@@ -766,7 +720,6 @@ pub const TheoremContext = struct {
         copy.next_dummy_dep = self.next_dummy_dep;
         copy.meta_placeholder_count = self.meta_placeholder_count;
         copy.has_line_holes = self.has_line_holes;
-        copy.reconciliation_meta_count = self.reconciliation_meta_count;
 
         try copy.parser_vars.ensureTotalCapacity(
             self.allocator,
@@ -982,24 +935,6 @@ pub const TheoremContext = struct {
         return self.next_placeholder_dep;
     }
 
-    /// Take here the placeholder dependency slot behind `deps`, a bit `src`
-    /// minted and a placeholder copied in from it keeps (`reinternHint`), so
-    /// no later mint here reuses the bit. A dummy's bit holds no slot.
-    pub fn holdDepSlotFrom(
-        self: *TheoremContext,
-        src: *const TheoremContext,
-        deps: u55,
-    ) !void {
-        if (deps == 0 or @ctz(deps) < src.next_dummy_dep) return;
-        std.debug.assert(@popCount(deps) == 1);
-        const slot = placeholderDepSlotBit(@ctz(deps));
-        if (slot < self.next_placeholder_dep) return;
-        if (self.next_dummy_dep +| slot >= tracked_bound_dep_limit) {
-            return error.DependencySlotExhausted;
-        }
-        self.next_placeholder_dep = slot + 1;
-    }
-
     /// Give back every placeholder dependency slot taken since `mark`. Only a
     /// probe that returns a verdict may call this: the placeholders it minted
     /// stay interned, but nothing may hold one, since the next mint reuses its
@@ -1114,23 +1049,6 @@ pub const TheoremContext = struct {
         return @as(u55, 1) << @intCast(dep_bit);
     }
 
-    /// Allocate a bound-variable search meta (`PlaceholderInfo.bound_var`)
-    /// standing for a variable with dependency bit(s) `deps`.
-    pub fn addBoundVarMetaPlaceholder(
-        self: *TheoremContext,
-        sort_name: []const u8,
-        deps: u55,
-        meta_id: ?u64,
-    ) !ExprId {
-        return self.mintMetaPlaceholder(.{
-            .sort_name = sort_name,
-            .deps = deps,
-            .class = .meta,
-            .meta_id = meta_id,
-            .bound_var = true,
-        });
-    }
-
     /// Shared mint path for every `.meta`-class leaf: advances the placeholder
     /// counter, appends `info` (caller sets sort/class/flags), bumps the meta
     /// counters, and interns. Centralizing this keeps the count bookkeeping —
@@ -1153,15 +1071,12 @@ pub const TheoremContext = struct {
         } else {
             self.meta_placeholder_count += 1;
         }
-        if (info.reconciliation_meta) self.reconciliation_meta_count += 1;
         return try self.interner.internPlaceholder(placeholder_id);
     }
 
     /// Allocate a search metavariable leaf. Unlike `addPlaceholderResolved`
     /// this does NOT consume a u55 dep bit: search mints metas at scale and
-    /// would exhaust the shared dep space. A meta's dependency *constraint*
-    /// (which theorem binders an assignment may mention) lives in the
-    /// branch-local `MetaStore`, not here.
+    /// would exhaust the shared dep space.
     pub fn addMetaPlaceholderResolved(
         self: *TheoremContext,
         sort_name: []const u8,
@@ -1223,41 +1138,6 @@ pub const TheoremContext = struct {
         });
     }
 
-    /// Allocate an eliminator-reconciliation seed meta — an
-    /// `addMetaPlaceholderResolved` leaf additionally flagged
-    /// `reconciliation_meta` (see `PlaceholderInfo`). Scoped target of the
-    /// meta-aware hypothesis match.
-    pub fn addReconciliationMetaPlaceholderResolved(
-        self: *TheoremContext,
-        sort_name: []const u8,
-        deps: u55,
-    ) !ExprId {
-        return self.mintMetaPlaceholder(.{
-            .sort_name = sort_name,
-            .deps = deps,
-            .class = .meta,
-            .reconciliation_meta = true,
-        });
-    }
-
-    /// Allocate a search metavariable leaf carrying a stable cross-interner
-    /// `meta_id` (see `PlaceholderInfo.meta_id`). Used by the shared `MetaStore`
-    /// so a meta minted in one interner and reinterned into another resolves to
-    /// the same store slot. Otherwise identical to `addMetaPlaceholderResolved`
-    /// (no dep bit, `.meta` class).
-    pub fn addMetaPlaceholderWithMetaId(
-        self: *TheoremContext,
-        sort_name: []const u8,
-        meta_id: u64,
-    ) !ExprId {
-        return self.mintMetaPlaceholder(.{
-            .sort_name = sort_name,
-            .deps = 0,
-            .class = .meta,
-            .meta_id = meta_id,
-        });
-    }
-
     pub fn hasMetaPlaceholders(self: *const TheoremContext) bool {
         return self.meta_placeholder_count != 0;
     }
@@ -1273,45 +1153,12 @@ pub const TheoremContext = struct {
         return self.hasMetaPlaceholders() or self.hasLineHoles();
     }
 
-    /// True when any `reconciliation_meta` leaf has been minted in this context.
-    /// Gates the eliminator meta-aware match without a per-binding scan.
-    pub fn hasReconciliationMetas(self: *const TheoremContext) bool {
-        return self.reconciliation_meta_count != 0;
-    }
-
     pub fn placeholderClass(
         self: *const TheoremContext,
         idx: PlaceholderId,
     ) PlaceholderClass {
         const info = self.placeholderInfo(idx) orelse return .standard;
         return info.class;
-    }
-
-    pub fn placeholderKind(
-        self: *const TheoremContext,
-        idx: PlaceholderId,
-    ) PlaceholderKind {
-        const info = self.placeholderInfo(idx) orelse return .dummy;
-        return switch (info.class) {
-            .standard => .dummy,
-            .meta => if (info.reconciliation_meta)
-                .seed_meta
-            else if (info.meta_id != null)
-                .store_meta
-            else
-                .hole,
-        };
-    }
-
-    /// The `PlaceholderKind` of `expr` when it is a placeholder leaf, else null.
-    pub fn leafPlaceholderKind(
-        self: *const TheoremContext,
-        expr: ExprId,
-    ) ?PlaceholderKind {
-        return switch (self.interner.node(expr).*) {
-            .placeholder => |pid| self.placeholderKind(pid),
-            .variable, .app => null,
-        };
     }
 
     /// Pre-order OR-walk over the expression DAG: true when
@@ -1642,7 +1489,7 @@ pub const TheoremContext = struct {
                     // bound.
                     .meta => .{
                         .sort_name = placeholder.sort_name,
-                        .bound = placeholder.reconciliation_meta or placeholder.bound_var,
+                        .bound = false,
                         .deps = placeholder.deps,
                     },
                 };

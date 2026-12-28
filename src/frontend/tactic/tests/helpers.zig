@@ -22,8 +22,6 @@ pub const AcuiBag = @import("../../acui_bag.zig");
 
 pub const acui = @import("../acui.zig");
 
-pub const MetaStore = @import("../meta_store.zig").MetaStore;
-
 pub const TemplateExpr = @import("../../rules.zig").TemplateExpr;
 
 pub const candidate_mod = @import("../candidate.zig");

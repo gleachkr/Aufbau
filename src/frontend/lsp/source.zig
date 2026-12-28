@@ -387,24 +387,6 @@ pub fn findIdentIn(
     return null;
 }
 
-fn tokenAt(text: []const u8, offset: usize) ?Token {
-    if (offset >= text.len) return null;
-    if (!isIdentChar(text[offset])) return null;
-
-    var start = offset;
-    while (start > 0 and isIdentChar(text[start - 1])) start -= 1;
-    if (!isIdentStart(text[start])) return null;
-
-    var end = offset + 1;
-    while (end < text.len and isIdentChar(text[end])) end += 1;
-
-    return .{
-        .text = text[start..end],
-        .start = start,
-        .end = end,
-    };
-}
-
 pub fn isIdentStart(ch: u8) bool {
     return std.ascii.isAlphabetic(ch) or ch == '_';
 }

@@ -213,34 +213,19 @@ fn extractUnboundLeafMembers(
     }
 }
 
-// Read-only structural alignment: does `expr` match `template` under the
-// current bindings? Bound binders demand exact ExprId equality; unbound
-// binders match anything (we make no commitment, since we're only deciding
-// whether the candidate could plausibly work).
+// Shared structural walk for the two read-only plausibility matchers above.
+// `meta_wildcard` (comptime) selects the bound-binder leaf semantics: exact
+// `ExprId` equality (strict) vs. unify-modulo-meta (carry-to-leaf witness).
 pub fn templateMatchesExprReadOnly(
     theorem: *const TheoremContext,
     template: TemplateExpr,
     expr_id: ExprId,
     bindings: []const ?ExprId,
 ) bool {
-    return templateMatchesExprImpl(theorem, template, expr_id, bindings, false);
-}
-
-// Shared structural walk for the two read-only plausibility matchers above.
-// `meta_wildcard` (comptime) selects the bound-binder leaf semantics: exact
-// `ExprId` equality (strict) vs. unify-modulo-meta (carry-to-leaf witness).
-fn templateMatchesExprImpl(
-    theorem: *const TheoremContext,
-    template: TemplateExpr,
-    expr_id: ExprId,
-    bindings: []const ?ExprId,
-    comptime meta_wildcard: bool,
-) bool {
     switch (template) {
         .binder => |idx| {
             if (idx >= bindings.len) return true;
             if (bindings[idx]) |bound| {
-                if (meta_wildcard) return exprUnifiesModuloMeta(theorem, bound, expr_id);
                 return bound == expr_id;
             }
             return true;
@@ -252,12 +237,11 @@ fn templateMatchesExprImpl(
                     if (concrete.term_id != app.term_id) return false;
                     if (concrete.args.len != app.args.len) return false;
                     for (app.args, concrete.args) |tmpl_arg, conc_arg| {
-                        if (!templateMatchesExprImpl(
+                        if (!templateMatchesExprReadOnly(
                             theorem,
                             tmpl_arg,
                             conc_arg,
                             bindings,
-                            meta_wildcard,
                         )) return false;
                     }
                     return true;
@@ -266,64 +250,6 @@ fn templateMatchesExprImpl(
             }
         },
     }
-}
-
-/// Structural unifiability of two interned expressions treating any
-/// search-meta leaf (on either side) as a wildcard. Used by the ACUI
-/// membership prune to keep a carry-to-leaf witness binding (e.g. `P ?t`)
-/// plausible against a concrete member (`P c`) without committing the meta —
-/// the verdict is deferred to full validation. For meta-free expressions this
-/// is exact structural equality, so a differing rigid skeleton (head/arity/var
-/// clash) still prunes.
-pub fn exprUnifiesModuloMeta(
-    theorem: *const TheoremContext,
-    a: ExprId,
-    b: ExprId,
-) bool {
-    if (a == b) return true;
-    const na = theorem.interner.node(a).*;
-    const nb = theorem.interner.node(b).*;
-    if (na == .placeholder and theorem.placeholderClass(na.placeholder) == .meta)
-        return true;
-    if (nb == .placeholder and theorem.placeholderClass(nb.placeholder) == .meta)
-        return true;
-    switch (na) {
-        .app => |aa| switch (nb) {
-            .app => |bb| {
-                if (aa.term_id != bb.term_id) return false;
-                if (aa.args.len != bb.args.len) return false;
-                for (aa.args, bb.args) |x, y| {
-                    if (!exprUnifiesModuloMeta(theorem, x, y)) return false;
-                }
-                return true;
-            },
-            else => return false,
-        },
-        // Distinct non-meta leaves (variables / non-meta placeholders) already
-        // failed the `a == b` identity check above, so they do not unify.
-        else => return false,
-    }
-}
-
-// Canonicalize ACUI units away: under any registered combiner head (e.g. `join`
-// / `,`), drop unit operands (`emp`) and flatten nested same-head combiners, so
-// `combine(emp, X) ≡ X` structurally. Non-combiner apps are rebuilt with
-// normalized children; leaves are returned unchanged. Returns the original id
-// when nothing changed.
-//
-// Why: a generated context target carries a redundant `emp` — an `imp_intro`
-// over an `emp ⊢ …` goal binds the rule's context binder to `emp`, so its
-// hypothesis instantiates to `emp, p, …`. Search's strict `matchTemplate` then
-// cannot equate that with a unit-free pool ref (e.g. `l3 : a=b, a∈a ⊢ …`), even
-// though the validator absorbs the unit via the unit law. Normalizing the
-// generation target before the recursive solve closes that gap soundly (the
-// real `tryCandidate` still has final say).
-pub fn normalizeAcuiUnits(
-    context: *const Context,
-    theorem: *TheoremContext,
-    expr_id: ExprId,
-) error{ OutOfMemory, TooManyTheoremExprs }!ExprId {
-    return rebuildAcuiShared(context, theorem, expr_id, .unit_free);
 }
 
 /// Canonical `ExprId` for ACUI equality inside one interner scope. Like
@@ -344,16 +270,8 @@ pub fn canonicalizeAcuiInScope(
     theorem: *TheoremContext,
     expr_id: ExprId,
 ) error{ OutOfMemory, TooManyTheoremExprs }!ExprId {
-    return rebuildAcuiShared(context, theorem, expr_id, .in_scope);
+    return rebuildAcuiShared(context, theorem, expr_id);
 }
-
-const AcuiForm = enum {
-    /// Association flattened and this combiner's units dropped.
-    unit_free,
-    /// `unit_free`, with members sorted by id under C and deduped under C
-    /// and I.
-    in_scope,
-};
 
 /// The rebuilt ids of the app nodes a rebuild has done, so a shared subterm
 /// is rebuilt once.
@@ -363,11 +281,10 @@ fn rebuildAcuiShared(
     context: *const Context,
     theorem: *TheoremContext,
     expr_id: ExprId,
-    comptime form: AcuiForm,
 ) error{ OutOfMemory, TooManyTheoremExprs }!ExprId {
     var memo: RebuildMemo = .{};
     defer memo.deinit(theorem.allocator);
-    return rebuildAcui(context, theorem, &memo, expr_id, form);
+    return rebuildAcui(context, theorem, &memo, expr_id);
 }
 
 fn rebuildAcui(
@@ -375,11 +292,10 @@ fn rebuildAcui(
     theorem: *TheoremContext,
     memo: *RebuildMemo,
     expr_id: ExprId,
-    comptime form: AcuiForm,
 ) error{ OutOfMemory, TooManyTheoremExprs }!ExprId {
     if (theorem.interner.node(expr_id).* != .app) return expr_id;
     if (memo.get(expr_id)) |rebuilt| return rebuilt;
-    const rebuilt = try rebuildAcuiNode(context, theorem, memo, expr_id, form);
+    const rebuilt = try rebuildAcuiNode(context, theorem, memo, expr_id);
     try memo.put(theorem.allocator, expr_id, rebuilt);
     return rebuilt;
 }
@@ -389,7 +305,6 @@ fn rebuildAcuiNode(
     theorem: *TheoremContext,
     memo: *RebuildMemo,
     expr_id: ExprId,
-    comptime form: AcuiForm,
 ) error{ OutOfMemory, TooManyTheoremExprs }!ExprId {
     var term_id: u32 = undefined;
     var arg_count: usize = 0;
@@ -403,7 +318,7 @@ fn rebuildAcuiNode(
     if (arg_count == 0) return expr_id;
 
     if (bag.combinerOf(context, term_id)) |combiner| {
-        return rebuildAcuiCombiner(context, theorem, memo, combiner, expr_id, form);
+        return rebuildAcuiCombiner(context, theorem, memo, combiner, expr_id);
     }
 
     // Non-combiner application: rebuild children, rebuild only if one changed.
@@ -412,7 +327,7 @@ fn rebuildAcuiNode(
     @memcpy(args, theorem.interner.node(expr_id).app.args);
     var changed = false;
     for (args) |*a| {
-        const rebuilt = try rebuildAcui(context, theorem, memo, a.*, form);
+        const rebuilt = try rebuildAcui(context, theorem, memo, a.*);
         if (rebuilt != a.*) changed = true;
         a.* = rebuilt;
     }
@@ -426,7 +341,6 @@ fn rebuildAcuiCombiner(
     memo: *RebuildMemo,
     combiner: bag.Combiner,
     expr_id: ExprId,
-    comptime form: AcuiForm,
 ) error{ OutOfMemory, TooManyTheoremExprs }!ExprId {
     // Bail unchanged on an oversized bag rather than truncate it.
     const raw = combiner.flatten(theorem, expr_id) orelse return expr_id;
@@ -445,7 +359,7 @@ fn rebuildAcuiCombiner(
     var kept: [bag.capacity]ExprId = undefined;
     var kept_n: usize = 0;
     for (raw.slice()) |member| {
-        const rebuilt = try rebuildAcui(context, theorem, memo, member, form);
+        const rebuilt = try rebuildAcui(context, theorem, memo, member);
         if (combiner.isUnit(theorem, rebuilt)) continue;
         kept[kept_n] = rebuilt;
         kept_n += 1;
@@ -454,7 +368,7 @@ fn rebuildAcuiCombiner(
     // C (only when commutative): order is immaterial, so sort to collide
     // order-variant regions. Under a non-commutative subset (AU/AUI) order is
     // significant and must be preserved — we leave the members as written.
-    if (form == .in_scope and combiner.law.isCommutative()) {
+    if (combiner.law.isCommutative()) {
         std.mem.sort(ExprId, kept[0..kept_n], {}, std.sort.asc(ExprId));
         // I (only when also commutative): collapse duplicates, now adjacent after
         // the sort. We deliberately do NOT dedup an idempotent-but-non-commutative

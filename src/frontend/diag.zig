@@ -22,10 +22,6 @@ pub fn setLang(lang: Lang) void {
     active_lang = lang;
 }
 
-pub fn activeLang() Lang {
-    return active_lang;
-}
-
 /// Parse a locale name ("en", "de"); null when unknown.
 pub fn parseLang(name: []const u8) ?Lang {
     return std.meta.stringToEnum(Lang, name);

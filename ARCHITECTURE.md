@@ -231,10 +231,8 @@ the exact unify-replay context, `dispatch.zig` runs the inference ladder,
 `strategies.zig` holds its def-aware and view-seeded tiers,
 `validation.zig` checks resolved bindings against the rule's dependency
 conditions, and `diagnostics.zig` builds inference-failure diagnostics
-and notes. `open_terms.zig` (placeholder factories, the search leaf
-kinds and partial template instantiation) serves search and the
-checker's probes. The search metavariable store that interprets those
-leaves is `tactic/meta_store.zig`.
+and notes. `open_terms.zig` (partial template instantiation, with a hole
+for each binder left open) serves search and the checker's probes.
 
 `compiler/alpha_rewrite.zig` repairs `@freshen` alpha capture: it
 renames bound variables through `@alpha` rules and transports a ref

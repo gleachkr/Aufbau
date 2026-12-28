@@ -36,7 +36,6 @@ const ProofScript = @import("../../proof_script.zig");
 const OpenTerms = @import("../../compiler/inference/open_terms.zig");
 const OpenGoals = @import("../../compiler/check/open_goals.zig");
 const UnknownNames = @import("../../compiler/check/unknown_names.zig");
-const mintHintHole = @import("../../compiler/check/inline_hints.zig").mintHintHole;
 const Ref = ProofScript.Ref;
 const ProofLine = ProofScript.ProofLine;
 const RuleApplication = ProofScript.RuleApplication;
@@ -224,7 +223,7 @@ fn plan(
             rule,
             premise,
             bindings,
-            .{ .placeholder_factory = .{ .makeFn = mintHintHole } },
+            .{ .holes = .line },
         ) orelse return null);
         if (holeInBoundSlot(theorem, site.context.env, statement)) return null;
         const text = (try OpenGoals.formatStatement(

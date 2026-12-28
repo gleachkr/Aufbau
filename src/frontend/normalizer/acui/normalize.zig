@@ -247,31 +247,6 @@ pub fn collectAcuiLeaves(
     spine.visit(self.theorem, expr_id, Appender{ .support = support, .out = out });
 }
 
-/// The canonical bag of `acui` at `expr_id` with its members left as they
-/// are: concrete members fold into equal def members, then the bag is
-/// flattened, sorted and deduplicated by the combiner's laws.
-pub fn canonicalizeBag(
-    self: anytype,
-    expr_id: ExprId,
-    acui: ResolvedStructuralCombiner,
-) anyerror!ExprId {
-    const relation = Support.relationFor(self, expr_id) orelse return expr_id;
-    var leaves = std.ArrayListUnmanaged(AcuiLeaf).empty;
-    defer leaves.deinit(self.allocator);
-    try collectAcuiLeaves(self, expr_id, acui.head_term_id, &leaves);
-    const unit_expr = try ProofEmit.unitExpr(self, acui);
-    try applySameSideAbsorption(self, leaves.items, unit_expr, relation, acui);
-
-    const items = try self.allocator.alloc(ExprId, leaves.items.len);
-    defer self.allocator.free(items);
-    for (leaves.items, items) |leaf, *item| item.* = leaf.new_expr;
-    const rebuilt = (try AcuiBag.Combiner.fromResolved(acui).build(
-        self.theorem,
-        items,
-    )).?;
-    return try (try self.support()).canonicalizeAcuiExact(rebuilt, acui);
-}
-
 /// Fold each leaf into the least def leaf of the same bag that equals it,
 /// so equal members meet as one item whatever their order or grouping: a
 /// concrete leaf, and a def leaf with a lesser twin (`i2 a` into `i1 a`).

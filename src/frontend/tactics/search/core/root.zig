@@ -49,7 +49,7 @@ const forward = @import("../forward.zig");
 const Occurs = @import("../forward_occurs.zig").Occurs;
 const AutoRules = @import("../auto_rules.zig").AutoRules;
 const ExprModule = @import("../../../expr.zig");
-const MetaStore = @import("../../../tactic/meta_store.zig").MetaStore;
+const Universals = @import("../../../tactic/universals.zig").Universals;
 const ref_index_mod = @import("../../../tactic/ref_index.zig");
 const candidate_mod = @import("../../../tactic/candidate.zig");
 const catalog_mod = @import("./catalog.zig");
@@ -201,7 +201,7 @@ pub fn run(request: Request) !Result {
         .wvars = &wvars,
         .catalog = &catalog,
         .arena = arena.allocator(),
-        .store = MetaStore.init(request.scratch, request.context.env),
+        .store = Universals.init(request.scratch),
         .pool_facts = pool_facts[0..sources],
     };
     defer seeder.deinit();
@@ -362,7 +362,7 @@ fn holdsHiddenVariable(
     if ((try seen.getOrPut(scratch, expr)).found_existing) return false;
     switch (theorem.interner.node(expr).*) {
         .variable => return false,
-        .placeholder => |pid| return wvars.of(expr) == null and theorem.placeholderKind(pid) == .dummy,
+        .placeholder => |pid| return wvars.of(expr) == null and theorem.placeholderClass(pid) == .standard,
         .app => |app| {
             for (app.args) |arg| {
                 if (try holdsHiddenVariable(theorem, wvars, arg, seen, scratch)) return true;
@@ -627,7 +627,7 @@ const Seeder = struct {
     /// The run's: holds the states and their facts.
     arena: std.mem.Allocator,
     /// The metas of every pass.
-    store: MetaStore,
+    store: Universals,
     /// The pool's own facts.
     pool_facts: []const prover_mod.Fact,
     /// The first is the pool's, with no seeds.

@@ -489,10 +489,6 @@ fn runScenario(
         .{counters.universal_metas_created},
     );
     try writer.print(
-        "  meta assignments: {}\n",
-        .{counters.meta_assignments},
-    );
-    try writer.print(
         "  meta rollbacks: {}\n",
         .{counters.meta_rollbacks},
     );

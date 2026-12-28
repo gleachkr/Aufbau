@@ -874,7 +874,7 @@ test "validateRewriteBindings rejects bound alias after regular arg" {
         try env.addStmt(stmt);
     }
 
-    const rule = env.getRule("sb_rule") orelse return error.MissingAssertion;
+    const rule = &env.rules.items[env.getRuleId("sb_rule").?];
 
     var theorem = TheoremContext.init(arena.allocator());
     defer theorem.deinit();

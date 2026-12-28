@@ -13,7 +13,7 @@ const ProofScript = @import("../proof_script.zig");
 const RuleApplication = ProofScript.RuleApplication;
 pub const Span = ProofScript.Span;
 const RewriteRegistry = @import("../rewrite_registry.zig").RewriteRegistry;
-const MetaStore = @import("./meta_store.zig").MetaStore;
+const Universals = @import("./universals.zig").Universals;
 const RuleCatalog = @import("../compiler/rule_catalog.zig");
 const CompilerViews = @import("../views.zig");
 const FreshSelect = @import("../compiler/fresh_select.zig");
@@ -372,7 +372,6 @@ pub const SearchCounters = struct {
     accepted_candidates: usize = 0,
     rejected_candidates_after_validation: usize = 0,
     universal_metas_created: usize = 0,
-    meta_assignments: usize = 0,
     meta_rollbacks: usize = 0,
     derived_ref_count: usize = 0,
     /// The goal contexts the core gave facts of their own beyond the
@@ -643,23 +642,21 @@ pub const DerivedRef = struct {
     /// The `@recover`-derived applied surface: the concrete matrix from the
     /// forward premise match with the recover hole structurally replaced by
     /// the universal meta — NOT the rule's raw conclusion, and NOT produced
-    /// by normalization. Matching a goal against this IS the `@recover`
-    /// solve: where the shape has the meta, the goal shows the witness.
+    /// by normalization.
     shape: ExprId,
     /// Rule-binder values for rendering explicit bindings, ascending by
     /// `arg_index`.
     bindings: []const DerivedRefBinding,
-    /// Every unsolved universal meta the recipe needs solved at use time:
-    /// this layer's binding values plus every derived source's, recursively.
-    /// Derivation guarantees these all occur in `shape`, so the use-time
-    /// shape match solves the whole (possibly multi-layer) recipe — shared
-    /// holes across layers are literally the same store meta.
+    /// Every universal meta the recipe needs a value for: those of this
+    /// layer's binding values and of every derived source's, recursively.
+    /// Derivation guarantees these all occur in `shape`, so a join that gives
+    /// them values settles the whole (possibly multi-layer) recipe.
     required_metas: []const PlaceholderId,
     /// Nested-source universals grounded to concrete witnesses by the forward
-    /// join that produced this fact (see `MetaAssignment`). Layered over the
-    /// pool store in a scoped overlay while this recipe is resolved at
-    /// materialize time; a nested layer's pin of the same family meta shadows
-    /// this one within that layer's subtree (`forward.resolveRecipeValues`).
+    /// join that produced this fact (see `MetaAssignment`). Held in a scoped
+    /// overlay while this recipe is resolved at materialize time; a nested
+    /// layer's pin of the same family meta shadows this one within that
+    /// layer's subtree (`forward.resolveRecipeValues`).
     pinned_metas: []const MetaAssignment = &.{},
     has_universal_meta: bool,
     /// 1 for a fact derived from pool refs only; 1 + max(source depths)
@@ -682,13 +679,11 @@ pub const ForwardOptions = struct {
     max_new_in_row: usize = 10,
 };
 
-/// Branch-shared pool of derived refs plus the metavariable store their
-/// universal holes live in. Use-time discipline: a use transiently assigns
-/// the holes, materializes the concrete recipe, then rolls the assignments back, so the same derived ref can be
-/// selected twice in one proof at two different witnesses.
+/// The derived refs of a forward pass and the universal metas they are
+/// general in.
 pub const DerivedPool = struct {
     arena: ArenaAllocator,
-    store: MetaStore,
+    store: Universals,
     refs: []const DerivedRef = &.{},
     /// Saturation layers actually run (a layer that derives nothing ends the
     /// loop early — a clean fixpoint).

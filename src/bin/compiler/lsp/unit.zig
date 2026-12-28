@@ -54,10 +54,6 @@ pub const NavigationDocumentState = struct {
             .mtime = self.mtime,
         };
     }
-
-    pub fn freeUri(self: NavigationDocumentState, allocator: std.mem.Allocator) void {
-        allocator.free(self.uri);
-    }
 };
 
 /// One file of an analysis unit: an open document (with its version) or a

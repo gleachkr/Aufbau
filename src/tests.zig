@@ -55,7 +55,7 @@ comptime {
     _ = @import("./frontend/compiler/holes.zig");
     _ = @import("./frontend/compiler/check/checked_range.zig");
     _ = @import("./frontend/compiler/check/inline_hints.zig");
-    _ = @import("./frontend/tactic/meta_store.zig");
+    _ = @import("./frontend/tactic/universals.zig");
     _ = @import("./frontend/compiler/inference/open_terms.zig");
     _ = @import("./frontend/def_ops/mirror_support.zig");
     _ = @import("./frontend/normalizer.zig");

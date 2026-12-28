@@ -12,77 +12,23 @@ const RewriteRegistry = @import("../../rewrite_registry.zig").RewriteRegistry;
 const StructuralCombiner =
     @import("../../rewrite_registry.zig").StructuralCombiner;
 
-/// The four placeholder-like search leaves. Only the
-/// search meta store (`search/meta_store.zig`) may interpret them; everything
-/// else sees an opaque placeholder leaf.
-pub const MetaKind = enum {
-    /// Matches anything and binds nothing. Hints and shape filtering only.
-    wildcard,
-    /// Backward-search unknown; must be solved before a proof is emitted.
-    existential,
-    /// Schematic variable in a derived forward ref; solved transiently when
-    /// the derived ref is used.
-    universal,
-    /// A bound variable not yet named: it reads as bound with its own dep
-    /// bit, takes only a bound variable as its value (a ref's, or a
-    /// theorem-local dummy from an @vars pool), and keeps its kind across
-    /// interner boundaries (`PlaceholderInfo.bound_var`).
-    bound_choice,
-};
+/// Mints the leaf for an open binder: an anonymous hole, or a line hole.
+pub const HoleKind = enum { meta, line };
 
-pub const PlaceholderFactory = struct {
-    context: ?*anyopaque = null,
-    kind: MetaKind = .wildcard,
-    makeFn: ?*const fn (
-        ?*anyopaque,
-        *TheoremContext,
-        []const u8,
-        MetaKind,
-    ) anyerror!ExprId = null,
-
-    pub fn make(
-        self: PlaceholderFactory,
-        theorem: *TheoremContext,
-        sort_name: []const u8,
-    ) !ExprId {
-        return self.makeKind(theorem, sort_name, self.kind);
-    }
-
-    /// Like `make`, but mints with an explicit kind, overriding `self.kind`.
-    /// Used by the open walk to mint a bound-class binder as a `.bound_choice`
-    /// meta (grounded to an `@vars`-pool dummy) while the rest of the template
-    /// defers to the factory's default `.existential` kind. Without `makeFn`
-    /// it mints an anonymous hole: an unknown of the sort that matches anything
-    /// and spends no dependency slot.
-    pub fn makeKind(
-        self: PlaceholderFactory,
-        theorem: *TheoremContext,
-        sort_name: []const u8,
-        kind: MetaKind,
-    ) !ExprId {
-        if (self.makeFn) |make_fn| {
-            return try make_fn(self.context, theorem, sort_name, kind);
-        }
-        return try theorem.addMetaPlaceholderResolved(sort_name);
-    }
-};
+fn mintHole(theorem: *TheoremContext, sort_name: []const u8, kind: HoleKind) !ExprId {
+    return switch (kind) {
+        .meta => theorem.addMetaPlaceholderResolved(sort_name),
+        .line => theorem.addLineHolePlaceholder(sort_name),
+    };
+}
 
 pub const MissingBinderContext = struct {
-    placeholder_factory: PlaceholderFactory = .{},
+    holes: HoleKind = .meta,
     /// Optional per-rule-binder cache.  When present, repeated occurrences of
     /// one unresolved binder are rendered as the same logical unknown.  Existing
     /// callers leave this null to preserve the historical fresh-placeholder
     /// behavior for holey inline hints.
     logical_unknowns: ?[]?ExprId = null,
-};
-
-pub const TargetPlaceholderMode = enum {
-    rigid,
-    wildcard,
-};
-
-pub const TargetMatchOptions = struct {
-    target_placeholders: TargetPlaceholderMode = .rigid,
 };
 
 /// `bindings` with a stand-in for each unknown argument. The stand-ins are
@@ -223,10 +169,7 @@ fn instantiateTemplateHoleyState(
                 app.term_id < env.terms.items.len and
                 templateHasUnresolvedBinder(template, binders))
             {
-                break :blk try missing.placeholder_factory.make(
-                    theorem,
-                    env.terms.items[app.term_id].ret_sort_name,
-                );
+                break :blk try mintHole(theorem, env.terms.items[app.term_id].ret_sort_name, missing.holes);
             }
             const args = try theorem.allocator.alloc(ExprId, app.args.len);
             errdefer theorem.allocator.free(args);
@@ -259,308 +202,11 @@ fn unresolvedBinderExpr(
     if (missing.logical_unknowns) |unknowns| {
         if (idx >= unknowns.len) return error.TemplateBinderOutOfRange;
         if (unknowns[idx]) |expr| return expr;
-        const expr = try missing.placeholder_factory.make(
-            theorem,
-            rule.args[idx].sort_name,
-        );
+        const expr = try mintHole(theorem, rule.args[idx].sort_name, missing.holes);
         unknowns[idx] = expr;
         return expr;
     }
-    return try missing.placeholder_factory.make(theorem, rule.args[idx].sort_name);
-}
-
-/// Open-target instantiation for structured open backward generation.
-/// Like the holey instantiation, but kind/policy-aware:
-///
-/// - an unresolved binder becomes one shared existential meta per binder
-///   (the `logical_unknowns` cache), minted through `factory`;
-/// - an unresolved *bound-class* binder defers to a `.bound_choice` meta
-///   (it needs a variable witness, not an arbitrary term): a structurally-
-///   constrained leaf the carry-to-leaf match forces, or the phase-3 `@vars`
-///   pool invention grounds when the witness is genuinely free. It is opened in
-///   place even inside an ACUI-combiner subtree (never collapsed into one meta).
-/// - an unresolved binder marked `excluded` (recover-owned: its recover law
-///   could not fire) also fails the instantiation, never falls back to a
-///   bare meta;
-/// - an ACUI structural-combiner subtree containing an unresolved binder
-///   collapses to a single whole-context meta only when *every* such binder is a
-///   plain context-split binder. If any is excluded/out-of-range the walk fails
-///   (`templateHasExcludedUnresolvedBinder`); if any is *openable* — bound-class
-///   or a subterm conclusion binder — the subtree is opened in place,
-///   per-binder, preserving the combiner structure
-///   (`templateHasOpenableUnresolvedBinder`).
-pub const OpenInstantiateOptions = struct {
-    factory: PlaceholderFactory,
-    /// Per-binder shared unknowns; repeated occurrences of one binder reuse
-    /// the same meta leaf. Length must cover every binder index used.
-    logical_unknowns: []?ExprId,
-    /// Recover-owned binder indices (in the same binder space as
-    /// `arg_infos`); an unresolved excluded binder fails the walk.
-    excluded: ?[]const bool = null,
-    /// Bitmask of binder indices that occur in the rule's (advertised)
-    /// conclusion. Such a binder is *determined* by matching the conclusion
-    /// against the goal, so it must be pinned before instantiation — never
-    /// deferred as a fresh meta (per-binder or via the whole-context collapse).
-    /// Only binders absent from the conclusion are genuine
-    /// witnesses (e.g. `rex`'s `t`, which appears only in the hypothesis) and
-    /// may be deferred. An unresolved conclusion binder fails the walk, exactly
-    /// like a bound-class or recover-owned one, so an over-general application
-    /// (`rim` on a goal that pins neither its principal nor its rest) is
-    /// abandoned rather than fabricating a `?g ⊢ ?d` goal that matches the whole
-    /// ref pool. Zero (the default) restricts nothing; indices ≥ 64 are not
-    /// represented and fall back to the prior deferral behaviour.
-    ///
-    /// Kept separate from `excluded` (same fail-the-walk effect) rather than
-    /// folded in: `excluded` is a per-binder slice the view machinery owns
-    /// (recover-owned binders); this is a mask the caller derives from the
-    /// conclusion template. Different provenance, different representation.
-    conclusion_binders: u64 = 0,
-    arg_infos: []const ArgInfo,
-};
-
-inline fn isConclusionBinder(options: *const OpenInstantiateOptions, idx: usize) bool {
-    // `idx < 64` is load-bearing, not just a fast path: it guards the `@intCast`
-    // shift amount (index ≥ 64 would be an illegal cast). The mask never holds a
-    // bit ≥ 64 anyway (`conclusionBinderMaskOrNone` returns 0 on overflow), so
-    // short-circuiting is also the correct unrestricted answer for those.
-    return idx < 64 and (options.conclusion_binders & (@as(u64, 1) << @intCast(idx))) != 0;
-}
-
-pub fn instantiateTemplateOpen(
-    theorem: *TheoremContext,
-    env: *const GlobalEnv,
-    registry: *const RewriteRegistry,
-    template: TemplateExpr,
-    binders: []const ?ExprId,
-    options: *OpenInstantiateOptions,
-) anyerror!?ExprId {
-    return instantiateTemplateOpenInner(
-        theorem,
-        env,
-        registry,
-        template,
-        binders,
-        options,
-        true,
-    );
-}
-
-// `top_level` is true only for the whole hypothesis template; recursive
-// app-argument calls pass false. See the conclusion-binder check below.
-fn instantiateTemplateOpenInner(
-    theorem: *TheoremContext,
-    env: *const GlobalEnv,
-    registry: *const RewriteRegistry,
-    template: TemplateExpr,
-    binders: []const ?ExprId,
-    options: *OpenInstantiateOptions,
-    top_level: bool,
-) anyerror!?ExprId {
-    return switch (template) {
-        .binder => |idx| blk: {
-            if (idx >= binders.len or idx >= options.arg_infos.len) {
-                return error.TemplateBinderOutOfRange;
-            }
-            if (binders[idx]) |expr| break :blk expr;
-            if (options.excluded) |mask| {
-                if (idx < mask.len and mask[idx]) break :blk null;
-            }
-            // A bound-class binder is a hidden quantifier witness: it needs a
-            // *variable* (theorem-local dummy from an `@vars` pool), not an
-            // arbitrary term. It defers to a `.bound_choice` meta — a
-            // structurally-constrained leaf like `P ?x` that the leaf match
-            // forces (carry-to-leaf) or, when the witness is genuinely free
-            // (e.g. `bound_choice_use {x} : P x > B`), the phase-3 invention
-            // pass grounds to a pool dummy. It is kept after the `excluded`
-            // check (a recover-owned bound binder still fails) and is opened in
-            // place inside an ACUI combiner rather than collapsed into a
-            // whole-context meta (see `templateHasOpenableUnresolvedBinder` in
-            // the `.app` case below).
-            const bound = options.arg_infos[idx].bound;
-            // A conclusion binder that *is* the whole hypothesis would become a
-            // whole-formula meta matching every fact in the pool, so it must be
-            // pinned by the goal match, never fabricated. But a conclusion binder
-            // in a subterm position (e.g. `x` inside `child_from_mark`'s hyp
-            // `M x`, whose conclusion is `N x`) yields a structurally-constrained
-            // meta that legitimately shares with the goal's inherited meta and
-            // carries to a leaf — so it stays deferrable. Whole-*context* metas
-            // under structural combiners collapse only when no openable binder
-            // is present; see `templateHasOpenableUnresolvedBinder` in the
-            // `.app` case below.
-            if (top_level and isConclusionBinder(options, idx)) break :blk null;
-            if (idx >= options.logical_unknowns.len) {
-                return error.TemplateBinderOutOfRange;
-            }
-            if (options.logical_unknowns[idx]) |existing| break :blk existing;
-            const meta = try options.factory.makeKind(
-                theorem,
-                options.arg_infos[idx].sort_name,
-                if (bound) .bound_choice else options.factory.kind,
-            );
-            options.logical_unknowns[idx] = meta;
-            break :blk meta;
-        },
-        .app => |app| blk: {
-            if (registry.hasStructuralCombiner(app.term_id) and
-                app.term_id < env.terms.items.len and
-                templateHasUnresolvedBinder(template, binders))
-            {
-                // An excluded (recover-owned) or out-of-range binder inside the
-                // combiner must hard-fail the branch — it can be neither opened
-                // nor collapsed into a whole-context meta.
-                if (templateHasExcludedUnresolvedBinder(
-                    template,
-                    binders,
-                    options,
-                )) break :blk null;
-                // An *openable* binder (bound-class, or a conclusion binder in
-                // this subterm position) inside the combiner hard-fails too.
-                if (templateHasOpenableUnresolvedBinder(
-                    template,
-                    binders,
-                    options,
-                )) break :blk null;
-                // Every unresolved binder is a plain context-split binder:
-                // collapse the whole subtree to one context meta (a per-binder
-                // split there would make later context splitting ambiguous).
-                break :blk try options.factory.make(
-                    theorem,
-                    env.terms.items[app.term_id].ret_sort_name,
-                );
-            }
-            const args = try theorem.allocator.alloc(ExprId, app.args.len);
-            errdefer theorem.allocator.free(args);
-            for (app.args, 0..) |arg, idx| {
-                args[idx] = (try instantiateTemplateOpenInner(
-                    theorem,
-                    env,
-                    registry,
-                    arg,
-                    binders,
-                    options,
-                    false,
-                )) orelse {
-                    theorem.allocator.free(args);
-                    break :blk null;
-                };
-            }
-            break :blk try theorem.interner.internAppOwned(app.term_id, args);
-        },
-    };
-}
-
-/// True when the combiner subtree holds an unresolved binder that must
-/// hard-fail the open walk: a recover-owned (`excluded`) binder whose recover
-/// law could not fire, or an out-of-range binder. Such a binder can be neither
-/// opened in place nor collapsed into a whole-context meta.
-fn templateHasExcludedUnresolvedBinder(
-    template: TemplateExpr,
-    binders: []const ?ExprId,
-    options: *const OpenInstantiateOptions,
-) bool {
-    switch (template) {
-        .binder => |idx| {
-            if (idx >= binders.len) return true;
-            if (binders[idx] != null) return false;
-            if (idx >= options.arg_infos.len) return true;
-            if (options.excluded) |mask| {
-                if (idx < mask.len and mask[idx]) return true;
-            }
-            return false;
-        },
-        .app => |app| {
-            for (app.args) |arg| {
-                if (templateHasExcludedUnresolvedBinder(
-                    arg,
-                    binders,
-                    options,
-                )) return true;
-            }
-            return false;
-        },
-    }
-}
-
-/// True when the combiner subtree holds an unresolved binder that should be
-/// opened *in place* — preserving the combiner structure — rather than
-/// collapsed into one whole-context meta: a bound-class binder (a hidden
-/// quantifier witness, opened as a `.bound_choice` meta) or a conclusion binder
-/// in this subterm position (a structurally-constrained meta that legitimately
-/// carries to a leaf). Assumes the subtree has already passed
-/// `templateHasExcludedUnresolvedBinder`.
-fn templateHasOpenableUnresolvedBinder(
-    template: TemplateExpr,
-    binders: []const ?ExprId,
-    options: *const OpenInstantiateOptions,
-) bool {
-    switch (template) {
-        .binder => |idx| {
-            if (idx >= binders.len) return false;
-            if (binders[idx] != null) return false;
-            if (idx >= options.arg_infos.len) return false;
-            if (options.arg_infos[idx].bound) return true;
-            if (isConclusionBinder(options, idx)) return true;
-            return false;
-        },
-        .app => |app| {
-            for (app.args) |arg| {
-                if (templateHasOpenableUnresolvedBinder(
-                    arg,
-                    binders,
-                    options,
-                )) return true;
-            }
-            return false;
-        },
-    }
-}
-
-/// Match a rule template against a target expression.  In wildcard-target mode,
-/// placeholders in the target are don't-care leaves and do not bind rule
-/// binders.  This is intentionally separate from `TheoremContext.matchTemplate`,
-/// whose binder case always writes into `bindings`.
-pub fn matchTemplateToTarget(
-    theorem: *const TheoremContext,
-    template: TemplateExpr,
-    target: ExprId,
-    bindings: []?ExprId,
-    options: TargetMatchOptions,
-) bool {
-    if (options.target_placeholders == .wildcard) {
-        switch (theorem.interner.node(target).*) {
-            .placeholder => return true,
-            .variable, .app => {},
-        }
-    }
-    return switch (template) {
-        .binder => |idx| blk: {
-            if (idx >= bindings.len) break :blk false;
-            if (bindings[idx]) |existing| {
-                break :blk existing == target;
-            }
-            bindings[idx] = target;
-            break :blk true;
-        },
-        .app => |app| blk: {
-            const node = theorem.interner.node(target);
-            const target_app = switch (node.*) {
-                .app => |concrete| concrete,
-                .variable, .placeholder => break :blk false,
-            };
-            if (target_app.term_id != app.term_id) break :blk false;
-            if (target_app.args.len != app.args.len) break :blk false;
-            for (app.args, target_app.args) |tmpl_arg, target_arg| {
-                if (!matchTemplateToTarget(
-                    theorem,
-                    tmpl_arg,
-                    target_arg,
-                    bindings,
-                    options,
-                )) break :blk false;
-            }
-            break :blk true;
-        },
-    };
+    return try mintHole(theorem, rule.args[idx].sort_name, missing.holes);
 }
 
 fn argInfo(sort_name: []const u8) ArgInfo {
@@ -734,22 +380,6 @@ test "holey instantiation renders every unknown as a hole" {
     for (result_args) |arg| {
         try std.testing.expectEqual(.meta, theorem.placeholderClass(theorem.interner.node(arg).*.placeholder));
     }
-}
-
-test "wildcard target matching binds no rule binders" {
-    var theorem = TheoremContext.init(std.testing.allocator);
-    defer theorem.deinit();
-    const target = try theorem.addPlaceholderResolved("obj");
-    var bindings = [_]?ExprId{null};
-
-    try std.testing.expect(matchTemplateToTarget(
-        &theorem,
-        .{ .binder = 0 },
-        target,
-        &bindings,
-        .{ .target_placeholders = .wildcard },
-    ));
-    try std.testing.expect(bindings[0] == null);
 }
 
 test "probe fill spends a dependency slot only on a bound binder" {

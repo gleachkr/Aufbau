@@ -810,19 +810,6 @@ pub const RewriteRegistry = struct {
         try self.framed_congr.append(allocator, entry);
     }
 
-    /// The `@congr` rule lifting through `head` in the non-empty frame
-    /// `frame_id`.
-    pub fn framedCongruence(
-        self: *const RewriteRegistry,
-        head: u32,
-        frame_id: u32,
-    ) ?FramedCongruence {
-        for (self.framed_congr.items) |entry| {
-            if (entry.head_term_id == head and entry.frame == frame_id) return entry;
-        }
-        return null;
-    }
-
     fn validateCongrRule(
         self: *RewriteRegistry,
         env: *const GlobalEnv,

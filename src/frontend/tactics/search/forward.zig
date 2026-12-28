@@ -21,8 +21,8 @@
 //! the search call's budget; running out of it is reported distinctly from
 //! a fixpoint (`DerivedPool.budget_exhausted`). Derived-from-derived recipes
 //! share holes through the single pool store: firing a rule on `p ?t → q ?t`
-//! derives `q ?t` with the *same* `?t`, so one use-time solve instantiates
-//! every layer of the nested recipe consistently.
+//! derives `q ?t` with the *same* `?t`, so a later join that gives `?t` a
+//! value gives it to every layer of the nested recipe.
 //!
 //! A layer does not match every source with every premise. Each premise of
 //! a rule keeps the sources whose shape can fit it, and a premise that
@@ -39,14 +39,12 @@
 //! A tuple refused for its count of new statements is kept and tried again,
 //! since a seed's statement is written too.
 //!
-//! Use-time discipline: matching a concrete goal (or a backward premise's
-//! recover source) against the shape IS the `@recover` solve — where the
-//! shape has the meta, the goal shows the witness. A use transiently assigns
-//! the holes, materializes the concrete (possibly nested) recipe, then rolls
-//! the assignments back, so each use gets an independent instantiation.
-//! Soundness anchor: a derived ref is a search hint only; the materialized
-//! recipe is re-checked by `tryCandidate` at the point of use, so a wrong
-//! forward derivation can never yield an accepted proof.
+//! Only a fact that holds no universal meta is used. Its recipe is written
+//! out with the values the joins on its derivation gave the metas of the
+//! facts it is made of (`resolveRecipeValues`). Soundness anchor: a derived
+//! ref is a search hint only; the recipe is re-checked by `tryCandidate` at
+//! the point of use, so a wrong forward derivation can never yield an
+//! accepted proof.
 
 const std = @import("std");
 const ArenaAllocator = @import("../../arena_allocator.zig").ArenaAllocator;
@@ -69,7 +67,7 @@ const RuleApplication = ProofScript.RuleApplication;
 const Ref = ProofScript.Ref;
 const Span = ProofScript.Span;
 const OpenTerms = @import("../../compiler/inference/open_terms.zig");
-const MetaStore = @import("../../tactic/meta_store.zig").MetaStore;
+const Universals = @import("../../tactic/universals.zig").Universals;
 const pretty_print = @import("../../pretty_print.zig");
 const interner_view = @import("../../interner_view.zig");
 const AutoRules = @import("./auto_rules.zig").AutoRules;
@@ -110,7 +108,7 @@ pub fn saturate(
 ) !DerivedPool {
     var result = DerivedPool{
         .arena = ArenaAllocator.init(context.allocator),
-        .store = MetaStore.init(context.allocator, context.env),
+        .store = Universals.init(context.allocator),
     };
     errdefer result.deinit();
 
@@ -173,7 +171,7 @@ pub const Saturator = struct {
     occurs: Occurs,
     /// How much of the match cache's unfold log `occurs` has taken in.
     unfolds_noted: usize = 0,
-    store: *MetaStore,
+    store: *Universals,
     arena: std.mem.Allocator,
     scratch: std.mem.Allocator,
     /// Pool index -> source index (null when the pool entry failed to
@@ -240,7 +238,7 @@ pub const Saturator = struct {
         options: ForwardOptions,
         budget: ?*types.GlobalBudget,
         counters: ?*SearchCounters,
-        store: *MetaStore,
+        store: *Universals,
         arena: std.mem.Allocator,
     ) !Saturator {
         var sat = Saturator{
@@ -324,7 +322,7 @@ pub const Saturator = struct {
     }
 
     /// A copy to take further (`extend`) while this one stays as it is. The
-    /// copy shares this one's meta store and arena, and its derived facts
+    /// copy shares this one's metas and arena, and its derived facts
     /// begin with this one's.
     pub fn fork(self: *const Saturator) error{OutOfMemory}!Saturator {
         var copy = self.*;
@@ -879,8 +877,8 @@ pub const Saturator = struct {
     /// witnesses as universal metas, build the goal-shaped surface by the
     /// structural leaf swap, and record the recipe. Returns null when the
     /// conclusion surface cannot be built without normalization (no usable
-    /// `@recover`), or when some recipe layer needs a meta the surface could
-    /// never solve at use time.
+    /// `@recover`), or when some recipe layer needs a meta the surface does
+    /// not hold, which no later join could give a value.
     fn derive(
         self: *Saturator,
         rule_id: u32,
@@ -914,12 +912,7 @@ pub const Saturator = struct {
                     const pattern = bindings[rec.pattern_view_idx] orelse
                         continue;
                     const hole = bindings[rec.hole_view_idx] orelse continue;
-                    const meta = try store.mint(
-                        theorem,
-                        v.arg_infos[rec.target_view_idx].sort_name,
-                        std.math.maxInt(u55),
-                        .universal,
-                    );
+                    const meta = try store.mint(theorem, v.arg_infos[rec.target_view_idx].sort_name);
                     bindings[rec.target_view_idx] = meta;
                     bindings[rec.source_view_idx] = try leafSwap(
                         theorem,
@@ -976,7 +969,6 @@ pub const Saturator = struct {
         // `Q ?t` derived by joining `P ?t → Q ?t` with `P c` becomes the
         // concrete fact `Q c`. Inert (identity) when no join grounded a meta.
         const shape_deref = try derefJoinOverlay(
-            store,
             theorem,
             &self.groundings,
             shape_raw,
@@ -998,7 +990,7 @@ pub const Saturator = struct {
         // A surface with no rigid root would match every goal of its sort —
         // an absorber, not a fact. Reject it; concrete shapes pass as before.
         switch (theorem.interner.node(shape).*) {
-            .placeholder => |pid| if (store.info(pid) != null) return null,
+            .placeholder => |pid| if (store.contains(pid)) return null,
             else => {},
         }
         // What ends saturation: too many new statements in a row.
@@ -1020,7 +1012,6 @@ pub const Saturator = struct {
                     try binding_list.append(self.arena, .{
                         .arg_index = arg_idx,
                         .value = try derefJoinOverlay(
-                            store,
                             theorem,
                             &self.groundings,
                             raw,
@@ -1035,7 +1026,6 @@ pub const Saturator = struct {
                 try binding_list.append(self.arena, .{
                     .arg_index = arg_idx,
                     .value = try derefJoinOverlay(
-                        store,
                         theorem,
                         &self.groundings,
                         raw,
@@ -1048,22 +1038,21 @@ pub const Saturator = struct {
         // nor can a fact derived from it.
         if (try self.breaksBound(rule_id, rule, binding_list.items)) return null;
 
-        // Every meta the recipe needs solved at use time — this layer's
-        // binding values plus every derived source's, recursively — must
-        // occur in the shape: the use-time solve assigns exactly the metas
-        // the goal match sees, so anything else could never materialize.
+        // Every meta the recipe needs a value for — this layer's binding
+        // values plus every derived source's, recursively — must occur in
+        // the shape: a later join gives values only to the metas it sees
+        // there, so anything else could never materialize.
         var shape_metas = std.ArrayListUnmanaged(PlaceholderId).empty;
         defer shape_metas.deinit(self.scratch);
-        try store.collectUnsolved(theorem, shape, &shape_metas);
+        try store.collect(theorem, shape, &shape_metas);
         var required = std.ArrayListUnmanaged(PlaceholderId).empty;
         defer required.deinit(self.scratch);
         for (binding_list.items) |binding| {
-            try store.collectUnsolved(theorem, binding.value, &required);
+            try store.collect(theorem, binding.value, &required);
         }
         // A nested source's universal that this join grounded to a concrete
-        // witness is *pinned* in this recipe (re-applied transiently at
-        // materialize), not deferred to a use-time goal solve. Only genuinely
-        // unsolved source metas stay in `required` and must occur in `shape`.
+        // witness is *pinned* in this recipe. Only the source metas still
+        // without a value stay in `required` and must occur in `shape`.
         var pinned = std.ArrayListUnmanaged(types.MetaAssignment).empty;
         defer pinned.deinit(self.scratch);
         for (chosen) |src_idx| {
@@ -1078,7 +1067,6 @@ pub const Saturator = struct {
                                 self.scratch,
                                 meta_id,
                                 try derefJoinOverlay(
-                                    store,
                                     theorem,
                                     &self.groundings,
                                     val,
@@ -1194,9 +1182,9 @@ pub const Saturator = struct {
 
     /// Defer each still-unresolved non-bound binder occurring in the
     /// conclusion template as a universal metavariable, making the derived
-    /// ref a family fact (`g ⊢ ?a` from a `⊥`-elimination). The use-time
-    /// goal match solves the meta exactly like a `@recover`-deferred
-    /// witness. Bound-class binders are never deferred — a hidden binder
+    /// ref a family fact (`g ⊢ ?a` from a `⊥`-elimination). A later join
+    /// gives the meta its value, as for a `@recover`-deferred witness.
+    /// Bound-class binders are never deferred — a hidden binder
     /// needs a variable witness, not an arbitrary term — so a conclusion
     /// mentioning an unbound bound-class binder still fails instantiation
     /// (null shape) as before.
@@ -1214,12 +1202,7 @@ pub const Saturator = struct {
                 if (excluded) |mask| if (mask[idx]) return;
                 const info = arg_infos[idx];
                 if (info.bound) return;
-                bindings[idx] = try self.store.mint(
-                    self.theorem,
-                    info.sort_name,
-                    std.math.maxInt(u55),
-                    .universal,
-                );
+                bindings[idx] = try self.store.mint(self.theorem, info.sort_name);
             },
             .app => |app| for (app.args) |arg| {
                 try self.deferConclusionBinders(
@@ -1296,7 +1279,7 @@ pub const Saturator = struct {
                 },
             },
             .placeholder => |pid| {
-                if (self.store.info(pid) != null) {
+                if (self.store.contains(pid)) {
                     const gop = try meta_numbers.getOrPut(self.scratch, pid);
                     if (!gop.found_existing) {
                         gop.value_ptr.* = @intCast(meta_numbers.count() - 1);
@@ -1512,7 +1495,7 @@ fn matchForwardTemplate(
     context: *const Context,
     theorem: *TheoremContext,
     cache: *MatchCache,
-    store: *const MetaStore,
+    store: *const Universals,
     groundings: *std.ArrayListUnmanaged(types.MetaAssignment),
     scratch: std.mem.Allocator,
     template: @import("../../rules.zig").TemplateExpr,
@@ -1638,13 +1621,12 @@ fn groundingLookup(
 /// Forward-join overlay unification. `existing` is a rule-binder value bound by
 /// an earlier premise that may embed a nested source's universal meta; `incoming`
 /// is the (concrete) premise expression. Where `existing` shows a pool-store
-/// meta with no value yet, record the witness in the local `groundings` overlay
-/// rather than mutating the shared store. Consistency is checked against prior
-/// store assignments and prior overlay entries. Returns false on a rigid clash
-/// or an inconsistent repeat witness. Structural only (no def unfolding) — a
-/// correspondence needing normalization fails cleanly, as elsewhere in search.
+/// meta with no value yet, record the witness in the local `groundings`
+/// overlay. Returns false on a rigid clash or a witness that disagrees with an
+/// earlier one. Structural only (no def unfolding) — a correspondence needing
+/// normalization fails cleanly, as elsewhere in search.
 fn unifyJoinOverlay(
-    store: *const MetaStore,
+    store: *const Universals,
     theorem: *TheoremContext,
     groundings: *std.ArrayListUnmanaged(types.MetaAssignment),
     scratch: std.mem.Allocator,
@@ -1656,17 +1638,7 @@ fn unifyJoinOverlay(
         .placeholder => |pid| {
             // Non-meta placeholder (unfold dummy): only an identical leaf
             // matches; identity already failed above.
-            if (store.info(pid) == null) return false;
-            if (store.lookup(pid)) |value| {
-                return try unifyJoinOverlay(
-                    store,
-                    theorem,
-                    groundings,
-                    scratch,
-                    value,
-                    incoming,
-                );
-            }
+            if (!store.contains(pid)) return false;
             if (groundingLookup(groundings, pid)) |value| {
                 return try unifyJoinOverlay(
                     store,
@@ -1677,11 +1649,10 @@ fn unifyJoinOverlay(
                     incoming,
                 );
             }
-            // Occurs check (mirrors `MetaStore.assign`): never record a
-            // self-referential grounding, which `derefJoinOverlay` would chase
-            // forever. Resolved through store + overlay so an indirect cycle is
-            // caught too.
-            if (overlayOccurs(store, theorem, groundings, pid, incoming)) {
+            // Occurs check: never record a self-referential grounding, which
+            // `derefJoinOverlay` would chase forever, an indirect one through
+            // the overlay included.
+            if (overlayOccurs(theorem, groundings, pid, incoming)) {
                 return false;
             }
             try groundings.append(scratch, .{ .meta = pid, .value = incoming });
@@ -1711,10 +1682,9 @@ fn unifyJoinOverlay(
     }
 }
 
-/// Whether `pid` is reachable from `expr_id` through the shared store and the
-/// forward-join overlay — the overlay's occurs check.
+/// Whether `pid` is reachable from `expr_id` through the forward-join
+/// overlay — the overlay's occurs check.
 fn overlayOccurs(
-    store: *const MetaStore,
     theorem: *const TheoremContext,
     groundings: *const std.ArrayListUnmanaged(types.MetaAssignment),
     pid: PlaceholderId,
@@ -1724,17 +1694,14 @@ fn overlayOccurs(
         .variable => false,
         .placeholder => |q| blk: {
             if (q == pid) break :blk true;
-            if (store.lookup(q)) |value| {
-                break :blk overlayOccurs(store, theorem, groundings, pid, value);
-            }
             if (groundingLookup(groundings, q)) |value| {
-                break :blk overlayOccurs(store, theorem, groundings, pid, value);
+                break :blk overlayOccurs(theorem, groundings, pid, value);
             }
             break :blk false;
         },
         .app => |app| blk: {
             for (app.args) |arg| {
-                if (overlayOccurs(store, theorem, groundings, pid, arg)) {
+                if (overlayOccurs(theorem, groundings, pid, arg)) {
                     break :blk true;
                 }
             }
@@ -1743,28 +1710,20 @@ fn overlayOccurs(
     };
 }
 
-/// Dereference `expr_id` through the shared store *and* the forward-join
-/// overlay, reinterning changed apps. Used by `derive` to bake the concrete
+/// `expr_id` with each meta the forward-join overlay gives a value written as
+/// that, reinterning changed apps. Used by `derive` to bake the concrete
 /// surface and recipe values of a join-produced fact.
 fn derefJoinOverlay(
-    store: *const MetaStore,
     theorem: *TheoremContext,
     groundings: *const std.ArrayListUnmanaged(types.MetaAssignment),
     expr_id: ExprId,
 ) !ExprId {
-    // Fast path / historical-identity guarantee: during saturation the shared
-    // store holds only deferred (unassigned) universals, so an empty overlay
-    // can substitute nothing — the no-join path returns its input untouched
-    // (allocation-free), exactly as before forward joins existed.
     if (groundings.items.len == 0) return expr_id;
     switch (theorem.interner.node(expr_id).*) {
         .variable => return expr_id,
         .placeholder => |pid| {
-            if (store.lookup(pid)) |value| {
-                return try derefJoinOverlay(store, theorem, groundings, value);
-            }
             if (groundingLookup(groundings, pid)) |value| {
-                return try derefJoinOverlay(store, theorem, groundings, value);
+                return try derefJoinOverlay(theorem, groundings, value);
             }
             return expr_id;
         },
@@ -1773,7 +1732,6 @@ fn derefJoinOverlay(
             const args = try theorem.allocator.alloc(ExprId, app.args.len);
             for (app.args, 0..) |arg, idx| {
                 args[idx] = derefJoinOverlay(
-                    store,
                     theorem,
                     groundings,
                     arg,
@@ -1939,9 +1897,9 @@ pub const ResolvedRecipe = struct {
     order: std.ArrayListUnmanaged(Entry) = .empty,
 };
 
-/// Dereference every binding value across the recipe tree through the store's
-/// current assignments, recording one value-set per occurrence in DFS order.
-/// Returns false when any layer still holds an unsolved meta. Recipes are
+/// Resolve every binding value across the recipe tree through the pins,
+/// recording one value-set per occurrence in DFS order. Returns false when any
+/// layer still holds a meta. Recipes are
 /// acyclic by construction (a derived source always has a strictly lower pool
 /// index), so visiting every occurrence terminates.
 ///
@@ -1953,18 +1911,16 @@ pub const ResolvedRecipe = struct {
 /// `all_elim`s sharing one family `?t`) and along one nested path (the
 /// transitivity chain `R a j` = `mp[(R i ?z → R a ?z) at z:=j, R a i]` whose
 /// minor `R a i` is itself `mp[(R e ?z → R a ?z) at z:=i, R e i]`). Pins
-/// therefore live in the scoped overlay `pins`, never in the store: a layer
+/// therefore live in the scoped overlay `pins`: a layer
 /// pushes its own pins for the duration of its subtree and pops them after,
 /// and lookups take the newest entry, so the innermost layer's pin wins both
 /// for its own bindings and for any descendant that still requires the meta.
 /// A pin's value is resolved through the overlay as it stands when pushed —
-/// the pinning layer's own environment (ancestor pins plus the use-time
-/// solve), never a descendant's later re-grounding of a meta it mentions —
-/// and a pin whose resolved value mentions its own meta is dropped, leaving
-/// that layer unsolved. The overlay shadows the store: the caller's use-time
-/// solve may hold the same family meta at a different witness.
+/// the pinning layer's own environment (ancestor pins), never a descendant's
+/// later re-grounding of a meta it mentions — and a pin whose resolved value
+/// mentions its own meta is dropped, leaving that layer without a value.
 pub fn resolveRecipeValues(
-    store: *MetaStore,
+    store: *const Universals,
     refs: []const DerivedRef,
     theorem: *TheoremContext,
     dref: *const DerivedRef,
@@ -1975,19 +1931,18 @@ pub fn resolveRecipeValues(
     const mark = pins.items.len;
     defer pins.shrinkRetainingCapacity(mark);
     for (dref.pinned_metas) |pin| {
-        const value = try derefPinned(store, theorem, pins, pin.value);
-        if (store.occursIn(theorem, pin.meta, value)) continue;
+        const value = try derefPinned(theorem, pins, pin.value);
+        if (mentions(theorem, value, pin.meta)) continue;
         try pins.append(scratch, .{ .meta = pin.meta, .value = value });
     }
     const values = try scratch.alloc(ExprId, dref.bindings.len);
     for (dref.bindings, 0..) |binding, idx| {
         const value = try derefPinned(
-            store,
             theorem,
             pins,
             binding.value,
         );
-        if (!store.isFullySolved(theorem, value)) return false;
+        if (store.mentionedIn(theorem, value)) return false;
         values[idx] = value;
     }
     try resolved.order.append(scratch, .{ .dref = dref, .values = values });
@@ -2010,6 +1965,16 @@ pub fn resolveRecipeValues(
     return true;
 }
 
+fn mentions(theorem: *const TheoremContext, root: ExprId, pid: PlaceholderId) bool {
+    return switch (theorem.interner.node(root).*) {
+        .variable => false,
+        .placeholder => |id| id == pid,
+        .app => |app| for (app.args) |arg| {
+            if (mentions(theorem, arg, pid)) break true;
+        } else false,
+    };
+}
+
 /// Look up `pid` in the recipe pin overlay, newest entry first: a layer's
 /// own pin shadows any ancestor's pin of the same family meta.
 fn pinLookup(
@@ -2024,29 +1989,23 @@ fn pinLookup(
     return null;
 }
 
-/// Dereference `expr_id` through the recipe pin overlay and then the shared
-/// store, reinterning changed apps. Unlike `derefJoinOverlay` the overlay
-/// takes precedence, and an empty overlay still dereferences the store (the
-/// use-time solve). Terminates: a pushed pin value mentions only metas that
-/// were unresolvable when it was pushed, so every chase strictly advances
-/// through the overlay, and store values never mention pool metas.
+/// `expr_id` with each meta the recipe pin overlay holds written as its value,
+/// reinterning changed apps. Terminates: a pushed pin value mentions only metas
+/// that were unresolvable when it was pushed, so every chase strictly advances
+/// through the overlay.
 fn derefPinned(
-    store: *const MetaStore,
     theorem: *TheoremContext,
     pins: *const std.ArrayListUnmanaged(types.MetaAssignment),
     expr_id: ExprId,
 ) !ExprId {
-    // Same budget accounting as `MetaStore.deref`: one walk tick per node,
-    // so materialization stays visible to the global tick budget.
+    // One walk tick per node, so materialization stays visible to the global
+    // tick budget.
     ExprModule.work_ticks_walk +%= 1;
     switch (theorem.interner.node(expr_id).*) {
         .variable => return expr_id,
         .placeholder => |pid| {
             if (pinLookup(pins, pid)) |value| {
-                return try derefPinned(store, theorem, pins, value);
-            }
-            if (store.lookup(pid)) |value| {
-                return try derefPinned(store, theorem, pins, value);
+                return try derefPinned(theorem, pins, value);
             }
             return expr_id;
         },
@@ -2054,7 +2013,7 @@ fn derefPinned(
             var changed = false;
             const args = try theorem.allocator.alloc(ExprId, app.args.len);
             for (app.args, 0..) |arg, idx| {
-                args[idx] = derefPinned(store, theorem, pins, arg) catch |err| {
+                args[idx] = derefPinned(theorem, pins, arg) catch |err| {
                     theorem.allocator.free(args);
                     return err;
                 };

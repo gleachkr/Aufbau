@@ -6,7 +6,6 @@ const fixture_mod = helpers.fixture_mod;
 const semantic = helpers.semantic;
 const acui = helpers.acui;
 const def_match = helpers.def_match;
-const MetaStore = helpers.MetaStore;
 const TemplateExpr = helpers.TemplateExpr;
 const ExprId = helpers.ExprId;
 const TheoremContext = helpers.TheoremContext;
@@ -555,43 +554,6 @@ test "extractHypPartialBindings aligns an ordered context entry by entry" {
         try std.testing.expectEqual(@as(?ExprId, m_has.args[1]), bindings[2]);
         try std.testing.expectEqual(@as(?ExprId, nd.args[1]), bindings[3]);
     }
-}
-
-test "exprUnifiesModuloMeta treats search metas as wildcards but prunes rigid clashes" {
-    // The carry-to-leaf witness predicate behind the ACUI plausibility prune:
-    // a binding embedding an open `.meta` leaf (e.g. `rim`'s `P ?t`) must stay
-    // unifiable with a concrete member (`P c`) so the witness can be pinned at
-    // validation, while a genuinely different rigid skeleton still prunes. No
-    // env is consulted, so raw term ids and vars suffice.
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-    var theorem = TheoremContext.init(allocator);
-    defer theorem.deinit();
-
-    const term_p: u32 = 1;
-    const term_q: u32 = 2;
-    const c = try theorem.interner.internVar(.{ .theorem_var = 0 });
-    const d = try theorem.interner.internVar(.{ .theorem_var = 1 });
-    const meta = try theorem.addMetaPlaceholderResolved("wff");
-
-    const p_meta = try theorem.interner.internApp(term_p, &.{meta});
-    const p_c = try theorem.interner.internApp(term_p, &.{c});
-    const p_d = try theorem.interner.internApp(term_p, &.{d});
-    const q_c = try theorem.interner.internApp(term_q, &.{c});
-
-    const unifies = acui.exprUnifiesModuloMeta;
-    // Meta absorbs the difference — buried (either side) or bare.
-    try std.testing.expect(unifies(&theorem, p_meta, p_c));
-    try std.testing.expect(unifies(&theorem, p_c, p_meta));
-    try std.testing.expect(unifies(&theorem, meta, p_c));
-    // Identity always unifies.
-    try std.testing.expect(unifies(&theorem, p_c, p_c));
-    // Rigid skeleton clashes still prune: differing argument var, differing
-    // head, and a head clash that an embedded meta must NOT paper over.
-    try std.testing.expect(!unifies(&theorem, p_c, p_d));
-    try std.testing.expect(!unifies(&theorem, p_c, q_c));
-    try std.testing.expect(!unifies(&theorem, p_meta, q_c));
 }
 
 test "search candidate supports view recover with holey goals" {

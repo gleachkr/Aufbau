@@ -240,15 +240,6 @@ pub fn lawOf(registry: *const RewriteRegistry, head: u32) ?Law {
     return Law.of(combiner.comm_name != null, combiner.idem_name != null);
 }
 
-/// Whether any `@acui` combiner of `registry` has a law satisfying `pred`.
-pub fn anyLaw(registry: *const RewriteRegistry, comptime pred: fn (Law) bool) bool {
-    var it = registry.acui_by_head.valueIterator();
-    while (it.next()) |combiner| {
-        if (pred(Law.of(combiner.comm_name != null, combiner.idem_name != null))) return true;
-    }
-    return false;
-}
-
 pub const Combiner = struct {
     head: u32,
     /// Null when the declared unit term does not resolve, or for `provable`

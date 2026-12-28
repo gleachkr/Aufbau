@@ -3308,14 +3308,6 @@ pub const EGraph = struct {
         return self.canonicalizeInto(node, null, self.allocator, .splice);
     }
 
-    fn canonicalizeWith(
-        self: *const EGraph,
-        node: ENode,
-        self_class: ?EClassId,
-    ) SpliceError!ENode {
-        return self.canonicalizeInto(node, self_class, self.allocator, .splice);
-    }
-
     /// `.no_splice` is the fallback shape after a `SpliceCapped` trip:
     /// members are find-updated and sorted but member classes denoting
     /// same-head bags stay atomic, so equal multisets may intern as

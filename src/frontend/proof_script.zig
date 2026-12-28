@@ -1543,10 +1543,6 @@ pub const Parser = struct {
         return null;
     }
 
-    fn skipBlankLines(self: *Parser) void {
-        self.pos = self.skipBlankLinesFrom(self.pos);
-    }
-
     fn skipProofLineTriviaFrom(
         self: *Parser,
         start: usize,
@@ -1595,27 +1591,6 @@ pub const Parser = struct {
             self.pos = self.nextLineStart(self.pos);
         }
         return try annotations.toOwnedSlice(self.allocator);
-    }
-
-    fn skipBlankLinesFrom(self: *Parser, start: usize) usize {
-        var i = start;
-        while (true) {
-            const line_start = i;
-            while (i < self.src.len and isHorizontalSpace(self.src[i])) {
-                i += 1;
-            }
-            if (i >= self.src.len) return i;
-            if (i + 1 < self.src.len and
-                self.src[i] == '-' and
-                self.src[i + 1] == '-')
-            {
-                while (i < self.src.len and self.src[i] != '\n') : (i += 1) {}
-                if (i < self.src.len) i += 1;
-                continue;
-            }
-            if (self.src[i] != '\n') return line_start;
-            i += 1;
-        }
     }
 
     fn lineStartsComment(self: *const Parser, start: usize) bool {

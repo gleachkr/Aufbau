@@ -795,7 +795,7 @@ Notes:
 | `tactics/search/core/keys.zig` | failure-memo keys for goals holding witness variables, up to renaming them |
 | `tactics/search/core/term_index.zig` | path index over the core's facts and rule conclusions |
 | `tactics/search/core/prover.zig` | the agenda, the choice stack and the search loop, the proof record, γ/δ steps, splits, the W5 prune and dedupe, the relaxed run, the failure/success memos, and goals proved to a plan |
-| `meta_store.zig` | the meta store forward saturation's universal metas live in (`DerivedPool.store`); the leaf kinds live in `../inference/open_terms.zig` |
+| `universals.zig` | the universal metas of a forward pass (`DerivedPool.store`) |
 | `tactics/search/forward.zig` | forward saturation (`@auto forward`), recipe materialization, the binding `Namer` |
 | `tunables.zig` | per-call parameters: validation against a tactic's specs (`validateSearchParams`) |
 | `tactics/search/params.zig`, `tactics/conversion/params.zig` | each provider's parameter names, ranges, and how they apply to its options |

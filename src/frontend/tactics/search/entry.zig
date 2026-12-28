@@ -127,9 +127,8 @@ pub fn generateTopLevel(
         // Mirror the forward layer's meta-store activity into the bench
         // counters.
         if (derived_pool) |*dpool| {
-            c.universal_metas_created += dpool.store.stats.universal_created;
-            c.meta_assignments += dpool.store.stats.assignments;
-            c.meta_rollbacks += dpool.store.stats.rollbacks;
+            c.universal_metas_created += dpool.store.created;
+            c.meta_rollbacks += dpool.store.rollbacks;
         }
         // Per-call cost observability: ticks consumed by this whole call.
         c.gen_work_ticks = expr_mod.work_ticks -% ticks_start;

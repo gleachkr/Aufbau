@@ -202,15 +202,6 @@ fn Engine(comptime mode: Mode) type {
             return try self.buildCommonTarget(lhs, rhs);
         }
 
-        /// The canonical bag of `acui` at `expr_id`, its members as given.
-        pub fn canonicalizeAcui(
-            self: *Self,
-            expr_id: ExprId,
-            acui: ResolvedStructuralCombiner,
-        ) anyerror!ExprId {
-            return try AcuiNormalize.canonicalizeBag(self, expr_id, acui);
-        }
-
         pub fn resolveRelationForExpr(
             self: *Self,
             expr_id: ExprId,

@@ -377,11 +377,6 @@ pub const GlobalEnv = struct {
         return self.rule_names.get(name);
     }
 
-    pub fn getRule(self: *const GlobalEnv, name: []const u8) ?*const RuleDecl {
-        const rule_id = self.getRuleId(name) orelse return null;
-        return &self.rules.items[rule_id];
-    }
-
     fn buildTermDecl(self: *GlobalEnv, stmt: TermStmt) !TermDecl {
         const body = if (stmt.body) |expr| blk: {
             if (stmt.dummy_exprs.len > 0) {

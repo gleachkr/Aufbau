@@ -258,7 +258,7 @@ pub fn inferExpectedRefsForInlineApplicationProbe(
     // `fillViewInlineHints`, so the minor's hint is itself a holey goal hint.
     const missing: OpenTerms.MissingBinderContext = if (mode == .holey and
         isHoleyGoalHint(theorem, line_expr))
-        .{ .placeholder_factory = .{ .makeFn = mintHintHole } }
+        .{ .holes = .line }
     else
         .{};
     for (rule.hyps, 0..) |_, child_idx| {
@@ -682,7 +682,7 @@ fn fillHintsFromBindings(
             rule,
             hyp,
             bindings,
-            .{ .placeholder_factory = .{ .makeFn = mintHintHole } },
+            .{ .holes = .line },
         ) orelse continue;
         if (!theorem.isPlaceholder(holey)) hint.* = holey;
     }
@@ -693,17 +693,6 @@ fn fillHintsFromBindings(
 /// holes, and search's hints carry its own metas.
 pub fn isHoleyGoalHint(theorem: *const TheoremContext, hint: ExprId) bool {
     return theorem.containsLineHole(hint);
-}
-
-/// An open binder in a holey goal's hint is a line hole, like the line's own
-/// holes: a wildcard that spends no dependency slot.
-pub fn mintHintHole(
-    _: ?*anyopaque,
-    theorem: *TheoremContext,
-    sort_name: []const u8,
-    _: OpenTerms.MetaKind,
-) anyerror!ExprId {
-    return theorem.addLineHolePlaceholder(sort_name);
 }
 
 /// True when some inline application among `refs` has no hint yet.
@@ -785,7 +774,7 @@ fn fillViewInlineHints(
             hyp,
             bindings,
             if (holey_parent)
-                .{ .placeholder_factory = .{ .makeFn = mintHintHole } }
+                .{ .holes = .line }
             else
                 .{},
         );

@@ -2,7 +2,6 @@ const helpers = @import("../../../tactic/tests/helpers.zig");
 const search_helpers = @import("./helpers.zig");
 const std = helpers.std;
 const types = helpers.types;
-const MetaStore = helpers.MetaStore;
 const ExprId = helpers.ExprId;
 const TheoremContext = helpers.TheoremContext;
 const Goal = helpers.Goal;
@@ -67,8 +66,7 @@ test "forward saturation derives a concrete ref usable by auto" {
 
 // Family-fact derivation from an unbound conclusion binder (the bot_elim
 // shape): `seq g bot > seq g a` fires forward on a `⊥`-style fact as
-// `seq G ?a`, and a later goal solves the hole positionally — the same
-// use-time discipline as a `@recover`-deferred witness. The `anything`
+// `seq G ?a`, as for a `@recover`-deferred witness. The `anything`
 // rule's conclusion is a bare binder, so its surface would be a bare meta
 // (an absorber, not a fact): it must derive nothing.
 const fwd_family_mm0 =
