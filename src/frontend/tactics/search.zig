@@ -430,15 +430,15 @@ fn inlineFragments(
     var path: std.ArrayListUnmanaged(usize) = .empty;
     const whole = searches and
         (open or try holdsOpenSlot(site, site.line.application, &path));
-    // `auto?` offers the line's first proof. `exact?` offers every one,
-    // after the references that fill the slot, which it offers for the
-    // slot alone.
-    if (whole and is_auto and try lineFragments(site, session, budget, mode, call, fits, found)) return;
-    // Alone, an inline marker is searched only with its slot's expectation;
-    // without one there are no references to try for the slot, and `exact?`
-    // searches the line whole, as `auto?` did above.
+    // The references that fill the slot come first, and then the line's
+    // proofs. With several `auto?` on the line one proof fills them all, and
+    // a reference for one slot could be wrong for the others.
+    const shared = is_auto and countLike(site, site.line.application) > 1;
+    if (whole and shared and try lineFragments(site, session, budget, mode, call, fits, found)) return;
+    // Without its slot's expectation there are no references to try, and
+    // the marker is searched only with its line.
     const expected = site.inline_expectation orelse {
-        if (whole and !is_auto) {
+        if (whole and !shared) {
             _ = try lineFragments(site, session, budget, mode, call, fits, found);
         } else if (!whole) call.counters.core_declined = .no_goal;
         return;
@@ -446,7 +446,7 @@ fn inlineFragments(
     const max_results = site.maxResults();
     try appendDirectRefs(site, session, budget, call.counters, expected, max_results, fits.fitting, fragments);
     if (mode == .ref or fragments.items.len >= max_results) return;
-    if (whole and !is_auto and try lineFragments(site, session, budget, mode, call, fits, found)) return;
+    if (whole and !shared and try lineFragments(site, session, budget, mode, call, fits, found)) return;
 
     // `auto?` in a slot whose goal is concrete generates as on a line,
     // which finds the one-step proofs too. An open slot whose line the
@@ -533,9 +533,9 @@ fn lineFragments(
     const alone = holdsOther(site, site.line.application);
     for (proofs.applications) |application| {
         const filler = entry.fillerAt(application, site.path);
-        if (mode == .exact and filler == null) continue;
+        if (mode == .exact and filler != .application) continue;
         try into.append(site.work, if (alone)
-            .{ .by = .{ .application = filler orelse continue } }
+            .{ .by = filler }
         else
             .{ .by = .{ .application = application }, .whole_line = true });
     }
@@ -554,14 +554,14 @@ fn holdsOther(site: *const Site, application: RuleApplication) bool {
     } else false;
 }
 
-/// Whether a reference of `application` holds a marker like the site's.
-fn holdsLike(site: *const Site, application: RuleApplication) bool {
-    return for (application.refs) |ref| switch (ref) {
-        .application => |child| {
-            if (std.mem.eql(u8, child.rule_name, site.marker.rule_name) or holdsLike(site, child)) break true;
-        },
+/// How many markers like the site's `application` holds, itself included.
+fn countLike(site: *const Site, application: RuleApplication) usize {
+    var count: usize = @intFromBool(std.mem.eql(u8, application.rule_name, site.marker.rule_name));
+    for (application.refs) |ref| switch (ref) {
+        .application => |child| count += countLike(site, child),
         .hyp, .line => {},
-    } else false;
+    };
+    return count;
 }
 
 fn isOther(site: *const Site, name: []const u8) bool {
@@ -608,7 +608,7 @@ fn holdsOpenSlot(site: *Site, application: RuleApplication, path: *std.ArrayList
 fn lineOutline(site: *Site, application: RuleApplication) !?entry.Outline {
     if (std.mem.eql(u8, application.rule_name, site.marker.rule_name)) return .hole;
     if (isOther(site, application.rule_name)) {
-        return if (holdsLike(site, application)) null else .{ .other = application };
+        return if (countLike(site, application) > 0) null else .{ .other = application };
     }
     const context = site.context;
     const rule_id = context.env.getRuleId(application.rule_name) orelse return null;

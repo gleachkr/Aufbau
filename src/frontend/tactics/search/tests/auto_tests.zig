@@ -297,6 +297,27 @@ test "auto searches an open slot with its line beside another marker or an open 
     }
 }
 
+test "auto offers a reference for its slot beside another marker or an open goal" {
+    const mm0_src =
+        \\delimiter $ ( ) $;
+        \\provable sort wff;
+        \\term im (a b: wff): wff;
+        \\infixr im: $→$ prec 25;
+        \\axiom mp (a b: wff): $ a → b $ > $ a $ > $ b $;
+        \\theorem t (a b: wff): $ a → b $ > $ a $ > $ b $;
+        \\
+    ;
+    const options: search_tactic.TunedOptions = .{ .generate = .{ .enabled = true } };
+    for ([_][]const u8{ "?", "exact?", "ref?", "auto!" }) |other| {
+        var buffer: [64]u8 = undefined;
+        const first = try std.fmt.bufPrint(&buffer, "t\n----\nl1: $ b $ by mp [auto?, {s}]", .{other});
+        try expectOffers(mm0_src, first, "auto?", options, &.{"#1"});
+        const second = try std.fmt.bufPrint(&buffer, "t\n----\nl1: $ b $ by mp [{s}, auto?]", .{other});
+        // `#1` fits too, with a goal left for the first slot.
+        try expectOffers(mm0_src, second, "auto?", options, &.{ "#1", "#2" });
+    }
+}
+
 test "a proof beside an open slot that needs the line to say more is not offered" {
     // `?a` could be `P`, as `spq` has it, or `R`: nothing but a binding of
     // `mp` would say so while the first slot is open, and that is the
@@ -500,6 +521,23 @@ const bag_context_rules =
     \\  $ G ⊢ p $ > $ H ⊢ q $ > $ G , H ⊢ p ∧ q $;
     \\
 ;
+
+test "auto offers a reference for an open slot whose line the core does not prove" {
+    // `Q ∧ R` is in the premises' context and in what the rule adds to it,
+    // which the core does not find, and the checker does.
+    const mm0_src = bag_context_rules ++
+        \\axiom and_left (G: ctx) (p q r: wff):
+        \\  $ G ⊢ p $ > $ G , q ⊢ r $ > $ G , p ∧ q ⊢ r $;
+        \\theorem t: $ Q ∧ R ⊢ Q $ > $ Q ∧ R , R ⊢ R $ > $ Q ∧ R ⊢ R $;
+        \\
+    ;
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ Q ∧ R ⊢ R $ by and_left [auto?, #2]
+    ;
+    try expectOffers(mm0_src, proof_src, "auto?", .{ .generate = .{ .enabled = true } }, &.{"#1"});
+}
 
 test "auto passes over a proof that fills a hole as a later line cannot take" {
     // `l2`'s context is a hole, so `ax` proves it by taking `Q` for an

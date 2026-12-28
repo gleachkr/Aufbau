@@ -227,8 +227,14 @@ const Rank = struct {
     hole: []const usize,
 
     fn lessThan(self: Rank, lhs: RuleApplication, rhs: RuleApplication) bool {
-        const l = fillerAt(lhs, self.hole) orelse return fillerAt(rhs, self.hole) != null;
-        const r = fillerAt(rhs, self.hole) orelse return false;
+        const l = switch (fillerAt(lhs, self.hole)) {
+            .application => |app| app,
+            .hyp, .line => return fillerAt(rhs, self.hole) == .application,
+        };
+        const r = switch (fillerAt(rhs, self.hole)) {
+            .application => |app| app,
+            .hyp, .line => return false,
+        };
         const l_nested = nestedSteps(l);
         const r_nested = nestedSteps(r);
         if (l_nested != r_nested) return l_nested < r_nested;
@@ -247,14 +253,11 @@ const Rank = struct {
     }
 };
 
-/// The application at `path` in `app`, or null when a reference stands
-/// there.
-pub fn fillerAt(app: RuleApplication, path: []const usize) ?RuleApplication {
-    var at = app;
-    for (path) |idx| at = switch (at.refs[idx]) {
-        .application => |child| child,
-        .hyp, .line => return null,
-    };
+/// What stands at `path` in `app`, a proof of a line that keeps the steps
+/// the line writes above `path`.
+pub fn fillerAt(app: RuleApplication, path: []const usize) ProofScript.Ref {
+    var at: ProofScript.Ref = .{ .application = app };
+    for (path) |idx| at = at.application.refs[idx];
     return at;
 }
 
