@@ -2081,124 +2081,129 @@ fn elaborateRefs(
     /// Set to the index of the ref that failed, on error.
     failed_ref: *?usize,
 ) anyerror!void {
-    const assertion = context.assertion;
     // What each ref is known to state before any is elaborated: a theorem
     // hypothesis or an earlier line, on either side of an inline
     // application. Inline applications join as they are elaborated.
     const known = try context.allocator.alloc(?ExprId, source_refs.len);
     defer context.allocator.free(known);
     for (source_refs, known) |ref, *out| out.* = if (knownRef(context, theorem, ref)) |k| k.expr else null;
-    for (source_refs, 0..) |ref, idx| {
+    // Open goals and markers go last: they tell the others nothing, and what
+    // an inline proof to their right states can fix their goals.
+    const order = try context.allocator.alloc(usize, source_refs.len);
+    defer context.allocator.free(order);
+    var placed: usize = 0;
+    for ([_]bool{ false, true }) |open| for (source_refs, 0..) |ref, idx| {
+        if (standsOpen(self, ref) != open) continue;
+        order[placed] = idx;
+        placed += 1;
+    };
+    for (order, 1..) |idx, next| {
         failed_ref.* = idx;
-        ref_exprs[idx] = switch (ref) {
-            .hyp => |hyp| blk: {
-                const resolved = ProofScript.resolveHypRef(
-                    theorem.theorem_hyp_names,
-                    theorem.theorem_hyps.items.len,
-                    hyp,
-                );
-                const hyp_idx = switch (resolved) {
-                    .index => |value| value,
-                    .unknown, .ambiguous => return reportHypRef(
-                        self,
-                        assertion.name,
-                        line.label,
-                        hyp,
-                        resolved == .ambiguous,
-                    ),
-                };
-                refs[idx] = .{ .hyp = hyp_idx };
-                break :blk theorem.theorem_hyps.items[hyp_idx];
-            },
-            .line => |label| blk: {
-                const line_idx = context.labels.get(label.label) orelse
-                    return reportUnknownLabel(self, context, line.label, label);
-                refs[idx] = .{ .line = line_idx };
-                break :blk context.checked.at(line_idx).expr;
-            },
-            .application => |inline_app| blk: {
-                const hint = try refinedInlineHint(
-                    context,
-                    theorem,
-                    rule,
-                    partial_bindings,
-                    line_assertion,
-                    expected_conclusion_hint,
-                    expected_ref_exprs[idx],
-                    known,
-                    idx,
-                );
-                if (ProofScript.isOpenGoalRuleName(inline_app.rule_name) and
-                    OpenGoals.admitted(self))
-                {
-                    const slot: PremiseSlot = .{
-                        .rule = rule,
-                        .partial_bindings = partial_bindings,
-                        .line_assertion = line_assertion,
-                        .expected_conclusion_hint = expected_conclusion_hint,
-                        .siblings = known,
-                        .idx = idx,
-                    };
-                    const line_idx = admitInlineOpenGoal(
-                        self,
-                        context,
-                        theorem,
-                        theorem_vars,
-                        line.label,
-                        inline_app,
-                        hint,
-                        slot,
-                    ) catch |err| {
-                        // The check stops here; the open goals after this
-                        // one still get what their positions fix.
-                        if (err == error.UnfinishedLine) try recordLaterOpenGoals(
-                            context,
-                            theorem,
-                            theorem_vars,
-                            source_refs,
-                            expected_ref_exprs,
-                            slot,
-                        );
-                        return err;
-                    };
-                    refs[idx] = .{ .line = line_idx };
-                    break :blk context.checked.at(line_idx).expr;
-                }
-                if (try admitNestedPlaceholder(self, context, theorem, inline_app, hint)) |line_idx| {
-                    refs[idx] = .{ .line = line_idx };
-                    break :blk context.checked.at(line_idx).expr;
-                }
-                const line_idx = try applyRuleApplication(
-                    self,
-                    context,
-                    inline_app,
-                    .implicit_whole_conclusion,
-                    hint,
-                    .{
-                        .theorem_name = assertion.name,
-                        .line_label = line.label,
-                        .span = inline_app.span,
-                    },
-                    line.forInline(inline_app),
-                    theorem,
-                    theorem_vars,
-                );
-                refs[idx] = .{ .line = line_idx };
-                const conclusion =
-                    context.checked.at(line_idx).expr;
-                try recordInlineConclusion(
-                    self,
-                    context,
-                    theorem,
-                    theorem_vars,
-                    inline_app.span,
-                    conclusion,
-                );
-                break :blk conclusion;
-            },
+        const slot: PremiseSlot = .{
+            .rule = rule,
+            .partial_bindings = partial_bindings,
+            .line_assertion = line_assertion,
+            .expected_conclusion_hint = expected_conclusion_hint,
+            .expected = expected_ref_exprs,
+            .siblings = known,
+            .idx = idx,
         };
-        known[idx] = ref_exprs[idx];
+        const made = elaborateRef(self, context, line, theorem, theorem_vars, source_refs[idx], slot) catch |err| {
+            // The check stops here; the open goals still to come get what
+            // their positions fix.
+            if (err == error.UnfinishedLine) {
+                try recordOpenGoals(context, theorem, theorem_vars, source_refs, slot, order[next..]);
+            }
+            return err;
+        };
+        refs[idx] = made.ref;
+        ref_exprs[idx] = made.expr;
+        known[idx] = made.expr;
     }
+}
+
+/// Elaborate `ref`, which stands in `slot`.
+fn elaborateRef(
+    self: *CompilerContext,
+    context: *const RuleApplyContext,
+    line: ApplicationLine,
+    theorem: *TheoremContext,
+    theorem_vars: *NameExprMap,
+    ref: Ref,
+    slot: PremiseSlot,
+) anyerror!KnownRef {
+    const assertion = context.assertion;
+    const inline_app = switch (ref) {
+        .hyp => |hyp| {
+            const resolved = ProofScript.resolveHypRef(
+                theorem.theorem_hyp_names,
+                theorem.theorem_hyps.items.len,
+                hyp,
+            );
+            return switch (resolved) {
+                .index => |idx| .{ .ref = .{ .hyp = idx }, .expr = theorem.theorem_hyps.items[idx] },
+                .unknown, .ambiguous => reportHypRef(
+                    self,
+                    assertion.name,
+                    line.label,
+                    hyp,
+                    resolved == .ambiguous,
+                ),
+            };
+        },
+        .line => |label| {
+            const idx = context.labels.get(label.label) orelse
+                return reportUnknownLabel(self, context, line.label, label);
+            return .{ .ref = .{ .line = idx }, .expr = context.checked.at(idx).expr };
+        },
+        .application => |app| app,
+    };
+    const hint = try refinedInlineHint(context, theorem, slot);
+    if (ProofScript.isOpenGoalRuleName(inline_app.rule_name) and OpenGoals.admitted(self)) {
+        const idx = try admitInlineOpenGoal(
+            self,
+            context,
+            theorem,
+            theorem_vars,
+            line.label,
+            inline_app,
+            hint,
+            slot,
+        );
+        return .{ .ref = .{ .line = idx }, .expr = context.checked.at(idx).expr };
+    }
+    if (try admitNestedPlaceholder(self, context, theorem, inline_app, hint)) |idx| {
+        return .{ .ref = .{ .line = idx }, .expr = context.checked.at(idx).expr };
+    }
+    const idx = try applyRuleApplication(
+        self,
+        context,
+        inline_app,
+        .implicit_whole_conclusion,
+        hint,
+        .{
+            .theorem_name = assertion.name,
+            .line_label = line.label,
+            .span = inline_app.span,
+        },
+        line.forInline(inline_app),
+        theorem,
+        theorem_vars,
+    );
+    const conclusion = context.checked.at(idx).expr;
+    try recordInlineConclusion(self, context, theorem, theorem_vars, inline_app.span, conclusion);
+    return .{ .ref = .{ .line = idx }, .expr = conclusion };
+}
+
+/// Whether `ref` is an open goal or a marker, which is admitted as what its
+/// position expects.
+fn standsOpen(self: *const CompilerContext, ref: Ref) bool {
+    const name = switch (ref) {
+        .application => |app| app.rule_name,
+        .hyp, .line => return false,
+    };
+    return (OpenGoals.admitted(self) and ProofScript.isOpenGoalRuleName(name)) or
+        (self.allow_search_placeholders and self.isMarker(name));
 }
 
 /// A ref to a theorem hypothesis or an earlier line, and what it states.
@@ -2251,13 +2256,15 @@ noinline fn admitNestedPlaceholder(
     return try CheckedIr.appendSorryLine(context.checked, context.allocator, goal);
 }
 
-/// The premise slot an inline application fills: premise `idx` of `rule`,
-/// with what the line and the known siblings say about the rule's binders.
+/// The slot of a reference: premise `idx` of `rule`, with what the line and
+/// the known siblings say about the rule's binders.
 const PremiseSlot = struct {
     rule: *const RuleDecl,
     partial_bindings: []const ?ExprId,
     line_assertion: LineAssertion,
     expected_conclusion_hint: ?ExprId,
+    /// What the line alone expects of each premise.
+    expected: []const ?ExprId,
     siblings: []const ?ExprId,
     idx: usize,
 };
@@ -2313,37 +2320,27 @@ noinline fn admitInlineOpenGoal(
     return error.UnfinishedLine;
 }
 
-/// Record what its position fixes of each open goal after `slot`'s among
-/// the application's references, for the line's report.
-fn recordLaterOpenGoals(
+/// Record what its position fixes of each open goal among `rest`, further
+/// slots of the application `slot` is in, for the line's report.
+noinline fn recordOpenGoals(
     context: *const RuleApplyContext,
     theorem: *TheoremContext,
     theorem_vars: *const NameExprMap,
-    source_refs: []const ProofScript.Ref,
-    expected_ref_exprs: []const ?ExprId,
+    source_refs: []const Ref,
     slot: PremiseSlot,
+    rest: []const usize,
 ) !void {
     const records = context.open_goals orelse return;
-    for (source_refs[slot.idx + 1 ..], slot.idx + 1..) |ref, idx| {
-        const app = switch (ref) {
+    for (rest) |idx| {
+        const app = switch (source_refs[idx]) {
             .application => |app| app,
             .hyp, .line => continue,
         };
         if (!ProofScript.isOpenGoalRuleName(app.rule_name) or OpenGoals.hasBindings(app)) continue;
-        var later = slot;
-        later.idx = idx;
-        const hint = try refinedInlineHint(
-            context,
-            theorem,
-            slot.rule,
-            slot.partial_bindings,
-            slot.line_assertion,
-            slot.expected_conclusion_hint,
-            expected_ref_exprs[idx],
-            slot.siblings,
-            idx,
-        );
-        const goal = (try partialInlineGoal(context, theorem, later, hint)) orelse continue;
+        var other = slot;
+        other.idx = idx;
+        const hint = try refinedInlineHint(context, theorem, other);
+        const goal = (try partialInlineGoal(context, theorem, other, hint)) orelse continue;
         // A bare hole is no goal: the position fixes nothing of it.
         if (theorem.interner.node(goal).* == .placeholder) continue;
         try records.append(context.allocator, .{
@@ -2579,17 +2576,18 @@ noinline fn recordInlineConclusion(
 }
 
 /// Sharpen an inline minor's expected-conclusion hint using the concrete
-/// conclusions of its known siblings: those already elaborated to its left,
-/// and theorem hypotheses and earlier lines on either side.
+/// conclusions of its known siblings: those already elaborated, and theorem
+/// hypotheses and earlier lines on either side.
 ///
 /// The up-front hint passes (`inferExpectedRefsForInlineApplications` +
 /// `fillHoleyInlineHints`) run before any ref is elaborated, so a
 /// hypothesis-only binder shared between two hypotheses — `hoare_seq`'s `q` in
 /// `⦃p⦄a⟦q⟧ > ⦃q⦄b⟦r⟧ > ⦃p⦄(a⨟b)⟦r⟧` — is left open: no ref expression is known
-/// yet. By the time `elaborateRefs` reaches ref `idx`, every earlier sibling has
-/// a concrete conclusion, and so does every later one that is a hypothesis or
-/// a line (`siblings`, null where not known yet). Folding those conclusions back
-/// through the rule's hypothesis templates pins `q`, so the minor's hint sharpens
+/// yet. By the time `elaborateRefs` reaches the ref in `slot`, every sibling it
+/// has elaborated has a concrete conclusion, and so does every other one that is
+/// a hypothesis or a line (`siblings`, null where not known yet). Folding those
+/// conclusions back through the rule's hypothesis templates pins `q`, so the
+/// minor's hint sharpens
 /// from a hole (`⦃‹hole›⦄ skip ⟦p∧¬b⟧`) to the fully concrete
 /// `⦃p∧¬b⦄ skip ⟦p∧¬b⟧`. Without it the minor demands an explicit binding
 /// (`hoare_skip (p := p∧¬b)`), which strict replay cannot infer because
@@ -2618,23 +2616,21 @@ noinline fn recordInlineConclusion(
 noinline fn refinedInlineHint(
     context: *const RuleApplyContext,
     theorem: *TheoremContext,
-    rule: *const RuleDecl,
-    partial_bindings: []const ?ExprId,
-    line_assertion: LineAssertion,
-    expected_conclusion_hint: ?ExprId,
-    existing_hint: ?ExprId,
-    siblings: []const ?ExprId,
-    idx: usize,
+    slot: PremiseSlot,
 ) !?ExprId {
+    const rule = slot.rule;
+    const partial_bindings = slot.partial_bindings;
+    const siblings = slot.siblings;
+    const existing_hint = slot.expected[slot.idx];
     if (rule.hyps.len != siblings.len) return existing_hint;
-    if (idx >= rule.hyps.len) return existing_hint;
+    if (slot.idx >= rule.hyps.len) return existing_hint;
 
     // A concrete existing hint is authoritative; only null/holey ones are eligible.
     if (existing_hint) |hint| {
         if (!theorem.containsPlaceholder(hint)) return existing_hint;
     }
 
-    const goal = LineGoal.of(expected_conclusion_hint, line_assertion) orelse
+    const goal = LineGoal.of(slot.expected_conclusion_hint, slot.line_assertion) orelse
         return existing_hint;
 
     const allocator = context.allocator;
@@ -2672,7 +2668,7 @@ noinline fn refinedInlineHint(
 
         if (try OpenTerms.instantiateTemplatePartial(
             theorem,
-            rule.hyps[idx],
+            rule.hyps[slot.idx],
             bindings,
         )) |refined| return refined;
     }

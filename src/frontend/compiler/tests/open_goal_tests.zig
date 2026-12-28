@@ -7,6 +7,7 @@ const mm0_src =
     \\provable sort wff;
     \\term imp (a b: wff): wff; infixr imp: $->$ prec 25;
     \\axiom mp (a b: wff): $ a -> b $ > $ a $ > $ b $;
+    \\axiom weak (a b: wff): $ a $ > $ b -> a $;
     \\theorem t (p q: wff): $ p $ > $ q -> p $;
 ;
 
@@ -81,6 +82,35 @@ test "an inline open goal its line does not fully determine is unfinished, not f
     );
     // The second is never reached, but still counts as an open goal.
     try expectOpenGoal(warnings[1], proof_src, null);
+}
+
+test "an inline proof fixes the goal of an open goal to its left" {
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ q -> p $ by mp [?, weak (b := $ p $) [#1]]
+    ;
+    var compiler = try analyzed(proof_src, true);
+    try std.testing.expectEqual(@as(usize, 0), compiler.primaryDiagnostics().len);
+    const warnings = compiler.warningDiagnostics();
+    try std.testing.expectEqual(@as(usize, 1), warnings.len);
+    try expectOpenGoal(warnings[0], proof_src, "( p -> p ) -> q -> p");
+}
+
+test "an open goal reports what its position fixes when an inline proof beside it is unfinished" {
+    const proof_src =
+        \\t
+        \\---
+        \\l1: $ q -> p $ by mp [?, mp [?, #1]]
+        \\l2: $ q -> p $ by mp [?, mp [?, ?]]
+    ;
+    var compiler = try analyzed(proof_src, true);
+    const warnings = compiler.warningDiagnostics();
+    try std.testing.expectEqual(@as(usize, 5), warnings.len);
+    try expectOpenGoal(warnings[0], proof_src, "_wff -> q -> p");
+    try expectOpenGoal(warnings[2], proof_src, "_wff -> q -> p");
+    try expectOpenGoal(warnings[3], proof_src, "_wff -> _wff");
+    try expectOpenGoal(warnings[4], proof_src, null);
 }
 
 test "a holey open goal line leaves the line unfinished" {

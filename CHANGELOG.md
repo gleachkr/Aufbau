@@ -52,6 +52,8 @@ This file records notable user-facing changes to Aufbau. The project follows
 - An inline `?` offers the rules that fit its goal also where the rest of the
   line fixes only part of it, as in `and_r [?]` or `mp [?, ?]`. It offered
   none there. A rule the line would refuse is left out.
+- What an inline proof states also fixes the goal of an inline `?` to its left:
+  in `mp [?, r []]` the `?` shows `R -> Q` where it showed `_ -> Q`.
 - **Fill in available unknowns** also writes a named unknown the proof has
   fixed only in part: `?f` becomes `?f1 ∧ q` once a line needs its right side
   to be `q`. Each open part gets a new name, the same one wherever the part

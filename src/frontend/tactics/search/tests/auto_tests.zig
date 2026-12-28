@@ -318,6 +318,18 @@ test "auto offers a reference for its slot beside another marker or an open goal
     }
 }
 
+test "auto and exact search an inline proof to the right of an open goal" {
+    // `ps` states `S`, which fixes what the line leaves open of the first
+    // goal.
+    const wanted: []const []const u8 = &.{"p []"};
+    const options: search_tactic.TunedOptions = .{ .generate = .{ .enabled = true } };
+    for ([_][]const u8{ "auto?", "exact?" }) |marker| {
+        var buffer: [64]u8 = undefined;
+        const proof_src = try std.fmt.bufPrint(&buffer, "t\n----\nl1: $ Q $ by mp [?, ps [{s}]]", .{marker});
+        try expectOffers(shared_slots_mm0, proof_src, marker, options, wanted);
+    }
+}
+
 test "a proof beside an open slot that needs the line to say more is not offered" {
     // `?a` could be `P`, as `spq` has it, or `R`: nothing but a binding of
     // `mp` would say so while the first slot is open, and that is the
