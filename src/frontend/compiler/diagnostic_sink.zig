@@ -68,8 +68,18 @@ pub const DiagnosticSink = struct {
         proof_source: ?[]const u8,
     ) !*DiagnosticSink {
         const self = try allocator.create(DiagnosticSink);
-        // Not by `init`, whose result would be on the stack first.
-        self.* = .{ .source = source, .proof_source = proof_source, .last_diagnostic = null };
+        // Field by field: one initializer would write the arrays too, and
+        // `init` would have its result on the stack first.
+        const empty: DiagnosticSink = comptime .init("", null);
+        inline for (@typeInfo(DiagnosticSink).@"struct".field_names) |name| {
+            if (@TypeOf(@field(self, name)) == Texts) {
+                @field(self, name).len = 0;
+            } else if (@typeInfo(@TypeOf(@field(self, name))) != .array) {
+                @field(self, name) = @field(empty, name);
+            }
+        }
+        self.source = source;
+        self.proof_source = proof_source;
         return self;
     }
 

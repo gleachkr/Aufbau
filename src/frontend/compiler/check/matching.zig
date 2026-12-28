@@ -279,7 +279,11 @@ fn convertFolded(
 ) !?CheckedRef {
     // Folding happens only at a definition application of `want`.
     if (!try hasDefinitionApp(ctx, want)) return null;
-    var folder: Folder = .{ .ctx = ctx };
+    var folder: Folder = .{
+        .ctx = ctx,
+        .support = .init(ctx.allocator, ctx.theorem, ctx.env, ctx.registry),
+    };
+    defer folder.support.deinit();
     defer folder.memo.deinit(ctx.allocator);
     const intermediate = try folder.fold(have, want) orelse return null;
     if (intermediate == have) return null;
@@ -458,6 +462,7 @@ fn convertUnfoldedToNormalForm(
 /// share subterms.
 const Folder = struct {
     ctx: ConversionContext,
+    support: AcuiSupport.Context,
     memo: std.AutoHashMapUnmanaged([2]ExprId, ?ExprId) = .empty,
 
     fn fold(self: *Folder, raw: ExprId, user: ExprId) anyerror!?ExprId {
@@ -481,7 +486,7 @@ const Folder = struct {
             )) return user;
         }
 
-        if (try foldAcuiLeaf(ctx, raw, user)) |folded| return folded;
+        if (try foldAcuiLeaf(ctx, &self.support, raw, user)) |folded| return folded;
 
         const raw_node = ctx.theorem.interner.node(raw);
         const user_node = ctx.theorem.interner.node(user);
@@ -509,16 +514,10 @@ const Folder = struct {
 /// definition-application item of `user` unfolds to.
 fn foldAcuiLeaf(
     ctx: ConversionContext,
+    support: *AcuiSupport.Context,
     raw: ExprId,
     user: ExprId,
 ) !?ExprId {
-    var support = AcuiSupport.Context.init(
-        ctx.allocator,
-        ctx.theorem,
-        ctx.env,
-        ctx.registry,
-    );
-    defer support.deinit();
     const acui = try support.sharedStructuralCombiner(raw, user) orelse {
         return null;
     };

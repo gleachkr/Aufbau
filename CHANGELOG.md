@@ -41,7 +41,7 @@ This file records notable user-facing changes to Aufbau. The project follows
   500 nested steps used to crash the editor's language server.
 - Compiling a large development takes much less time and memory. The Lean0
   library (964,000 proof lines) compiles in about 50 s instead of 131 s and
-  in 3.3 GB instead of 4.7 GB. Part of that undoes a slowdown of 0.0.22,
+  in 2.6 GB instead of 4.7 GB. Part of that undoes a slowdown of 0.0.22,
   which counted the members of every context again for each way of reading a
   line that inference had not settled.
 - Proofs with many inline steps check faster, about twice as fast where the

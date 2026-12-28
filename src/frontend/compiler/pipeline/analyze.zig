@@ -737,7 +737,7 @@ fn analyzeLocalDefItem(
     def: DefItem,
 ) !void {
     const warnings = WarningSnapshot.capture(self);
-    const snapshot = try TermRecoverySnapshot.capture(allocator, &state.theory);
+    const snapshot = try TermRecoverySnapshot.capture(allocator, &state.theory, def.annotations);
     const parser_term_count = state.theory.parser.core.terms.items.len;
 
     processLocalDefItem(
@@ -813,7 +813,7 @@ fn analyzeTermStatement(
     term_stmt: TermStmt,
     warnings: WarningSnapshot,
 ) !void {
-    const snapshot = try TermRecoverySnapshot.capture(allocator, &state.theory);
+    const snapshot = try TermRecoverySnapshot.capture(allocator, &state.theory, state.theory.parser.last_annotations);
     var actual_stmt = term_stmt;
     var proof_body_span: ?Span = null;
 
