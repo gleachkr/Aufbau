@@ -56,7 +56,8 @@ live statement index.
 Theories and proofs may `import "other.mm0";` / `include "other.auf";`. The
 named file is fetched relative to the page (inline sources) or to the source's
 own URL (`src` sources), and a fetched `.mm0` brings its `.auf` and `.lua`
-siblings along when the server has them.
+siblings along when the server has them. A web page in answer to one of these
+names, as some hosts give for a missing file, counts as none.
 
 A theory's own tactics, written in Lua, are named by a `tactics` attribute or
 given inline:

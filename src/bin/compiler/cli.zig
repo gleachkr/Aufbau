@@ -472,8 +472,6 @@ fn runSearch(
     var arena = ArenaAllocator.init(allocator);
     defer arena.deinit();
 
-    const params = try searchParams(arena.allocator(), cmd);
-
     var failure: ?mm0.Imports.LoadFailure = null;
     const pair = mm0.Imports.loadPair(
         io,
@@ -488,6 +486,7 @@ fn runSearch(
     const proof = pair.proof.?;
     const proof_mapping = pair.proof_mapping.?;
     const tactics = try loadTactics(arena.allocator(), pair.scripts);
+    const params = try searchParams(arena.allocator(), cmd, tactics);
 
     // Errors elsewhere in the unit fail the run, but the markers are still
     // searched: the analysis around each one admits what it cannot check.
@@ -551,14 +550,17 @@ const SearchMarker = SearchDriver.Marker;
 
 /// `--depth` and `--budget` as defaults for every search that takes them.
 /// An out-of-range value gets the message it would get in a proof file.
-fn searchParams(arena: std.mem.Allocator, cmd: SearchCommand) ![]const mm0.CompilerSupport.Search.ParamDefault {
+fn searchParams(
+    arena: std.mem.Allocator,
+    cmd: SearchCommand,
+    tactics: *const mm0.CompilerSupport.Search.tactic.Registry,
+) ![]const mm0.CompilerSupport.Search.ParamDefault {
     const Search = mm0.CompilerSupport.Search;
     const flags = [_]struct { name: []const u8, value: ?u64 }{
         .{ .name = "depth", .value = cmd.depth },
         .{ .name = "budget", .value = cmd.budget },
     };
     var defaults = std.ArrayListUnmanaged(Search.ParamDefault).empty;
-    var tactics: ?Search.tactic.Registry = null;
     for (flags) |flag| {
         const value = flag.value orelse continue;
         const nowhere: Search.Span = .{ .start = 0, .end = 0 };
@@ -569,9 +571,8 @@ fn searchParams(arena: std.mem.Allocator, cmd: SearchCommand) ![]const mm0.Compi
             .value_span = nowhere,
             .span = nowhere,
         };
-        if (tactics == null) tactics = try Search.tactic.Registry.initBuiltin(arena);
         var taken = false;
-        for (tactics.?.tactics.items) |*tactic| {
+        for (tactics.tactics.items) |*tactic| {
             if (tactic.param(flag.name) == null) continue;
             taken = true;
             const issues = try Search.tunables.validateSearchParams(arena, tactic, &.{param});
@@ -1123,14 +1124,15 @@ test "parse search limits and --only" {
 test "search limits reach every search that takes them" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const none = try searchParams(arena.allocator(), .{ .input = "a.mm0", .proof = "a.auf" });
+    const tactics = try mm0.CompilerSupport.Search.tactic.Registry.initBuiltin(arena.allocator());
+    const none = try searchParams(arena.allocator(), .{ .input = "a.mm0", .proof = "a.auf" }, &tactics);
     try std.testing.expectEqual(@as(usize, 0), none.len);
     const both = try searchParams(arena.allocator(), .{
         .input = "a.mm0",
         .proof = "a.auf",
         .depth = 8,
         .budget = 4,
-    });
+    }, &tactics);
     var seen = std.StringHashMapUnmanaged(void).empty;
     for (both) |default| {
         const key = try std.fmt.allocPrint(arena.allocator(), "{s} {s}={d}", .{

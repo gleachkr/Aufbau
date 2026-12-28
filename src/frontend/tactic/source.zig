@@ -362,7 +362,8 @@ pub fn suggestionsAtSourceOffset(
 }
 
 /// Whether `line` checks with `by`, a rule application as text, at `path` in
-/// its application, but for the goals it leaves open.
+/// its application, as far as the check goes: it stops at a goal that is open
+/// in part.
 fn lineTakes(
     compiler: *CompilerContext,
     context: *const Context,
@@ -385,7 +386,6 @@ fn lineTakes(
         .diagnostic_span = line.span,
     }) catch |err| switch (err) {
         error.OutOfMemory => return err,
-        // It stopped at a goal that is open in part.
         error.UnfinishedLine => return true,
         else => return false,
     };

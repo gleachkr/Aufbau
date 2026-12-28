@@ -727,7 +727,9 @@ The **Apply** actions on an inline `?` are those of a line that states its
 goal, with a hole for each part the position leaves open: in
 `l1: $ b $ by and_r [?]` the goal is `_wff ∧ b`. Each is checked in the line
 first, and left out when the line would fail with it, such as a rule that
-leaves the open part to nothing that could determine it.
+leaves the open part to nothing that could determine it. That check stops at a
+goal still open in part, so beside another such `?` an offer may be one the
+rest of the line refuses.
 
 On an open goal (`by ?`), the **Apply** action writes the goal with the
 names earlier lines bound already written as their values. A rule variable

@@ -566,7 +566,6 @@ fn blockAt(
     return parser.nextBlockRecovering();
 }
 
-/// Where a search's results go in the text it searched.
 /// A marker searched with its line whole that left the line as it stands
 /// (`RunState.searchBlock`).
 const LineMiss = struct {
@@ -597,6 +596,7 @@ const LineMiss = struct {
     }
 };
 
+/// Where a search's results go in the text it searched.
 const Spans = struct {
     /// The span the proof replaces, when one was found to put in place.
     proof: ?Span = null,

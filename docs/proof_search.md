@@ -618,9 +618,9 @@ Rules of thumb:
 
 A typo'd parameter name or an out-of-range value gets its own error
 diagnostic immediately (no search needed), and is otherwise ignored —
-it never silently changes what the search does. Parameters are
-meaningful only on `auto?` and `conversion?`; `exact?` is a single-shot
-search with nothing to tune, and rejects them with the same diagnostic.
+it never silently changes what the search does. The same goes for a
+parameter the tactic does not take: `ref?` takes none, and a theory's own
+tactics take `work` and `budget`.
 
 ## Searching from the command line
 
@@ -676,7 +676,9 @@ are printed, but the searches still run.
   `--only` that matches no placeholder is an error.
 - `--depth N` sets the depth limit of every `auto?` that does not set
   it itself, and `--budget N` the work budget of every search, `exact?`
-  included. A placeholder's own parameters win.
+  and a theory's own tactics included. A placeholder's own parameters win.
+  `--budget 0`, no limit, is refused where a theory has tactics of its own,
+  which need one.
 - `--retry N` searches a missed `auto?` again with the parameters its
   report suggests, up to N times. A proof found that way is reported as
   `found after 1 retry` (or `after N retries`), and replaces the whole

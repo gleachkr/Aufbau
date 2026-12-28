@@ -1010,6 +1010,10 @@ class LibraryStore {
       try {
         const res = await fetch(url);
         if (!res.ok) throw new Error(`fetch ${url}: ${res.status}`);
+        // Some hosts answer a path they do not have with their front page.
+        if (res.headers.get("content-type")?.startsWith("text/html")) {
+          throw new Error(`fetch ${url}: a web page`);
+        }
         text = await res.text();
       } catch {
         this._missing.add(path);

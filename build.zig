@@ -1035,6 +1035,14 @@ pub fn build(b: *std.Build) void {
     );
     if (has_lua) cli_smoke_step.dependOn(&abc_search_tactic.step);
 
+    // `--budget` is the script's too, which cannot go without a limit.
+    const abc_search_tactic_budget = b.addRunArtifact(compiler_exe);
+    abc_search_tactic_budget.setCwd(b.path("tests/cli"));
+    abc_search_tactic_budget.addArgs(&.{ "search", "--budget", "0", "tactic.mm0", "tactic_marker.auf" });
+    abc_search_tactic_budget.expectExitCode(1);
+    abc_search_tactic_budget.expectStdErrEqual("abc: 'budget' must be between 1 and 100000\n");
+    if (has_lua) cli_smoke_step.dependOn(&abc_search_tactic_budget.step);
+
     const abc_compile_broken = b.addRunArtifact(compiler_exe);
     abc_compile_broken.setCwd(b.path("tests/cli"));
     abc_compile_broken.addArgs(&.{ "compile", "broken/main.mm0", "broken/main.auf", "-" });
