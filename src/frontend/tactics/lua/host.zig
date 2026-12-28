@@ -794,6 +794,25 @@ pub const Host = struct {
             .span = no_span,
         } };
     }
+
+    /// What the call binds with `(inv := $ .. $)`, by name.
+    fn pushGiven(self: *Host, site: *tactic.Site) !void {
+        const l = self.lua;
+        const bindings = site.marker.arg_bindings;
+        c.lua_createtable(l, 0, @intCast(bindings.len));
+        for (bindings) |binding| {
+            c.pushString(l, binding.name);
+            self.pushTerm(parsed(site, self.work, binding.formula.text) catch |err| switch (err) {
+                error.OutOfMemory => return err,
+                else => return self.finish(.{ .failed = try std.fmt.allocPrint(
+                    self.work,
+                    "cannot read {s}: {s}",
+                    .{ binding.name, Diag.errorSummary(err) },
+                ) }),
+            });
+            c.lua_rawset(l, -3);
+        }
+    }
 };
 
 const no_span: ProofScript.Span = .{ .start = 0, .end = 0 };
@@ -816,6 +835,8 @@ fn runTactic(self: *Host) !c_int {
     c.pushString(l, name);
     _ = c.lua_rawget(l, -2);
     self.pushTerm(goal);
+    try self.pushGiven(site);
+    c.lua_setglobal(l, "given");
     const refs = site.marker.refs;
     try self.reserve(refs.len);
     c.lua_createtable(l, @intCast(refs.len), 0);
@@ -874,7 +895,6 @@ fn setUp(self: *Host) !c_int {
         .{ "depends", depends },
         .{ "fail", fail },
         .{ "fresh", fresh },
-        .{ "given", given },
         .{ "have", have },
         .{ "hole", hole },
         .{ "match", match },
@@ -1246,26 +1266,6 @@ fn parsed(site: *tactic.Site, allocator: std.mem.Allocator, text: []const u8) !E
     var reader: MathReader = .init(arena.allocator());
     try Vars.readMath(parser, site.theorem, vars, site.context.sort_vars, &reader, text);
     return try site.theorem.internParsedExpr(try parser.parseMathText(text, vars));
-}
-
-/// `given "inv"`: what the call binds with `(inv := $ .. $)`, or nil.
-fn given(self: *Host) !c_int {
-    const site = try self.callSite();
-    const name = try self.textAt(1, "the name of an argument");
-    for (site.marker.arg_bindings) |binding| {
-        if (!std.mem.eql(u8, binding.name, name)) continue;
-        const expr = parsed(site, self.work, binding.formula.text) catch |err| switch (err) {
-            error.OutOfMemory => return err,
-            else => return self.finish(.{ .failed = try std.fmt.allocPrint(
-                self.work,
-                "cannot read {s}: {s}",
-                .{ name, Diag.errorSummary(err) },
-            ) }),
-        };
-        self.pushTerm(expr);
-        return 1;
-    }
-    return 0;
 }
 
 /// `unfold(t, hidden..)`: the body of the definition at the head of `t`,

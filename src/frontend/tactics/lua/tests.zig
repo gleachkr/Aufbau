@@ -85,7 +85,7 @@ test "a script reads its goal and what the call cites and binds" {
         \\assert(select("#", ...) == 3 and #cited == 3)
         \\assert(pair == goal[1] and a == goal[2] and a.kind == "var" and a.head == nil and #a == 0)
         \\assert(unknown == "an_l")
-        \\assert(given "x" == parse "a -> a" and given "y" == nil)
+        \\assert(given.x == parse "a -> a" and given.y == nil)
         \\return rule.an_i { cited[1], cited[3] }
     , "t! (x := $ a -> a $) [l1, #h, an_l [l1]]");
 }
@@ -297,7 +297,7 @@ test "every call starts from what the scripts left, one inside another too" {
     , "x\n---\nl1: $ a $ by t! [#h]\nl2: $ a $ by t! [l1]\n",
         \\local count, seen = 0, { start = "kept" }
         \\tactic("t", function(goal)
-        \\  local depth = (given "a" and 1 or 0) + (given "b" and 1 or 0)
+        \\  local depth = (given.a and 1 or 0) + (given.b and 1 or 0)
         \\  assert(count == 0 and #seen == 0 and seen.start == "kept")
         \\  count, seen.start = 1 + depth, nil
         \\  for i = 1, 20000 do seen[i] = "item " .. i + depth end
@@ -445,7 +445,7 @@ test "the reason a tactic gives for a miss is reported" {
     try tactics.require("lua");
     try expectFailure("fail(\"no \" .. tostring(goal))", "t!", error.TacticFailed, "no a /\\ a /\\ a");
     try expectFailure("return nil", "t!", error.TacticFailed, "");
-    try expectFailure("return given \"x\"", "t! (x := $ a -> $)", error.TacticFailed, "cannot read x: expected token in math string");
+    try expectFailure("return nil", "t! (x := $ a -> $)", error.TacticFailed, "cannot read x: expected token in math string");
 }
 
 test "an error in a script is reported with its place" {

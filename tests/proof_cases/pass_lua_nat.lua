@@ -120,7 +120,7 @@ end)
 -- induct! (at := $ n $) [base, step]
 
 tactic("induct", function(goal)
-  local at = given "at" or fail "say what the induction is on: induct! (at := $ n $)"
+  local at = given.at or fail "say what the induction is on: induct! (at := $ n $)"
   local z = fresh("nat", goal) or fail "no variable is left for the induction"
   return rule.ind { cited[1], cited[2], x = z, t = at, p = replace(goal, at, z) }
 end)

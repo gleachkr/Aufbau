@@ -96,7 +96,7 @@ tactic("first", function(goal) return first(goal, cited) end)
 -- induct! (at := $ n $) [proofs..]: each case is proved by the first of the
 -- proofs that does, simp! and auto! when none are given.
 tactic("induct", function(goal)
-  local n = given "at" or fail "say what the induction is on: induct! (at := $ n $)"
+  local n = given.at or fail "say what the induction is on: induct! (at := $ n $)"
   local x = fresh(n.sort, goal) or fail "no variable is left for the induction"
   local proofs = #cited > 0 and cited or { call.simp(), call.auto() }
   local g, p = goal[1], replace(goal[2], n, x)

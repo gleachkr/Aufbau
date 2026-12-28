@@ -33,6 +33,6 @@ end
 
 tactic("vcg", function(goal)
   if goal.head ~= "ht" then fail "vcg! proves a Hoare triple" end
-  local pre, p = wp(goal[2], goal[3], given "inv")
+  local pre, p = wp(goal[2], goal[3], given.inv)
   return rule.hoare_conseq { implies(goal[1], pre), p, rule.imp_refl_valid() }
 end)
