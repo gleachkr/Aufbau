@@ -22,7 +22,10 @@ out.
 Search commands run in the editor and language server, which report the found
 proof as a suggestion, and in `abc search` (see [Install and
 run](install-and-run.md)). Batch compilation (`abc compile`) rejects proof
-scripts that contain unexpanded search commands.
+scripts that contain unexpanded search commands such as `auto?`. Write
+`auto!` instead to have the compiler run the search with the same parameters
+and continue with the proof it finds. All four commands have this
+[call form](tactics-in-lua.md#calling-a-tactic).
 
 ## Parameter syntax
 

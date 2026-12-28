@@ -51,6 +51,7 @@ references-and-bindings.md doc:quant: ok
 sorts-and-terms.md doc:prefix: ok
 sorts-and-terms.md doc:arith: ok
 sorts-and-terms.md doc:coercion: ok
+tactics-in-lua.md doc:weaken: ok
 variables-and-binders.md doc:binders: ok
 views-and-recovery.md cell1: ok
 views-and-recovery.md cell2: error: error: the statement and cited premises could not be matched against this rule

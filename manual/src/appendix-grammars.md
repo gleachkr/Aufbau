@@ -121,7 +121,7 @@ rule-application ::= rule-name ('(' arg-bindings ')')? ('[' refs ']')?
 
 arg-bindings ::= empty | arg-binding (',' arg-binding)*
 arg-binding  ::= binder-name ':=' formula
-             |   param-name ':' number        -- search parameters only
+             |   param-name ':' number        -- search or tactic parameters
 
 refs         ::= empty | ref (',' ref)*
 ref          ::= hyp-ref | line-ref | inline-application
@@ -139,8 +139,9 @@ Notes:
 - A bare identifier in a reference list is always a line reference, so a
   zero-hypothesis inline application needs its delimiter: `keep [top_i []]`.
 - `rule-name` may also be a search command (`exact?`, `auto?`, `ref?`,
-  `conversion?`); the `name: number` parameter form is accepted only there
-  ([search parameters](appendix-search-parameters.md)).
+  `conversion?`) or a [tactic call](tactics-in-lua.md) (`auto!`, or `rw!`
+  if the theory defines `rw`). Only search commands and tactic calls accept
+  [parameters](appendix-search-parameters.md) of the form `name: number`.
 - On a proof line, `rule-name` may be `sorry!`, which admits the goal with no
   bindings or references ([Admitting a
   line](proof-blocks-and-lines.md#admitting-a-line)). It is not accepted as

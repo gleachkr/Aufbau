@@ -29,6 +29,7 @@
 - [Views and recovery](views-and-recovery.md)
 - [Powering search](powering-search.md)
 - [Computation](computation.md)
+- [Tactics in Lua](tactics-in-lua.md)
 
 # Worked theories
 

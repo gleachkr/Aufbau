@@ -99,24 +99,52 @@ Sources can also live in separate files instead of inline scripts:
 A theory or a cell may `import "other.mm0";` and a proof may `include
 "other.auf";`, as on the command line. The editor fetches each imported or 
 included file, relative to the page for inline sources, and relative to the 
-file's own URL for a `src` source. A fetched theory file brings its `.auf` 
-sibling along when the server has one, analogously to how the compiler pairs 
-`.mm0` and `.auf` files on disk.
+file's own URL for a `src` source. When the editor fetches an imported
+`other.mm0`, it also fetches `other.auf` and `other.lua` if the server has
+those files.
+
+For the theory's own [Lua tactics](tactics-in-lua.md), put a
+`<script type="text/lua">` inside `<aufbau-theory>` alongside the MM0
+script, or name the Lua file with the `tactics` attribute:
+
+```html
+<aufbau-theory id="hilbert" src="/hilbert.mm0" tactics="/hilbert.lua">
+</aufbau-theory>
+```
+
+The editor does not infer `/hilbert.lua` from `src`. Use `<aufbau-theory>`
+rather than `theory-src` on a proof cell when the theory has its own script.
 
 If you want the theory itself to be *visible and editable*, skip
 `<aufbau-theory>` and group the cells with a `doc` attribute instead. A
-proof cell whose body is only MM0 acts as an editable theory cell:
+proof cell whose body is only MM0 acts as an editable theory cell. One
+whose body is only Lua lets the reader edit the tactics. Only later cells
+in the same document can use them:
 
 ```html
 <aufbau-proof doc="hilbert">
   <script type="text/mm0">
-    ...the theory, editable in place...
+    delimiter $ ( ) $;
+    provable sort wff;
+    term imp (a b: wff): wff; infixr imp: $->$ prec 25;
+    axiom h1 (a b: wff): $ a -> (b -> a) $;
+    axiom mp (a b: wff): $ a $ > $ a -> b $ > $ b $;
+  </script>
+</aufbau-proof>
+
+<aufbau-proof doc="hilbert">
+  <script type="text/lua">
+    tactic("weaken", function(goal)
+      return rule.mp { cited[1], rule.h1() }
+    end)
   </script>
 </aufbau-proof>
 
 <aufbau-proof doc="hilbert">
   <script type="text/auf">
-    ...a lemma checked against it...
+    lemma weaken_under (p q: wff): $ p $ > $ q -> p $
+    ----
+    l1: $ q -> p $ by weaken! [#1]
   </script>
 </aufbau-proof>
 ```

@@ -219,6 +219,9 @@ changes the theory's `.mm0` and `.auf` files and the files they import. It
 is refused while part of the theory does not parse or the name is declared
 twice, and it does not change other theories that import a renamed file.
 
+A rename does not change the names a theory's `.lua` script uses; the next
+check reports them.
+
 For the complete current options, including diagnostic debugging and
 treating warnings as errors, use:
 
