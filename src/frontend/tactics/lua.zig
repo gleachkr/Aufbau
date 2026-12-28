@@ -8,10 +8,11 @@
 //! Every call starts clean, from Lua as the scripts of its proof's theory
 //! left it when they were loaded, so no call can depend on an earlier one, nor
 //! a proof on the scripts of a theory that imports its own. (`Scripts` has
-//! the state, and puts its memory back.) What a script does is counted, in
-//! instructions and in bytes, and never timed, and what differs between two
-//! runs of one program (addresses, the clock) is kept from it: a compile
-//! finds the same proofs every time.
+//! the state, and puts its memory back.) Only the keys of an index stay, so
+//! its function is to read nothing a tactic changes. What a script does is
+//! counted, in instructions and in bytes, and never timed, and what differs
+//! between two runs of one program (addresses, the clock) is kept from it: a
+//! compile finds the same proofs every time.
 //!
 //! What a script can call is in `lua/host.zig`.
 

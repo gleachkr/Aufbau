@@ -90,8 +90,9 @@ const index_work = 1_000_000;
 const ticks_per_work = 5;
 /// The stack slots every host function may use without asking.
 const stack_reserve = 20;
-/// Set in the light userdata of a rule's term.
-const rule_bit: usize = 1 << (@bitSizeOf(usize) - 1);
+/// Set in the light userdata of a rule's term. The same bit on every machine,
+/// as Lua puts the keys of a table in order by the low 32.
+const rule_bit: usize = 1 << 31;
 /// How deep a script may nest one rule application in another. A native
 /// build can check more, but not a browser (`check_stack_guard_bytes`), and
 /// what a tactic finds is to be the same in both.
@@ -591,6 +592,13 @@ pub const Host = struct {
             self.wrong("{s} is a {s}, not a string", .{ what, c.typeName(self.lua, at) });
     }
 
+    /// A copy of a string of Lua's, which counts as work, as it takes memory
+    /// that Lua knows nothing of.
+    fn copyOf(self: *Host, text: []const u8) ![]const u8 {
+        try self.spend(text.len / bytes_per_work);
+        return try self.work.dupe(u8, text);
+    }
+
     /// The place of the tactic's own line that `ref` cites, if it does.
     fn ownLine(self: *const Host, ref: Ref) ?usize {
         if (ref != .line) return null;
@@ -731,14 +739,16 @@ pub const Host = struct {
             c.lua_settop(l, table);
             return self.cited.items[place];
         }
-        const name = try self.work.dupe(u8, c.string(l, -1) orelse
-            return self.wrong("this is no proof", .{}));
+        const name = try self.copyOf(c.string(l, -1) orelse return self.wrong("this is no proof", .{}));
         c.lua_settop(l, table);
 
-        const refs = try self.work.alloc(Ref, @intCast(c.lua_rawlen(l, table)));
-        for (refs, 1..) |*ref, place| {
+        // Lua's length says little of a table with gaps: the first ends this.
+        var refs: std.ArrayListUnmanaged(Ref) = .empty;
+        const length = c.lua_rawlen(l, table);
+        var place: u64 = 1;
+        while (place <= length) : (place += 1) {
             _ = c.lua_rawgeti(l, table, @intCast(place));
-            ref.* = try self.proof(depth + 1);
+            try refs.append(self.work, try self.proof(depth + 1));
             c.lua_settop(l, table);
         }
         var bindings: std.ArrayListUnmanaged(ProofScript.ArgBinding) = .empty;
@@ -746,7 +756,7 @@ pub const Host = struct {
         c.lua_pushnil(l);
         while (c.lua_next(l, table) != 0) : (c.lua_settop(l, table + 1)) {
             const key = c.string(l, -2) orelse continue;
-            const variable = try self.work.dupe(u8, key);
+            const variable = try self.copyOf(key);
             if (c.lua_isinteger(l, -1) != 0) {
                 try search_params.append(self.work, .{
                     .name = variable,
@@ -780,7 +790,7 @@ pub const Host = struct {
             .rule_span = no_span,
             .arg_bindings = bindings.items,
             .search_params = search_params.items,
-            .refs = refs,
+            .refs = refs.items,
             .span = no_span,
         } };
     }
@@ -1143,10 +1153,18 @@ fn termText(self: *Host) !c_int {
 /// `term.add`: the function that builds an `add`, or nil when the theory
 /// has no such term.
 fn termNamed(self: *Host) !c_int {
-    const name = try self.textAt(2, "the name of a term");
+    const name = try nameAsked(self, "the name of a term");
     if (self.site) |site| if (!site.context.env.term_names.contains(name)) return 0;
     c.lua_pushvalue(self.lua, 2);
     return keepNamed(self, build);
+}
+
+/// The name a table of functions is asked for. It is read whole, so a long
+/// one is work.
+fn nameAsked(self: *Host, what: []const u8) ![]const u8 {
+    const name = try self.textAt(2, what);
+    try self.spend(name.len / bytes_per_work);
+    return name;
 }
 
 /// `apply` as the function for the name on top of the stack, stored in the
@@ -1426,7 +1444,7 @@ fn ruleAt(self: *Host, name: []const u8) !*const RuleDecl {
 /// `rule.mp`: the function that applies the rule, or nil when the theory
 /// has no such rule here.
 fn ruleNamed(self: *Host) !c_int {
-    const name = try self.textAt(2, "the name of a rule");
+    const name = try nameAsked(self, "the name of a rule");
     if (self.site) |site| if (site.context.env.getRuleId(name) == null) return 0;
     c.lua_pushvalue(self.lua, 2);
     return keepNamed(self, applyRule);
@@ -1437,7 +1455,7 @@ fn ruleNamed(self: *Host) !c_int {
 /// tactic.
 fn tacticNamed(self: *Host) !c_int {
     const l = self.lua;
-    const name = try self.textAt(2, "the name of a tactic");
+    const name = try nameAsked(self, "the name of a tactic");
     if (self.site) |site| if (!std.mem.eql(u8, name, "sorry")) {
         const marker = try std.mem.concat(self.work, u8, &.{ name, "?" });
         if (site.context.provider_states.registry.findAt(marker, site.block.span.start) == null) return 0;
@@ -1631,7 +1649,7 @@ fn match(self: *Host) !c_int {
     @memset(values, null);
     const top = c.lua_gettop(l);
     if (top >= 2 and c.lua_type(l, 2) != .nil) {
-        if (!fits(site.theorem, rule.concl, try self.termAt(2, "the goal"), values)) return 0;
+        if (!try fitsPart(self, rule, rule.concl, try self.termAt(2, "the goal"), values)) return 0;
     }
     var at: c_int = 3;
     while (at <= top) : (at += 2) {
@@ -1640,7 +1658,7 @@ fn match(self: *Host) !c_int {
             return self.wrong("{s} has no such premise: it has {d}", .{ name, rule.hyps.len });
         }
         if (at == top) return self.wrong("premise {d} of {s} is given no fact", .{ place, name });
-        if (!fits(site.theorem, rule.hyps[place - 1], try self.termAt(at + 1, "a fact"), values)) return 0;
+        if (!try fitsPart(self, rule, rule.hyps[place - 1], try self.termAt(at + 1, "a fact"), values)) return 0;
     }
     if (!try respectsBinding(self, rule, values)) return 0;
     c.lua_createtable(l, @intCast(rule.hyps.len), @intCast(values.len));
@@ -1652,6 +1670,17 @@ fn match(self: *Host) !c_int {
     }
     self.nameVariables(rule, values);
     return 1;
+}
+
+/// Whether `expr` fits `part`, the conclusion or a premise of `rule`. In what
+/// has the right sort the parts have theirs.
+fn fitsPart(self: *Host, rule: *const RuleDecl, part: TemplateExpr, expr: ExprId, values: []?ExprId) !bool {
+    const site = try self.theory();
+    const sort = switch (part) {
+        .binder => |place| rule.args[place].sort_name,
+        .app => |app| site.context.env.terms.items[app.term_id].ret_sort_name,
+    };
+    return std.mem.eql(u8, sort, try self.sortOf(expr)) and fits(site.theorem, part, expr, values);
 }
 
 /// `TheoremContext.matchTemplate` with holes: a variable keeps one only
@@ -1955,7 +1984,8 @@ fn pairs(self: *Host) !c_int {
 
 /// Lua's `setmetatable`, but for what shows when garbage is collected
 /// (`__mode`), what runs then, where no limit holds and errors are lost
-/// (`__gc`), and what runs after an error (`__close`).
+/// (`__gc`), and what runs after an error (`__close`). A script that adds
+/// `__mode` or `__close` to the metatable later is not stopped.
 fn setMetatable(self: *Host) !c_int {
     const l = self.lua;
     if (c.lua_type(l, 2) == .table) inline for (.{ "__gc", "__mode", "__close" }) |field| {
@@ -1990,7 +2020,7 @@ fn charged(comptime of: TableFunction) fn (*Host) anyerror!c_int {
                 .insert => if (c.lua_gettop(l) == 3) placesIn(integerAt(l, 2) orelse len, len) else 1,
                 .move => placesIn(integerAt(l, 2) orelse 1, integerAt(l, 3) orelse 0),
                 .remove => placesIn(integerAt(l, 2) orelse len, len),
-                .sort => @as(u64, @intCast(len)) * std.math.log2_int_ceil(u64, @intCast(@max(len, 2))),
+                .sort => @as(u64, @intCast(len)) *| std.math.log2_int_ceil(u64, @intCast(@max(len, 2))),
                 // Lua refuses at once what its stack cannot hold.
                 .unpack => @min(placesIn(integerAt(l, 2) orelse 1, integerAt(l, 3) orelse len), 1_000_000),
             };
@@ -2078,6 +2108,7 @@ fn formatted(self: *Host) !c_int {
 }
 
 fn toText(self: *Host) !c_int {
+    if (c.lua_gettop(self.lua) == 0) return self.wrong("tostring is given no value", .{});
     pushText(self.lua, 1);
     return 1;
 }

@@ -565,6 +565,10 @@ test "a call ends at its limit of work or of memory" {
         .{ .body = "local t = {} while true do table.insert(t, 1, 1) end", .stop = "work" },
         .{ .body = "table.move({}, 1, 1 << 62, 2)", .stop = "work" },
         .{ .body = "while true do table.unpack({}, 1, 1e5) end", .stop = "work" },
+        // Its length is 2^62.
+        .{ .body = "local t = {} for i = 62, 0, -1 do t[1 << i] = i end table.sort(t)", .stop = "work" },
+        .{ .body = "local s = \"x\" for i = 1, 20 do s = s .. s end while true do local f = call[s] end", .stop = "work" },
+        .{ .body = "local s = \"x\" for i = 1, 20 do s = s .. s end while true do try(goal, { [0] = s }) end", .stop = "work" },
     }) |case| {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena.deinit();
@@ -758,6 +762,36 @@ test "a rule's statement can be read, and what variables a term may mention" {
     , "t! [l1, #h]");
 }
 
+test "a table's length is no measure of the premises it has" {
+    try tactics.require("lua");
+    // Lua finds a length between these keys: the first gap ends the proof.
+    for ([_][]const u8{ "62", "26" }) |last| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const table = try std.fmt.allocPrint(arena.allocator(),
+            \\local p = {{ [0] = "an_i" }}
+            \\for i = {s}, 0, -1 do p[1 << i] = cited[1] end
+            \\
+        , .{last});
+        for ([_][]const u8{ "return p", "return try(goal, p)" }) |use| {
+            const diag = (try run(arena.allocator(), try std.mem.concat(arena.allocator(), u8, &.{ table, use }), "t! [l1]")).?;
+            try std.testing.expectEqual(error.TacticBroken, diag.err);
+            try std.testing.expect(std.mem.indexOf(u8, diag.detail.tactic_failure.reason.?, "a nil is no proof") != null);
+        }
+    }
+}
+
+test "a rule is matched with terms of its sorts" {
+    try tactics.require("lua");
+    try expectProof(
+        \\for _, t in next, { term.zero(), hole "nat" } do
+        \\  assert(match("mp", t) == nil and match("mp", nil, 2, t) == nil)
+        \\end
+        \\assert(match("mp", goal, 2, goal).a == goal)
+        \\return rule.an_i { cited[1], cited[2] }
+    , "t! [l1, #h]");
+}
+
 test "a hole in a goal fits any part of a rule" {
     try tactics.require("lua");
     try expectProof(
@@ -799,6 +833,7 @@ test "replace leaves what is bound alone, and does not capture" {
 
 test "the text functions" {
     try tactics.require("lua");
+    try expectBroken("tostring()", "t.lua:2: tostring is given no value");
     try expectProof(
         \\local s = "simp_add"
         \\assert(s:sub(1, 5) == "simp_" and s:sub(-3) == "add" and s:sub(3, 2) == "" and s:sub(0, 99) == s)
