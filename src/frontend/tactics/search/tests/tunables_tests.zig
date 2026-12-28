@@ -278,6 +278,7 @@ test "exact? miss detail reports pool coverage and suggests auto?" {
 
 const unsearched_mm0 =
     \\delimiter $ ( ) $;
+    \\--| @hole _wff
     \\provable sort wff;
     \\sort obj;
     \\term im: wff > wff > wff;
@@ -316,12 +317,12 @@ test "auto? says when a slot's goal holds a variable a definition hides" {
     defer arena.deinit();
 
     // The slot's goal is `P a y`, with the `y` that `every a` hides, and
-    // with an `exact?` beside it the line is not searched whole.
+    // with a hole in a binding the line is not searched whole.
     var counters = types.SearchCounters{};
     const detail = try unsearchedDetail(&arena,
         \\hidden
         \\------
-        \\l1: $ every a $ by all_with [exact?, auto?]
+        \\l1: $ every a $ by all_with (p := $ _wff $) [?, auto?]
     , &counters);
     try std.testing.expectEqual(@as(?types.CoreDeclined, .hidden_variable), counters.core_declined);
     try std.testing.expect(std.mem.indexOf(u8, detail, "nothing was searched") != null);
@@ -332,13 +333,13 @@ test "auto? says when it searched an open slot by one step only" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    // The slot's goal is `?a`, and with an `exact?` beside it the line is
-    // not searched whole.
+    // The slot's goal is `?a`, and with a hole in a binding the line is not
+    // searched whole.
     var counters = types.SearchCounters{};
     const detail = try unsearchedDetail(&arena,
         \\open
         \\----
-        \\l1: $ Q $ by mp [exact?, auto?]
+        \\l1: $ Q $ by mp (a := $ _wff $) [?, auto?]
     , &counters);
     try std.testing.expectEqual(@as(?types.CoreDeclined, null), counters.core_declined);
     try std.testing.expect(counters.open_slot_alone);

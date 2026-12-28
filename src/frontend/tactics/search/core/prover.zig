@@ -320,8 +320,10 @@ pub const Stats = struct {
 pub const Plan = union(enum) {
     /// An `auto?`: the search's to prove.
     hole,
-    /// A reference the line cites, and the canonical expression it states.
-    fact: struct { ref: ProofScript.Ref, expr: ExprId },
+    /// A reference the line cites, and the canonical expression it states;
+    /// null for a marker the search leaves as it is (`root.Outline.other`),
+    /// which closes its goal whatever that is.
+    fact: struct { ref: ProofScript.Ref, expr: ?ExprId },
     step: Planned,
 };
 
@@ -1930,8 +1932,14 @@ pub const Prover = struct {
                     .close = &expansion.close,
                     .path = goal.path,
                 };
-                expansion.against = .{ .fact = fact.expr };
-                expansion.target += 1;
+                if (fact.expr) |expr| {
+                    expansion.against = .{ .fact = expr };
+                    expansion.target += 1;
+                } else {
+                    // The goal as it stands: nothing of it is fixed here.
+                    expansion.against = .{ .fact = goal.expr };
+                    expansion.target = expansion.target_count;
+                }
                 return true;
             },
             .facts => {

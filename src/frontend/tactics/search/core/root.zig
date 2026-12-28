@@ -30,8 +30,8 @@
 //! A line that already says part of its proof, with an `auto?` where the
 //! rest should go, is searched to that outline (`Request.outline`): the
 //! goal is the line's, and the proof found is the line's whole
-//! application, the written parts kept and each `auto?` proved
-//! (`Prover` `Plan`).
+//! application, the written parts kept, other markers among them, and
+//! each `auto?` proved (`Prover` `Plan`).
 
 const std = @import("std");
 const ArenaAllocator = @import("../../../arena_allocator.zig").ArenaAllocator;
@@ -69,6 +69,9 @@ pub const Outline = union(enum) {
     hole,
     /// A reference the line cites.
     ref: ProofScript.Ref,
+    /// Another marker, a tactic call or an open goal: the slot is left to
+    /// it, whatever its goal comes to.
+    other: RuleApplication,
     step: struct {
         rule_id: u32,
         /// By rule binder: the value the line writes, an expression of
@@ -310,6 +313,7 @@ fn plan(
             const expr = refs_mod.sourceRefExpr(request.context, request.pool_theorem, ref) catch return null;
             return .{ .fact = .{ .ref = ref, .expr = (try canonicalOf(terms, expr)) orelse return null } };
         },
+        .other => |marker| return .{ .fact = .{ .ref = .{ .application = marker }, .expr = null } },
         .step => |step| {
             const entry = catalog.entryOf(step.rule_id) orelse return null;
             if (step.premises.len != entry.premises.len) return null;

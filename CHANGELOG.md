@@ -56,6 +56,11 @@ This file records notable user-facing changes to Aufbau. The project follows
   fixed only in part: `?f` becomes `?f1 ∧ q` once a line needs its right side
   to be `q`. Each open part gets a new name, the same one wherever the part
   occurs, or the name of the unknown it is known to equal.
+- `exact?` and `auto?` in a slot whose goal the rule leaves open search the
+  line whole also when it holds another marker, a tactic call or a `?`. They
+  searched the slot alone there, one step deep, with a guess for what the line
+  leaves open, and on a long line `exact?` could spend its whole budget on
+  proofs of the wrong statement.
 - `exact?` answers faster where many proofs fit: it checks those it offers,
   not every one it finds.
 - The compiler and the verifier no longer share an MM0 parser. The

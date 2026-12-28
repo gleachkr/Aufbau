@@ -424,7 +424,8 @@ fn inlineFragments(
     // `auto?` search the line whole instead, to the outline it already
     // gives, which holds what is unknown to what the line allows (a
     // context its conclusion splits, say), and the proof replaces the
-    // line's whole application.
+    // line's whole application, unless another marker stands in it
+    // (`lineFragments`).
     const open = if (site.inline_expectation) |expected| expected.has_placeholder else true;
     var path: std.ArrayListUnmanaged(usize) = .empty;
     const whole = searches and
@@ -487,7 +488,8 @@ fn inlineFragments(
 
 /// The proofs of the line of `site` as a whole, to the outline it gives
 /// with a hole at each of its markers like the site's, each to replace the
-/// line's whole application: `auto?`'s first, or every proof `exact?`
+/// line's whole application, or, when that holds another marker, what each
+/// puts in the site's slot: `auto?`'s first, or every proof `exact?`
 /// finds in one step at each hole whose marker is filled by more than a
 /// reference (`appendDirectRefs` offers those). False when the core does
 /// not search the line so.
@@ -528,11 +530,43 @@ fn lineFragments(
     // `exact?`'s hole is its own slot; `auto?`'s outline is the line's.
     if (mode == .auto) call.counters.line_searched = true;
     const into = if (mode == .auto) &found.fragments else &found.proposed;
+    const alone = holdsOther(site, site.line.application);
     for (proofs.applications) |application| {
-        if (mode == .exact and entry.fillerAt(application, site.path) == null) continue;
-        try into.append(site.work, .{ .by = .{ .application = application }, .whole_line = true });
+        const filler = entry.fillerAt(application, site.path);
+        if (mode == .exact and filler == null) continue;
+        try into.append(site.work, if (alone)
+            .{ .by = .{ .application = filler orelse continue } }
+        else
+            .{ .by = .{ .application = application }, .whole_line = true });
     }
     return true;
+}
+
+/// Whether `application` holds a marker unlike the site's, a tactic call or
+/// an open goal. The search leaves its slot to it, so what the proof takes
+/// for what the slots share is only one choice, which must not be written
+/// into the line: the proof goes in the site's slot alone.
+fn holdsOther(site: *const Site, application: RuleApplication) bool {
+    if (isOther(site, application.rule_name)) return true;
+    return for (application.refs) |ref| switch (ref) {
+        .application => |child| if (holdsOther(site, child)) break true,
+        .hyp, .line => {},
+    } else false;
+}
+
+/// Whether a reference of `application` holds a marker like the site's.
+fn holdsLike(site: *const Site, application: RuleApplication) bool {
+    return for (application.refs) |ref| switch (ref) {
+        .application => |child| {
+            if (std.mem.eql(u8, child.rule_name, site.marker.rule_name) or holdsLike(site, child)) break true;
+        },
+        .hyp, .line => {},
+    } else false;
+}
+
+fn isOther(site: *const Site, name: []const u8) bool {
+    if (std.mem.eql(u8, name, site.marker.rule_name)) return false;
+    return site.compiler.isMarker(name) or ProofScript.isOpenGoalRuleName(name);
 }
 
 /// Whether `application`, at `path` in the line of `site`, holds a marker
@@ -566,15 +600,16 @@ fn holdsOpenSlot(site: *Site, application: RuleApplication, path: *std.ArrayList
 
 /// What the line of `site` already says of its proof at `application`, on
 /// `site.work`: each rule it applies with the bindings it gives, each
-/// reference it cites, and a hole for each marker like the site's. Null
-/// when it holds another marker or an open goal, names no rule, or writes
-/// a binding that does not parse or has a hole of its own, which a search
-/// would be free to break.
+/// reference it cites, a hole for each marker like the site's, and any
+/// other marker as it is (`holdsOther`). Null when one like the site's
+/// stands inside another, which alone knows its goal, or the application
+/// names no rule, or writes a binding that does not parse or has a hole of
+/// its own, which a search would be free to break.
 fn lineOutline(site: *Site, application: RuleApplication) !?entry.Outline {
-    if (ProofScript.isSearchPlaceholderRuleName(application.rule_name)) {
-        return if (std.mem.eql(u8, application.rule_name, site.marker.rule_name)) .hole else null;
+    if (std.mem.eql(u8, application.rule_name, site.marker.rule_name)) return .hole;
+    if (isOther(site, application.rule_name)) {
+        return if (holdsLike(site, application)) null else .{ .other = application };
     }
-    if (ProofScript.isOpenGoalRuleName(application.rule_name)) return null;
     const context = site.context;
     const rule_id = context.env.getRuleId(application.rule_name) orelse return null;
     const bindings = parseBindings(

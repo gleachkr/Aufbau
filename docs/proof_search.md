@@ -380,11 +380,18 @@ the slot alone, or replaces the line's whole application, as `auto?`'s does.
 Each way to fill the slots, by its rules and references, is proposed once,
 though the steps around them may check with several choices of bindings.
 
-A line is searched whole only when its open slots all hold the same marker.
-With another marker or a `?` on the line, or a binding that has a hole, an
-`exact?` or `auto?` in a slot the rule leaves open is searched with the
-slot's own goal, one step deep. When you need generation there, lift the
-sub-goal onto its own top-level `auto?` line and reference it.
+Another marker on the line, a tactic call or a `?` is left as it is: the
+search takes its slot for proved, whatever its goal comes to. What it finds
+is then offered for its own slot alone, and only when it checks there with
+the line as written. What it took for a value the slots share is one choice
+among others, so it is not written into the line's own steps, where the
+other slot might need a different one.
+
+A line is not searched whole when a binding in it has a hole, or when the
+marker stands among another marker's references. There an `exact?` or
+`auto?` in a slot the rule leaves open is searched with the slot's own goal,
+one step deep. When you need generation there, lift the sub-goal onto its
+own top-level `auto?` line and reference it.
 
 One kind of slot takes a reference only, however the line is searched: a
 premise that an [`@abstract`](view_recover.md#abstract) rule reads its

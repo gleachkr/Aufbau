@@ -286,13 +286,35 @@ test "auto keeps the rules and bindings a line writes beside its open slots" {
     try expectOffered(suggestions.items, &.{"mp [weaken [r []], r []]"});
 }
 
-test "auto leaves an open slot to exact when its line holds another marker" {
-    // The other marker's slot is no hole of a search, so the line is not
-    // searched whole, which would prove it; and no one step proves the
-    // slot.
+test "auto searches an open slot with its line beside another marker or an open goal" {
+    // The other slot is left as it is, whatever its goal comes to, so the
+    // proof fills its own slot alone.
+    const wanted: []const []const u8 = &.{"spq [ps [p []]]"};
+    for ([_][]const u8{ "exact?", "exact? (budget: 2)", "?", "auto!" }) |other| {
+        const proof_src = try std.fmt.allocPrint(std.testing.allocator, "t\n----\nl1: $ Q $ by mp [auto?, {s}]", .{other});
+        defer std.testing.allocator.free(proof_src);
+        try expectOffers(shared_slots_mm0, proof_src, "auto?", .{ .generate = .{ .enabled = true } }, wanted);
+    }
+}
+
+test "a proof beside an open slot that needs the line to say more is not offered" {
+    // `?a` could be `P`, as `spq` has it, or `R`: nothing but a binding of
+    // `mp` would say so while the first slot is open, and that is the
+    // other slot's to say too.
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    var suggestions = try sharedSlotSuggestions(&arena, "mp [auto?, exact?]");
+    const proof_src = "t\n----\nl1: $ Q $ by mp [?, exact?]";
+    var suggestions = try suggestionsAtNeedle(&arena, shared_slots_mm0, proof_src, "exact?", .{});
+    defer suggestions.deinit();
+
+    try std.testing.expectEqual(@as(usize, 0), suggestions.items.len);
+}
+
+test "a marker inside another marker's references is not searched with its line" {
+    // Only the outer one could say what the inner one is to prove.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var suggestions = try sharedSlotSuggestions(&arena, "mp [exact? [auto?], p []]");
     defer suggestions.deinit();
 
     try std.testing.expectEqual(@as(usize, 0), suggestions.items.len);
@@ -309,6 +331,7 @@ const inherited_unknown_mm0 =
     \\term H (a: obj): wff;
     \\axiom cut (a: obj): $ G a $ > $ Q $;
     \\axiom both (a: obj): $ F a $ > $ H a $ > $ G a $;
+    \\axiom beside (a: obj): $ Q $ > $ G a $ > $ Q $;
     \\axiom fd: $ F d $;
     \\axiom hc: $ H c $;
     \\axiom hd: $ H d $;
@@ -324,6 +347,20 @@ test "auto and exact search a slot with its line when a step above leaves its go
         .generate = .{ .enabled = true },
     }, wanted);
     try expectOffers(inherited_unknown_mm0, "t\n---\nl1: $ Q $ by cut [both [fd [], exact?]]", "exact?", .{}, wanted);
+}
+
+test "exact proposes what the line has room for beside another marker" {
+    // As above: `hc` proves the slot alone, and is never tried.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u8{ "?", "auto?" }) |other| {
+        const proof_src = try std.fmt.allocPrint(arena.allocator(), "t\n---\nl1: $ Q $ by beside [{s}, both [fd [], exact?]]", .{other});
+        var counters = types.SearchCounters{};
+        var suggestions = try suggestionsAtNeedle(&arena, inherited_unknown_mm0, proof_src, "exact?", .{ .counters = &counters });
+        defer suggestions.deinit();
+        try expectOffered(suggestions.items, &.{"hd []"});
+        try std.testing.expectEqual(@as(usize, 1), counters.full_try_candidate_calls);
+    }
 }
 
 const hidden_slot_mm0 =
