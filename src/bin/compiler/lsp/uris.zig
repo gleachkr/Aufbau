@@ -101,6 +101,17 @@ pub fn pathToUri(
     );
 }
 
+/// `uri` as the server names the file, whatever characters the client
+/// escapes in it.
+pub fn documentUri(allocator: std.mem.Allocator, uri: []const u8) ![]const u8 {
+    const path = uriToPath(allocator, uri) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return try allocator.dupe(u8, uri),
+    };
+    defer allocator.free(path);
+    return try pathToUri(allocator, path);
+}
+
 pub fn siblingPathForProof(
     allocator: std.mem.Allocator,
     proof_path: []const u8,

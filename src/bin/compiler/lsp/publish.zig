@@ -315,6 +315,15 @@ pub fn forgetUnit(
     }
 }
 
+/// Has some root's analysis published for `uri`, a file besides its roots?
+pub fn isPublished(self: *Handler, uri: []const u8) bool {
+    var it = self.reports.valueIterator();
+    while (it.next()) |report| {
+        if (uriListContains(report.published, uri)) return true;
+    }
+    return false;
+}
+
 /// Is `uri` read by some root's analysis?
 pub fn isDependency(self: *Handler, uri: []const u8) bool {
     var it = self.reports.iterator();
@@ -374,15 +383,24 @@ fn publishDiagnostics(
     version: ?i32,
     diagnostics: []const types.Diagnostic,
 ) !void {
+    const shown = try arena.dupe(types.Diagnostic, diagnostics);
+    for (shown) |*diagnostic| {
+        const related = try arena.dupe(
+            types.DiagnosticRelatedInformation,
+            diagnostic.relatedInformation orelse continue,
+        );
+        for (related) |*info| info.location.uri = self.clientUri(info.location.uri);
+        diagnostic.relatedInformation = related;
+    }
     try self.transport.writeNotification(
         self.io,
         arena,
         "textDocument/publishDiagnostics",
         types.PublishDiagnosticsParams,
         .{
-            .uri = uri,
+            .uri = self.clientUri(uri),
             .version = version,
-            .diagnostics = diagnostics,
+            .diagnostics = shown,
         },
         .{ .emit_null_optional_fields = false },
     );

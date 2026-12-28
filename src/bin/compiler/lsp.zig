@@ -19,6 +19,7 @@ const Report = publish.Report;
 pub const DocumentKind = uri_names.DocumentKind;
 pub const uriToPath = uri_names.uriToPath;
 pub const pathToUri = uri_names.pathToUri;
+const documentUri = uri_names.documentUri;
 pub const siblingPathForProof = uri_names.siblingPathForProof;
 pub const siblingPathForMm0 = uri_names.siblingPathForMm0;
 pub const documentKind = uri_names.documentKind;
@@ -223,6 +224,7 @@ pub const Handler = struct {
     pub const storeReport = publish.storeReport;
     pub const forgetUnit = publish.forgetUnit;
     pub const isDependency = publish.isDependency;
+    pub const isPublished = publish.isPublished;
     pub const dependentRoots = publish.dependentRoots;
     pub const publishMessageDiagnostic = publish.publishMessageDiagnostic;
     pub const clearDiagnostics = publish.clearDiagnostics;
@@ -265,6 +267,7 @@ pub const Handler = struct {
         var it = self.docs.iterator();
         while (it.next()) |entry| {
             self.allocator.free(entry.key_ptr.*);
+            self.allocator.free(entry.value_ptr.client_uri);
             self.allocator.free(entry.value_ptr.text);
         }
         self.docs.deinit(self.allocator);
@@ -415,7 +418,9 @@ pub const Handler = struct {
         arena: std.mem.Allocator,
         params: types.DidChangeWatchedFilesParams,
     ) !void {
-        for (params.changes) |change| try self.analyzeReadersSoon(arena, change.uri);
+        for (params.changes) |change| {
+            try self.analyzeReadersSoon(arena, try documentUri(arena, change.uri));
+        }
     }
 
     pub fn shutdown(
@@ -437,14 +442,20 @@ pub const Handler = struct {
         arena: std.mem.Allocator,
         params: types.DidOpenTextDocumentParams,
     ) !void {
+        const uri = try documentUri(arena, params.textDocument.uri);
+        // What was published for the closed file was under the name it has
+        // here, which the client may not take for the document's.
+        if (!std.mem.eql(u8, uri, params.textDocument.uri) and self.isPublished(uri)) {
+            try self.clearDiagnostics(arena, uri, null);
+        }
         try self.putDocument(
             params.textDocument.uri,
             params.textDocument.text,
             params.textDocument.version,
         );
-        self.dropUnitsOf(arena, params.textDocument.uri);
-        try self.analyzeSoon(arena, params.textDocument.uri);
-        try self.analyzeDependentsSoon(arena, params.textDocument.uri);
+        self.dropUnitsOf(arena, uri);
+        try self.analyzeSoon(arena, uri);
+        try self.analyzeDependentsSoon(arena, uri);
     }
 
     pub fn @"textDocument/didChange"(
@@ -452,7 +463,8 @@ pub const Handler = struct {
         arena: std.mem.Allocator,
         params: types.DidChangeTextDocumentParams,
     ) !void {
-        const doc = self.docs.getPtr(params.textDocument.uri) orelse return;
+        const uri = try documentUri(arena, params.textDocument.uri);
+        const doc = self.docs.getPtr(uri) orelse return;
 
         var buffer = std.ArrayListUnmanaged(u8).empty;
         try buffer.appendSlice(arena, doc.text);
@@ -484,9 +496,9 @@ pub const Handler = struct {
         doc.text = new_text;
         doc.version = params.textDocument.version;
 
-        self.dropUnitsOf(arena, params.textDocument.uri);
-        try self.analyzeSoon(arena, params.textDocument.uri);
-        try self.analyzeDependentsSoon(arena, params.textDocument.uri);
+        self.dropUnitsOf(arena, uri);
+        try self.analyzeSoon(arena, uri);
+        try self.analyzeDependentsSoon(arena, uri);
     }
 
     pub fn @"textDocument/didClose"(
@@ -494,11 +506,11 @@ pub const Handler = struct {
         arena: std.mem.Allocator,
         params: types.DidCloseTextDocumentParams,
     ) !void {
-        const uri = params.textDocument.uri;
+        const uri = try documentUri(arena, params.textDocument.uri);
         self.dropUnitsOf(arena, uri);
         try self.dropPending(uri);
-        try self.removeDocument(uri);
         try self.clearDiagnostics(arena, uri, null);
+        self.removeDocument(uri);
         try self.forgetUnit(arena, uri);
 
         if (uriToPath(arena, uri)) |path| {
@@ -758,7 +770,7 @@ pub const Handler = struct {
             };
         }
         var changes: std.json.ArrayHashMap([]const types.TextEdit) = .{};
-        try changes.map.put(arena, uri.?, edits);
+        try changes.map.put(arena, self.clientUri(uri.?), edits);
         return .{
             .title = "Fill in available unknowns",
             .kind = .@"refactor.rewrite",
@@ -791,7 +803,8 @@ pub const Handler = struct {
             .newText = replacement,
         };
         var changes: std.json.ArrayHashMap([]const types.TextEdit) = .{};
-        try changes.map.put(arena, hit.file.uri, edits);
+        const client_uri = self.clientUri(hit.file.uri);
+        try changes.map.put(arena, client_uri, edits);
         return .{
             .title = title,
             .kind = kind,
@@ -809,7 +822,7 @@ pub const Handler = struct {
                     .end = .{ .line = at.line, .character = at.character + 1 },
                 };
                 const arguments = try arena.alloc(std.json.Value, 2);
-                arguments[0] = .{ .string = hit.file.uri };
+                arguments[0] = .{ .string = client_uri };
                 arguments[1] = try rangeValue(arena, selection);
                 break :blk .{
                     .title = "Go to the new open goal",
@@ -973,7 +986,7 @@ pub const Handler = struct {
         const symbols = try outlineSymbolsToLsp(
             arena,
             nav.unit.rangeLocator(),
-            params.textDocument.uri,
+            try documentUri(arena, params.textDocument.uri),
             nav.snapshot.outline(nav.document),
             self.offset_encoding,
         );
@@ -997,10 +1010,7 @@ pub const Handler = struct {
             nav.document,
             offset,
         ) orelse return null;
-        const location = nav.unit.rangeLocator().toLocation(
-            definition,
-            self.offset_encoding,
-        ) orelse return null;
+        const location = self.toLocation(nav, definition) orelse return null;
         return .{ .definition = .{ .location = location } };
     }
 
@@ -1021,10 +1031,7 @@ pub const Handler = struct {
             nav.document,
             offset,
         ) orelse return null;
-        const location = nav.unit.rangeLocator().toLocation(
-            implementation,
-            self.offset_encoding,
-        ) orelse return null;
+        const location = self.toLocation(nav, implementation) orelse return null;
         return .{ .definition = .{ .location = location } };
     }
 
@@ -1047,12 +1054,24 @@ pub const Handler = struct {
             offset,
             params.context.includeDeclaration,
         );
-        return try sourceRangesToLocations(
-            arena,
-            nav.unit.rangeLocator(),
-            ranges,
-            self.offset_encoding,
-        );
+        return try self.toLocations(arena, nav, ranges);
+    }
+
+    fn toLocation(self: *const Handler, nav: NavigationSnapshot, range: LspIndex.SourceRange) ?types.Location {
+        var location = nav.unit.rangeLocator().toLocation(range, self.offset_encoding) orelse return null;
+        location.uri = self.clientUri(location.uri);
+        return location;
+    }
+
+    fn toLocations(
+        self: *const Handler,
+        arena: std.mem.Allocator,
+        nav: NavigationSnapshot,
+        ranges: []const LspIndex.SourceRange,
+    ) ![]const types.Location {
+        const locations = try sourceRangesToLocations(arena, nav.unit.rangeLocator(), ranges, self.offset_encoding);
+        for (locations) |*location| location.uri = self.clientUri(location.uri);
+        return locations;
     }
 
     pub fn @"textDocument/documentHighlight"(
@@ -1162,12 +1181,7 @@ pub const Handler = struct {
         var by_uri: std.StringArrayHashMapUnmanaged(
             std.ArrayListUnmanaged(types.TextEdit),
         ) = .empty;
-        const locations = try sourceRangesToLocations(
-            arena,
-            nav.unit.rangeLocator(),
-            ranges,
-            self.offset_encoding,
-        );
+        const locations = try self.toLocations(arena, nav, ranges);
         for (locations) |location| {
             const entry = try by_uri.getOrPut(arena, location.uri);
             if (!entry.found_existing) entry.value_ptr.* = .empty;
@@ -1211,33 +1225,40 @@ pub const Handler = struct {
         _: lsp.JsonRPCMessage.Response,
     ) void {}
 
+    /// Keep the document the client calls `client_uri` as open.
     pub fn putDocument(
         self: *Handler,
-        uri: []const u8,
+        client_uri: []const u8,
         text: []const u8,
         version: i32,
     ) !void {
+        const uri = try documentUri(self.allocator, client_uri);
+        errdefer self.allocator.free(uri);
+        const new_uri = try self.allocator.dupe(u8, client_uri);
+        errdefer self.allocator.free(new_uri);
         const new_text = try self.allocator.dupe(u8, text);
         errdefer self.allocator.free(new_text);
 
-        const gop = try self.docs.getOrPut(self.allocator, uri);
-        if (gop.found_existing) {
-            self.allocator.free(gop.value_ptr.text);
-        } else {
-            errdefer _ = self.docs.remove(uri);
-            gop.key_ptr.* = try self.allocator.dupe(u8, uri);
-        }
-
-        gop.value_ptr.* = .{
+        try self.docs.ensureUnusedCapacity(self.allocator, 1);
+        self.removeDocument(uri);
+        self.docs.putAssumeCapacityNoClobber(uri, .{
+            .client_uri = new_uri,
             .text = new_text,
             .version = version,
-        };
+        });
     }
 
-    fn removeDocument(self: *Handler, uri: []const u8) !void {
+    fn removeDocument(self: *Handler, uri: []const u8) void {
         const entry = self.docs.fetchRemove(uri) orelse return;
         self.allocator.free(entry.key);
+        self.allocator.free(entry.value.client_uri);
         self.allocator.free(entry.value.text);
+    }
+
+    /// `uri`, a file's name here, as the client writes it when the file is
+    /// open. What the client is sent names files so.
+    pub fn clientUri(self: *const Handler, uri: []const u8) []const u8 {
+        return if (self.docs.getPtr(uri)) |doc| doc.client_uri else uri;
     }
 
     /// The holes of `block`, a proof of `nav`'s unit, by a check of it alone,
@@ -1276,8 +1297,9 @@ pub const Handler = struct {
     fn navigationSnapshotForUri(
         self: *Handler,
         arena: std.mem.Allocator,
-        uri: []const u8,
+        client_uri: []const u8,
     ) !?NavigationSnapshot {
+        const uri = try documentUri(arena, client_uri);
         if (try UnitRoots.of(arena, uri)) |roots| {
             if (try self.navigationSnapshotForRoot(uri, roots)) |nav| return nav;
         }

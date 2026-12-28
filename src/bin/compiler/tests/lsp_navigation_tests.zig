@@ -628,6 +628,44 @@ test "LSP proof unknown rule has hover but no definition" {
     try std.testing.expect(definition == null);
 }
 
+test "LSP knows a file by whatever name the client gives it" {
+    // The server itself writes `a+b`.
+    const lib_uri = "file:///tmp/a%2Bb/lib.mm0";
+    const mm0_uri = "file:///tmp/a%2Bb/main.mm0";
+    const proof_uri = "file:///tmp/a%2Bb/main.auf";
+    var session: Session = undefined;
+    session.init();
+    defer session.deinit();
+    const arena = session.arena();
+    try session.open(lib_uri, lsp_import_lib_text);
+    try session.open(mm0_uri, lsp_import_main_text);
+    try session.open(proof_uri, lsp_import_proof_text);
+    try std.testing.expect(session.transport.lastPublishedNone(proof_uri));
+
+    const location = try expectDefinitionLocation(
+        try session.handler.@"textDocument/definition"(arena, .{
+            .textDocument = .{ .uri = proof_uri },
+            .position = try testLastPosition(lsp_import_proof_text, "top_i"),
+        }),
+    );
+    try std.testing.expectEqualStrings(lib_uri, location.uri);
+    const edit = (try session.handler.@"textDocument/rename"(arena, .{
+        .textDocument = .{ .uri = proof_uri },
+        .position = try testLastPosition(lsp_import_proof_text, "top_i"),
+        .newName = "truth",
+    })) orelse return error.ExpectedRename;
+    try std.testing.expectEqual(1, renameEditsFor(edit, lib_uri).len);
+    const symbols = try session.handler.@"textDocument/documentSymbol"(arena, .{ .textDocument = .{ .uri = mm0_uri } });
+    try std.testing.expect(symbols.?.document_symbols.len != 0);
+
+    // The proof is checked with the text of the open library.
+    try session.change(lib_uri, 2, try std.mem.replaceOwned(u8, arena, lsp_import_lib_text, "top_i", "truth"));
+    try std.testing.expect(!session.transport.lastPublishedNone(proof_uri));
+    try session.close(proof_uri);
+    try std.testing.expect(session.transport.lastPublishedNone(proof_uri));
+    try std.testing.expect(!session.transport.containsMessage("a+b"));
+}
+
 fn openImportUnit(
     handler: *Handler,
     arena: std.mem.Allocator,

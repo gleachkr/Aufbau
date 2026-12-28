@@ -261,7 +261,7 @@ pub fn sourceRangesToLocations(
     locator: RangeLocator,
     ranges: []const LspIndex.SourceRange,
     encoding: lsp.offsets.Encoding,
-) ![]const types.Location {
+) ![]types.Location {
     var converter = RangeConverter{ .arena = arena, .encoding = encoding };
     var locations = std.ArrayListUnmanaged(types.Location).empty;
     for (ranges) |range| {

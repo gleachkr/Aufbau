@@ -80,6 +80,10 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 ### Fixed
 
+- The language server follows the unsaved text of a theory or a library also
+  when the editor escapes a character of its path in another way than the
+  server does, such as `+` or `(`. It used the file on disk, and reported some
+  files under two names.
 - A long file with many errors, or a proof whose check tries a lot, no longer
   gives messages that say only `<diagnostic string truncated>`. A very long
   term in a message is cut instead.

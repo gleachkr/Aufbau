@@ -21,6 +21,9 @@ const pathToUri = uris.pathToUri;
 const DiagnosticContext = protocol.DiagnosticContext;
 
 pub const OpenDocument = struct {
+    /// As the client writes it, for what it is sent. The documents are keyed
+    /// by the server's spelling (`uris.documentUri`).
+    client_uri: []const u8,
     text: []u8,
     version: i32,
 };
