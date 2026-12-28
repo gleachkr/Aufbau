@@ -192,6 +192,30 @@ function smokePageSource() {
       </script>
     </aufbau-proof>
 
+    <aufbau-proof id="live-theory" doc="live" debounce="0" lsp="off">
+      <script type="text/mm0">
+        provable sort wff;
+        term top: wff;
+        axiom top_i: $ top $;
+      </script>
+    </aufbau-proof>
+
+    <aufbau-proof id="live-tactics" doc="live" debounce="0">
+      <script type="text/lua">
+        tactic("easy", function(goal)
+          return rule.top_i()
+        end)
+      </script>
+    </aufbau-proof>
+
+    <aufbau-proof id="live-proof" doc="live" debounce="0">
+      <script type="text/auf">
+        lemma live: $ top $
+        ----
+        l1: $ top $ by easy!
+      </script>
+    </aufbau-proof>
+
     <aufbau-index theory="smoke-theory"></aufbau-index>
     <pre id="result">running</pre>
     <script type="module" src="/smoke.js"></script>
@@ -250,6 +274,42 @@ try {
     broken.statusState().text.startsWith("tactics error: "),
     "a broken script shows as " + broken.statusState().text,
   );
+
+  // A cell that edits its document's tactics: the proof after it follows the
+  // edits, and an error in the script shows in the cell.
+  const tactics = document.querySelector("#live-tactics");
+  const user = document.querySelector("#live-proof");
+  const states = () =>
+    tactics.statusState()?.kind + " " + user.statusState()?.kind;
+  const rewrite = (from, to) => {
+    const at = tactics._view.state.doc.toString().indexOf(from);
+    check(at >= 0, "the tactics cell does not hold " + from);
+    tactics._view.dispatch({
+      changes: { from: at, to: at + from.length, insert: to },
+    });
+  };
+  await waitFor(() => states() === "ok ok", "the tactics cell did not verify");
+  rewrite("rule.top_i()", 'fail "no luck"');
+  await waitFor(() => states() === "note err", "the proof kept the old tactic");
+  check(
+    user._compileDiags.some((d) => d.message.includes("no luck")),
+    "a failing tactic shows as " + JSON.stringify(user._compileDiags),
+  );
+  rewrite('fail "no luck"', "= 1");
+  await waitFor(
+    () => tactics.statusState()?.kind === "err",
+    "a broken script reported nothing in its cell",
+  );
+  const syntax = tactics._compileDiags[0];
+  check(
+    tactics._view.state.doc.lineAt(syntax?.from ?? 0).number === 2,
+    "the error in the script is at " + JSON.stringify(syntax),
+  );
+  rewrite("= 1", "rule.top_i()");
+  await waitFor(() => states() === "ok ok", "the repaired tactic did not verify");
+  const liveText = user._view.state.doc.toString();
+  const liveHover = await user.lspHover(liveText.indexOf("easy") + 1);
+  check(liveHover?.value, "no hover on a call of a tactic from a cell");
 
   // The language server sees the same chain: hovering the lemma's name in
   // the second cell resolves it across the cell boundary.

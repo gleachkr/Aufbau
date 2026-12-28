@@ -33,7 +33,9 @@
 // `doc=NAME` attribute form a single document, checked in page order.
 // An ```aufbau-theory doc=NAME``` block (no `id`) is an editable theory cell
 // contributing mm0 to that document; ```aufbau-proof doc=NAME``` cells add
-// declarations and proofs; ```aufbau-index doc=NAME``` renders a live
+// declarations and proofs; an ```aufbau-tactics doc=NAME``` cell is an
+// editable Lua script, whose tactics the cells after it can use (those before
+// it cannot); ```aufbau-index doc=NAME``` renders a live
 // statement index for the whole page.
 //
 // Info-string tokens after the language become element attributes:
@@ -154,6 +156,7 @@ function renderCell(indent, lang, infoRest, body) {
   const attrs = parseAttributes(infoRest);
   if (lang === "aufbau-theory") return renderTheory(attrs, body);
   if (lang === "aufbau-proof") return renderProof(attrs, body);
+  if (lang === "aufbau-tactics") return renderTactics(attrs, body);
   if (lang === "aufbau-listing") return renderListing(indent, attrs, body);
   if (lang === "aufbau-index") return renderIndex(attrs);
   // Unknown aufbau-* language: leave the source visible rather than drop it.
@@ -179,6 +182,17 @@ function renderTheory(attrs, body) {
     script("text/mm0", body),
     "</aufbau-theory>",
   ]);
+}
+
+// An editable Lua script. Unlike `oneBlock` this keeps the blank lines, which
+// set the functions of a script apart: a line that starts with `<script`
+// opens an HTML block that runs to `</script>`, blank lines and all.
+function renderTactics(attrs, body) {
+  return [
+    `<div class="aufbau-cell">\n${openTag("aufbau-proof", attrs)}`,
+    script("text/lua", body),
+    "</aufbau-proof>\n</div>",
+  ].join("\n\n");
 }
 
 // ```aufbau-index doc=hilbert``` → a live statement index for the document.
@@ -222,7 +236,7 @@ function splitProofBody(body) {
 
 function script(type, body) {
   // Script content is passed through verbatim — the browser reads it as raw
-  // text, and mm0/auf never contain the literal "</script". No HTML escaping,
+  // text, and mm0/auf/lua never contain the literal "</script". No HTML escaping,
   // or the editor would show &gt; instead of >.
   return `<script type="${type}">\n${trimBlank(body).join("\n")}\n</script>`;
 }

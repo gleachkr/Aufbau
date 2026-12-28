@@ -30,7 +30,9 @@
 //     nothing in the mm0) usable by every later cell. A theory cell has mm0
 //     content and no `.auf` at all: its editable body IS its mm0 file, so
 //     terms and axioms can be authored in place; with the `doc` grouping
-//     attribute a page needs no <aufbau-theory> element at all.
+//     attribute a page needs no <aufbau-theory> element at all. A tactics
+//     cell's body is a `cN.lua` beside its `cN.mm0`, so its tactics reach the
+//     cells after it, as a theory's script reaches those that import it.
 //   - An `import "x.mm0";` in the prelude or a cell, or an `include
 //     "x.auf";` in a proof, names a file the host fetches: relative to the
 //     page for inline sources and to the file's own URL for `src`-loaded
@@ -41,6 +43,7 @@ import {
   EditorView,
   keymap,
   highlightActiveLine,
+  lineNumbers,
   drawSelection,
   hoverTooltip,
   Decoration,
@@ -413,23 +416,27 @@ function severityOf(diag) {
   return "info";
 }
 
+// The files a cell may have, by extension.
+const CELL_SIDES = ["mm0", "lua", "auf"];
+
 // ---------------------------------------------------------------------------
 // Pure file assembly + routing (kept side-effect free so they can be
 // unit-tested).
 // ---------------------------------------------------------------------------
 
-// The virtual file pair of one cell: `mm0` is the cell's declaration fragment
-// behind an `import` of `previous` (the file that carries everything before
-// the cell), `auf` the proof text or null for a theory cell. `bodyByte` is
-// where the editable body starts in each file.
+// The virtual files of one cell, `{ side, text, bodyByte }` each: `mm0` is the
+// cell's declaration fragment behind an `import` of `previous` (the file that
+// carries everything before the cell), `lua` its tactics and `auf` its proof,
+// when it has them. `bodyByte` is where the cell's own text starts.
 function cellFiles(cell, previous) {
   const importLine = `import ${JSON.stringify(previous)};\n`;
-  const mm0 = importLine + cell.mm0Fragment();
-  const files = { mm0, mm0BodyByte: byteLen(importLine), auf: null, aufBodyByte: 0 };
-  if (!cell.isTheoryCell()) {
-    files.auf = cell.aufText();
-    files.aufBodyByte = cell.prefixBytes();
-  }
+  const files = [
+    { side: "mm0", text: importLine + cell.mm0Fragment(), bodyByte: byteLen(importLine) },
+  ];
+  const lua = cell.luaText();
+  if (lua != null) files.push({ side: "lua", text: lua, bodyByte: 0 });
+  const auf = cell.aufText();
+  if (auf != null) files.push({ side: "auf", text: auf, bodyByte: cell.prefixBytes() });
   return files;
 }
 
@@ -438,10 +445,10 @@ function cellFiles(cell, previous) {
 // the prelude or a fetched library, i.e. author errors). `proof` diagnostics
 // carry a `localByte` offset into that cell's editable body. `owner(file)`
 // gives `{ id, side, bodyByte }` for a file path — the cell, which of its
-// files (`mm0`/`auf`) this is, and where the editable body begins in it — or
-// null for a file no cell owns. A theory cell's mm0 diagnostics localize like
-// proof ones instead of becoming banners, since its body IS its mm0 file.
-function routeDiagnostics(diagnostics, { owner, mm0BodyOwned }) {
+// files (`mm0`/`lua`/`auf`) this is, and where the editable body begins in
+// it — or nothing for a file no cell owns. Diagnostics on the file the cell's
+// editor holds localize; those on its other files become banners.
+function routeDiagnostics(diagnostics, owner) {
   const perCell = new Map();
   const theory = [];
   const cellEntry = (id) => {
@@ -464,7 +471,7 @@ function routeDiagnostics(diagnostics, { owner, mm0BodyOwned }) {
       cellEntry(id).banner.push(d);
       continue;
     }
-    if (side === "auf" || mm0BodyOwned?.(id)) {
+    if (side === id.editedSide()) {
       const localByte = d.spanStart - bodyByte;
       const localEnd = (d.spanEnd ?? d.spanStart) - bodyByte;
       if (localEnd <= 0) {
@@ -660,9 +667,7 @@ class AufbauDocument {
   ownsPath(path) {
     if (path === this._preludePath || path === this._tacticsPath) return true;
     for (const cell of this.cells) {
-      if (path === `${cell._docPath}.mm0` || path === `${cell._docPath}.auf`) {
-        return true;
-      }
+      if (CELL_SIDES.some((side) => path === `${cell._docPath}.${side}`)) return true;
     }
     return false;
   }
@@ -748,11 +753,12 @@ class AufbauDocument {
           document.baseURI,
         ),
       );
-      if (!cell.isTheoryCell()) {
+      const auf = cell.aufText();
+      if (auf != null) {
         jobs.push(
           this._libraries.ensure(
             `${cell._docPath}.auf`,
-            cell.aufText(),
+            auf,
             "auf",
             cell.sourceUrl(),
           ),
@@ -763,7 +769,7 @@ class AufbauDocument {
   }
 
   // The document as a file table, in dependency order: the fetched
-  // libraries, the prelude, then each cell's pair with its `.mm0` importing
+  // libraries, the prelude, then each cell's files with its `.mm0` importing
   // the previous cell's (the prelude for the first). `root`/`proof` name the
   // last cell's files — compiling that root pulls in the whole chain.
   // `owners` maps each cell file to `{ id, side, bodyByte }`.
@@ -781,19 +787,15 @@ class AufbauDocument {
     let proof = null;
     for (const cell of cells) {
       const spec = previous.slice(previous.lastIndexOf("/") + 1);
-      const cellFile = cellFiles(cell, spec);
-      const mm0Path = `${cell._docPath}.mm0`;
-      files.push({ path: mm0Path, text: cellFile.mm0 });
-      owners.set(mm0Path, { id: cell, side: "mm0", bodyByte: cellFile.mm0BodyByte });
-      root = mm0Path;
+      root = `${cell._docPath}.mm0`;
       proof = null;
-      if (cellFile.auf != null) {
-        const aufPath = `${cell._docPath}.auf`;
-        files.push({ path: aufPath, text: cellFile.auf });
-        owners.set(aufPath, { id: cell, side: "auf", bodyByte: cellFile.aufBodyByte });
-        proof = aufPath;
+      for (const { side, text, bodyByte } of cellFiles(cell, spec)) {
+        const path = `${cell._docPath}.${side}`;
+        files.push({ path, text });
+        owners.set(path, { id: cell, side, bodyByte });
+        if (side === "auf") proof = path;
       }
-      previous = mm0Path;
+      previous = root;
     }
     return { files, root, proof, owners };
   }
@@ -827,9 +829,10 @@ class AufbauDocument {
 
     const meta = result.meta ?? {};
     const diagnostics = meta.diagnostics ?? [];
-    // No cell shows a script, so its errors say which line they are on.
+    // An error in a script no cell shows says which line it is on.
     for (const d of diagnostics) {
       if (d.source !== "script" || d.spanStart == null) continue;
+      if (table.owners.get(d.file)?.id.editedSide() === "lua") continue;
       const text = table.files.find((f) => f.path === d.file)?.text ?? "";
       const line = text.slice(0, byteToCharIndex(text, d.spanStart)).split("\n").length;
       d.message = `line ${line}: ${d.message}`;
@@ -842,10 +845,7 @@ class AufbauDocument {
       }
       return;
     }
-    const routed = routeDiagnostics(diagnostics, {
-      owner: (path) => table.owners.get(path) ?? null,
-      mm0BodyOwned: (id) => id.isTheoryCell(),
-    });
+    const routed = routeDiagnostics(diagnostics, (path) => table.owners.get(path));
 
     // Pretty-printed statement snapshots, keyed the way cells look them up
     // (defs live in the term namespace, everything else in the rule one).
@@ -875,8 +875,10 @@ class AufbauDocument {
   // changed), and return the request context — the cell's file uri plus the
   // line delta that maps its body-local positions into that file (the import
   // line of a theory cell's mm0, the header of a proof). Reassembled on every
-  // request (it's cheap) so hover/completion always see the live text.
+  // request (it's cheap) so hover/completion always see the live text. Null
+  // for a tactics cell: the server answers nothing about Lua.
   async lspContext(cell) {
+    if (cell.editedSide() === "lua") return null;
     const [rpc, theory] = await Promise.all([loadLspOnce(), this.theoryText()]);
     const cells = this.orderedCells().filter((c) => c.isReady());
     await this.ensureLibraries(cells, theory);
@@ -915,7 +917,7 @@ class AufbauDocument {
       });
     }
 
-    const own = cell.isTheoryCell() ? `${cell._docPath}.mm0` : `${cell._docPath}.auf`;
+    const own = `${cell._docPath}.${cell.editedSide()}`;
     const owner = table.owners.get(own);
     if (!owner) return null;
     const text = this._lsp.docs.get(own)?.text ?? "";
@@ -929,7 +931,8 @@ class AufbauDocument {
   // Forget a departed cell's files on the language server.
   _closeLspFiles(cell) {
     if (!this._lsp) return;
-    for (const path of [`${cell._docPath}.mm0`, `${cell._docPath}.auf`]) {
+    for (const side of CELL_SIDES) {
+      const path = `${cell._docPath}.${side}`;
       if (!this._lsp.docs.delete(path)) continue;
       loadLspOnce()
         .then((rpc) =>
@@ -1068,10 +1071,11 @@ class AufbauProof extends HTMLElement {
     if (this._booted) return;
     this._booted = true;
     this.attachShadow({ mode: "open" });
-    // Preserve the raw source for the static fallback before we build UI (a
-    // theory cell has no text/auf; its mm0 fragment is the content).
+    // Preserve the raw source for the static fallback before we build UI: the
+    // text the cell edits.
     this._rawProof =
       this.querySelector('script[type="text/auf"]')?.textContent ??
+      this.querySelector('script[type="text/lua"]')?.textContent ??
       this.querySelector('script[type="text/mm0"]')?.textContent;
     this._ready = false;
     this.boot().catch((err) => this.renderFallback(err));
@@ -1094,19 +1098,25 @@ class AufbauProof extends HTMLElement {
       inlineType: "text/auf",
       srcAttr: "src",
     });
-    // An mm0 fragment with no proof source makes this a theory cell: the
-    // fragment itself is what the editor holds and edits.
-    this._mm0Editable = proofText == null && this._mm0Fragment !== "";
-    if (proofText == null && !this._mm0Editable) {
-      throw new Error("no proof source (inline or src)");
+    this._lua = await readSource(this, {
+      inlineType: "text/lua",
+      srcAttr: "tactics",
+    });
+    // The editor holds the proof. Without one this is a tactics cell, which
+    // edits its script, or a theory cell, which edits its mm0 fragment.
+    if (proofText != null) this._side = "auf";
+    else if (this._lua != null) this._side = "lua";
+    else if (this._mm0Fragment !== "") this._side = "mm0";
+    else throw new Error("no proof source (inline or src)");
+    if (this._rawProof == null) {
+      this._rawProof = proofText ?? this._lua ?? this._mm0Fragment;
     }
-    if (this._rawProof == null) this._rawProof = proofText ?? this._mm0Fragment;
 
     let goal = null;
-    if (this._mm0Editable) {
+    if (this._side !== "auf") {
       this._prefix = "";
       this._prefixBytesValue = 0;
-      this._body = this._mm0Fragment;
+      this._body = this._lua ?? this._mm0Fragment;
     } else {
       const block = splitBlock(proofText);
       this._prefix = block ? `${block.header}\n${block.underline}\n` : "";
@@ -1149,14 +1159,19 @@ class AufbauProof extends HTMLElement {
   isReady() {
     return this._ready === true;
   }
-  isTheoryCell() {
-    return this._mm0Editable === true;
+  // Which of the cell's files the editor holds: "auf", "mm0" or "lua".
+  editedSide() {
+    return this._side;
+  }
+  bodyText() {
+    return this._view ? this._view.state.doc.toString() : this._body;
   }
   mm0Fragment() {
-    if (this._mm0Editable) {
-      return this._view ? this._view.state.doc.toString() : this._body;
-    }
-    return this._mm0Fragment ?? "";
+    return this._side === "mm0" ? this.bodyText() : this._mm0Fragment;
+  }
+  // The cell's tactics, or null.
+  luaText() {
+    return this._side === "lua" ? this.bodyText() : this._lua;
   }
   prefixBytes() {
     return this._prefixBytesValue ?? 0;
@@ -1164,10 +1179,9 @@ class AufbauProof extends HTMLElement {
   prefixText() {
     return this._prefix ?? "";
   }
+  // The cell's proof, or null.
   aufText() {
-    if (this._mm0Editable) return "";
-    const body = this._view ? this._view.state.doc.toString() : this._body;
-    return this._prefix + body;
+    return this._side === "auf" ? this._prefix + this.bodyText() : null;
   }
   // Where the proof text came from — what its `include`s resolve against.
   sourceUrl() {
@@ -1175,7 +1189,7 @@ class AufbauProof extends HTMLElement {
     return src ? new URL(src, document.baseURI).href : document.baseURI;
   }
   // The statements-snapshot key this cell owns (`rule:name` / `def:name`),
-  // or null for theory and full-file cells.
+  // or null for theory, tactics and full-file cells.
   statementKey() {
     return this._stmtKey ?? null;
   }
@@ -1296,6 +1310,8 @@ class AufbauProof extends HTMLElement {
           history(),
           drawSelection(),
           highlightActiveLine(),
+          // A failing call names the line of the script it stopped at.
+          this._side === "lua" ? lineNumbers() : [],
           lintGutter(),
           keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
           EditorView.lineWrapping,
@@ -1320,11 +1336,14 @@ class AufbauProof extends HTMLElement {
     let autocompleteMod = null;
     let lspOk = false;
     try {
-      [, autocompleteMod] = await Promise.all([
-        loadLspOnce(),
-        readonly ? null : import("@codemirror/autocomplete"),
-      ]);
-      lspOk = true;
+      // The server answers nothing about Lua.
+      if (this._side !== "lua") {
+        [, autocompleteMod] = await Promise.all([
+          loadLspOnce(),
+          readonly ? null : import("@codemirror/autocomplete"),
+        ]);
+        lspOk = true;
+      }
     } catch (err) {
       console.warn("[aufbau-proof] LSP interactions unavailable:", err);
     }
@@ -1342,9 +1361,9 @@ class AufbauProof extends HTMLElement {
         }),
       );
     }
-    // Code actions are proof-search suggestions; a theory cell's mm0 body
-    // has no search placeholders, so don't poll for them there.
-    if (lspOk && !readonly && !this._mm0Editable) {
+    // Code actions are proof-search suggestions; only a proof has search
+    // placeholders.
+    if (lspOk && !readonly && this._side === "auf") {
       exts.push(
         cellActionField,
         EditorView.updateListener.of((u) => {

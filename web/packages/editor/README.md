@@ -76,6 +76,17 @@ given inline:
 A cell that names its theory with `theory-src` has no place for a script: use
 an `<aufbau-theory>` for a theory that has one.
 
+To let the reader edit the tactics, give them a cell of their own. The cells
+after it in the same document can use them; those before it cannot:
+
+```html
+<aufbau-proof doc="example">
+  <script type="text/lua">
+    tactic("easy", function(goal) return rule.top_i() end)
+  </script>
+</aufbau-proof>
+```
+
 This package requires a browser DOM. It does not run under plain Node.
 
 ## Loading from a CDN

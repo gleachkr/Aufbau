@@ -4,9 +4,9 @@
 // Renders each chapter through preprocessor/aufbau-cells.mjs, lays each
 // document out the way the editor's coordinator does (standalone cells are
 // their own document; cells sharing a `doc`/`theory` attribute are combined,
-// as a chain of per-cell `cN.mm0`/`cN.auf` files each importing the previous
-// cell's, behind a `prelude.mm0`), and runs `abc compile` on the last cell's
-// file of each. A document left holding search placeholders goes through
+// as a chain of per-cell `cN.mm0`/`cN.lua`/`cN.auf` files each importing the
+// previous cell's, behind a `prelude.mm0`), and runs `abc compile` on the last
+// cell's file of each. A document left holding search placeholders goes through
 // `abc search --fill` first and the filled proof is compiled instead, so the
 // report says whether each search demo still finds its proof. Every MMB that
 // compiles is then checked by the verifier against the joined `.mm0`, so a
@@ -64,7 +64,7 @@ for (const file of readdirSync(srcDir).sort()) {
   // Only cells the preprocessor generated count — it wraps each in
   // <div class="aufbau-cell">. Literal <aufbau-*> tags in prose (e.g. inside
   // ```html fences on the embedding page) are documentation, not cells.
-  const documents = new Map(); // key -> [{mm0, auf}] cells in page order
+  const documents = new Map(); // key -> [{mm0, lua, auf}] cells in page order
   let standalone = 0;
   const wrapperRe = /^<div class="aufbau-cell">\n([\s\S]*?)\n<\/div>$/gm;
   const cellRe = /<(aufbau-proof|aufbau-theory)((?:\s+[-\w]+(?:="[^"]*")?)*)>([\s\S]*?)<\/\1>/g;
@@ -95,8 +95,8 @@ for (const file of readdirSync(srcDir).sort()) {
               : `cell${++standalone}`;
       const doc = documents.get(key) ?? [];
       documents.set(key, doc);
-      const cell = { mm0: null, auf: null };
-      const scriptRe = /<script type="text\/(mm0|auf)">\n([\s\S]*?)\n<\/script>/g;
+      const cell = { mm0: null, lua: null, auf: null };
+      const scriptRe = /<script type="text\/(mm0|lua|auf)">\n([\s\S]*?)\n<\/script>/g;
       let s;
       while ((s = scriptRe.exec(inner)) !== null) {
         cell[s[1]] = s[2];
@@ -123,6 +123,7 @@ for (const file of readdirSync(srcDir).sort()) {
         mm0Path,
         `import ${JSON.stringify(previous)};\n${cell.mm0 == null ? "" : cell.mm0 + "\n"}`,
       );
+      if (cell.lua != null) writeFileSync(join(dir, `${name}.lua`), cell.lua + "\n");
       aufPath = null;
       if (cell.auf != null) {
         aufPath = join(dir, `${name}.auf`);
