@@ -9,14 +9,8 @@ const acui = helpers.acui;
 const TemplateExpr = helpers.TemplateExpr;
 const ExprId = helpers.ExprId;
 const TheoremContext = helpers.TheoremContext;
-const CompilerContext = helpers.CompilerContext;
-const Check = helpers.Check;
-const DiagnosticSink = helpers.DiagnosticSink;
 const Goal = helpers.Goal;
-const Context = helpers.Context;
-const apply = helpers.apply;
 const fixtureFor = helpers.fixtureFor;
-const parseGoal = helpers.parseGoal;
 const readProofCase = helpers.readProofCase;
 const expectTimingCounter = helpers.expectTimingCounter;
 const ContextHarness = helpers.ContextHarness;
@@ -24,7 +18,6 @@ const auto_chain_mm0 = helpers.auto_chain_mm0;
 const auto_inline_mm0 = helpers.auto_inline_mm0;
 const suggestionsAtNeedle = search_helpers.suggestionsAtNeedle;
 const expectOffered = helpers.expectOffered;
-const ruleArgIndex = helpers.ruleArgIndex;
 
 fn autoChainSuggestions(
     arena: *std.heap.ArenaAllocator,

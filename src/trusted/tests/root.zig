@@ -2,7 +2,6 @@ const std = @import("std");
 const mm0 = @import("mm0");
 
 const Arg = mm0.Arg;
-const Compiler = mm0.Compiler;
 const Expr = mm0.Expr;
 const Header = mm0.Header;
 const MAGIC = mm0.MAGIC;
@@ -11,10 +10,8 @@ const Heap = mm0.Heap;
 /// compiler's, and that they agree.
 const ParserPair = mm0.ParserPair;
 const Mmb = mm0.Mmb;
-const DefOps = mm0.DefOps;
 const CrossChecker = mm0.CrossChecker;
 const Proof = mm0.Proof;
-const ProofScript = mm0.ProofScript;
 const Sort = mm0.Sort;
 const Stack = mm0.Stack;
 const Term = mm0.Term;

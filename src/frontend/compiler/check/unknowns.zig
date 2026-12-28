@@ -14,7 +14,6 @@ const ExprModule = @import("../../parsed_expr.zig");
 const Expr = ExprModule.Expr;
 const ExprId = @import("../../expr.zig").ExprId;
 const PlaceholderId = @import("../../expr.zig").PlaceholderId;
-const VarId = @import("../../expr.zig").VarId;
 const TheoremContext = @import("../../expr.zig").TheoremContext;
 const GlobalEnv = @import("../../env.zig").GlobalEnv;
 const MM0Parser = @import("../../parse_recovery.zig").MM0Parser;

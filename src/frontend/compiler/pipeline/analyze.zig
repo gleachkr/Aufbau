@@ -3,7 +3,6 @@ const ArenaAllocator = @import("../../arena_allocator.zig").ArenaAllocator;
 const AssertionStmt = @import("../../parse_recovery.zig").AssertionStmt;
 const SortStmt = @import("../../parse_recovery.zig").SortStmt;
 const TermStmt = @import("../../parse_recovery.zig").TermStmt;
-const MM0Parser = @import("../../parse_recovery.zig").MM0Parser;
 const MM0Stmt = @import("../../parse_recovery.zig").MM0Stmt;
 const ProofScript = @import("../../proof_script.zig");
 const ProofScriptParser = ProofScript.Parser;

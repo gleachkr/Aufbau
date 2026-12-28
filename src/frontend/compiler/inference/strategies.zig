@@ -6,7 +6,6 @@ const GlobalEnv = @import("../../env.zig").GlobalEnv;
 const RuleDecl = @import("../../env.zig").RuleDecl;
 const DefOps = @import("../../def_ops.zig");
 const AssertionStmt = @import("../../parse_recovery.zig").AssertionStmt;
-const Expr = @import("../../parsed_expr.zig").Expr;
 const SurfaceExpr = @import("../../surface_expr.zig");
 const RewriteRegistry = @import("../../rewrite_registry.zig").RewriteRegistry;
 const ResolvedStructuralCombiner =

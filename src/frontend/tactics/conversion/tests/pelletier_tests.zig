@@ -8,7 +8,6 @@
 
 const helpers = @import("../../../tactic/tests/helpers.zig");
 const std = helpers.std;
-const types = helpers.types;
 const conversionSuggestions = helpers.conversionSuggestions;
 const expectConversionCompiles = helpers.expectConversionCompiles;
 

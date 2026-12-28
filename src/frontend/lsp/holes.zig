@@ -4,7 +4,6 @@ const std = @import("std");
 const Analyze = @import("../compiler/pipeline/analyze.zig");
 const ArenaAllocator = @import("../arena_allocator.zig").ArenaAllocator;
 const Context = @import("../compiler/context.zig");
-const DiagnosticSink = @import("../compiler/diagnostic_sink.zig").DiagnosticSink;
 const KnownBodies = @import("../proof_script.zig").KnownBodies;
 const ProofBlock = @import("../proof_script.zig").ProofBlock;
 const Registry = @import("../tactic/api.zig").Registry;
@@ -12,7 +11,6 @@ const Span = @import("../proof_script.zig").Span;
 const markdown = @import("markdown.zig");
 const HoverResult = @import("types.zig").HoverResult;
 
-const CompilerContext = Context.CompilerContext;
 const HoleInferenceSink = Context.HoleInferenceSink;
 
 /// What is to be written over a holey line's assertion.

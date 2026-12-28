@@ -22,7 +22,6 @@ const TemplateExpr = @import("../../rules.zig").TemplateExpr;
 const GlobalEnv = @import("../../env.zig").GlobalEnv;
 const ArgInfo = @import("../../parse_recovery.zig").ArgInfo;
 const Context = types.Context;
-const NameExprMap = types.NameExprMap;
 const lowering = @import("./lowerer.zig");
 const ConversionRules = @import("./rules.zig").ConversionRules;
 const ConversionRule = @import("./rules.zig").ConversionRule;

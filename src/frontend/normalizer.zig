@@ -7,8 +7,6 @@ const GlobalEnv = @import("./env.zig").GlobalEnv;
 const RewriteRegistry = @import("./rewrite_registry.zig").RewriteRegistry;
 const ResolvedRelation =
     @import("./rewrite_registry.zig").ResolvedRelation;
-const ResolvedStructuralCombiner =
-    @import("./rewrite_registry.zig").ResolvedStructuralCombiner;
 const DiagScratch = @import("./diag_scratch.zig");
 const DebugConfig = @import("./debug.zig").DebugConfig;
 const DefOps = @import("./def_ops.zig");
@@ -20,7 +18,6 @@ const Support = @import("./normalizer/support.zig");
 const Core = @import("./normalizer/core.zig");
 const CommonTarget = @import("./normalizer/common_target.zig");
 const ProofEmit = @import("./normalizer/proof_emit.zig");
-const AcuiNormalize = @import("./normalizer/acui/normalize.zig");
 const AcuiRearrange = @import("./normalizer/acui/rearrange.zig");
 
 pub const NormalizeResult = Types.NormalizeResult;

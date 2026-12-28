@@ -2,7 +2,6 @@ const std = @import("std");
 const lsp = @import("lsp");
 const mm0 = @import("mm0");
 const lsp_server = @import("../lsp.zig");
-const Handler = lsp_server.Handler;
 const pathToUri = lsp_server.pathToUri;
 const Input = @import("../lsp_input.zig").Input;
 const queued_hole_value = "```mm0\n$ top $\n```";

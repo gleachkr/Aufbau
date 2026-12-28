@@ -1,7 +1,6 @@
 const std = @import("std");
 const ExprId = @import("../expr.zig").ExprId;
 const TemplateExpr = @import("../rules.zig").TemplateExpr;
-const DefOps = @import("../def_ops.zig");
 const BranchStateOps = @import("./branch_state.zig");
 const SemanticCompare = @import("./semantic_compare.zig");
 const StructuralFragmentMatcher =

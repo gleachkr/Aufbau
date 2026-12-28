@@ -29,7 +29,6 @@ const pathToUri = uri_names.pathToUri;
 const siblingPathForMm0 = uri_names.siblingPathForMm0;
 const siblingPathForProof = uri_names.siblingPathForProof;
 const uriToPath = uri_names.uriToPath;
-const zeroRange = protocol.zeroRange;
 const publish = @import("./publish.zig");
 
 /// `Diagnostic.code` on everything `searchStatusDiagnostics` builds. These are

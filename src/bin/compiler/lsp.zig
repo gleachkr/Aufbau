@@ -25,12 +25,9 @@ pub const siblingPathForMm0 = uri_names.siblingPathForMm0;
 pub const documentKind = uri_names.documentKind;
 const UnitRoots = uri_names.UnitRoots;
 const OpenDocument = unit_mod.OpenDocument;
-const Unit = unit_mod.Unit;
 const UnitSide = unit_mod.UnitSide;
 const UnitState = unit_state.UnitState;
 const NavigationSnapshot = unit_state.NavigationSnapshot;
-const PlaceholderOutcome = unit_state.PlaceholderOutcome;
-const outcomeForPlaceholder = unit_state.outcomeForPlaceholder;
 const ArenaAllocator = mm0.ArenaAllocator;
 
 const types = lsp.types.flat;
@@ -38,16 +35,12 @@ const LspIndex = mm0.Frontend.LspIndex;
 const HoleInferenceSink = mm0.CompilerSupport.Context.HoleInferenceSink;
 const Search = mm0.CompilerSupport.Search;
 const Unpack = mm0.CompilerSupport.Unpack;
-const Imports = mm0.Imports;
 const ProofBlock = mm0.ProofScript.ProofBlock;
 const protocol = @import("./lsp/protocol.zig");
-const DiagnosticContext = protocol.DiagnosticContext;
-const LocatedDiagnostic = protocol.LocatedDiagnostic;
 const LSP_SERVER_NAME = protocol.SERVER_NAME;
 /// The command an open-goal action runs after its edit: select the first
 /// open goal `?` it added (arguments: the document uri and the range).
 const show_open_goal_command = "aufbau.showOpenGoal";
-const zeroRange = protocol.zeroRange;
 const highlightsToLsp = protocol.highlightsToLsp;
 const sourceRangesToLocations = protocol.sourceRangesToLocations;
 const completionsToLsp = protocol.completionsToLsp;

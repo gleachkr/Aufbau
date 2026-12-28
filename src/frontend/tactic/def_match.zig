@@ -8,7 +8,6 @@ const Context = types.Context;
 const acui = @import("./acui.zig");
 const semantic = @import("./semantic.zig");
 const bag = @import("./bag.zig");
-const Canonicalizer = @import("../normalizer.zig").Canonicalizer;
 
 const isRigidHead = semantic.isRigidHead;
 

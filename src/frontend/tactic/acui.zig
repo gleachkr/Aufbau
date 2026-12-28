@@ -7,7 +7,6 @@ const templateHasUnboundBinder =
     @import("../rules.zig").templateHasUnboundBinder;
 const Context = types.Context;
 const semantic = @import("./semantic.zig");
-const isRigidHead = semantic.isRigidHead;
 const bag = @import("./bag.zig");
 
 const AcuiMember = struct {

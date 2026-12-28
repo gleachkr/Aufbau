@@ -1,7 +1,4 @@
 const types = @import("./types.zig");
-const ExprId = @import("../expr.zig").ExprId;
-const TheoremContext = @import("../expr.zig").TheoremContext;
-const TemplateExpr = @import("../rules.zig").TemplateExpr;
 const Context = types.Context;
 const head_class = @import("../head_class.zig");
 pub const HeadClass = head_class.HeadClass;

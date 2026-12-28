@@ -3,7 +3,6 @@ const DefOps = @import("../../def_ops.zig");
 const Fixtures = @import("./fixtures.zig");
 const ExprId = @import("../../expr.zig").ExprId;
 const Context = DefOps.Context;
-const Testing = DefOps.Testing;
 const AcuiExposureFixture = Fixtures.AcuiExposureFixture;
 const WrappedAcuiDefFixture = Fixtures.WrappedAcuiDefFixture;
 const QuantifiedAcuiDefFixture = Fixtures.QuantifiedAcuiDefFixture;

@@ -10,7 +10,6 @@ const AssertionStmt = ParseRecovery.AssertionStmt;
 const MM0Parser = ParseRecovery.MM0Parser;
 const Expr = @import("../parsed_expr.zig").Expr;
 const ProofScript = @import("../proof_script.zig");
-const RuleApplication = ProofScript.RuleApplication;
 pub const Span = ProofScript.Span;
 const RewriteRegistry = @import("../rewrite_registry.zig").RewriteRegistry;
 const Universals = @import("./universals.zig").Universals;

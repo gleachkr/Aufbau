@@ -11,10 +11,8 @@ const ViewTrace = @import("../../view_trace.zig");
 const text_util = @import("../../text_util.zig");
 const CompilerDiag = @import("../../diag.zig");
 const CompilerContext = @import("../context.zig").CompilerContext;
-const DebugConfig = @import("../../debug.zig").DebugConfig;
 const DebugTrace = @import("../../debug.zig");
 
-const ExprInfo = BindingValidation.ExprInfo;
 pub const DepViolationDetail = CompilerDiag.DepViolationDiagnosticDetail;
 
 /// Report the first value in `bindings`, a slice of `ExprId` or `?ExprId`, that

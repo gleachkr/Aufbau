@@ -7,7 +7,6 @@ const ArgInfo = @import("../../parse_recovery.zig").ArgInfo;
 const SurfaceExpr = @import("../../surface_expr.zig");
 const TheoryStateModule = @import("../theory_state.zig");
 const TheoryState = TheoryStateModule.TheoryState;
-const CompilerContext = @import("../context.zig").CompilerContext;
 const CompilerVars = @import("../vars.zig");
 const Containers = @import("../../containers.zig");
 const Metadata = @import("../metadata.zig");

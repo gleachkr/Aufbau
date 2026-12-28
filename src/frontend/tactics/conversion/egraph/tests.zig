@@ -11,7 +11,6 @@ const ENode = egraph.ENode;
 const EClassId = egraph.EClassId;
 const LeafId = egraph.LeafId;
 const Rule = egraph.Rule;
-const Justification = egraph.Justification;
 const SaturateOutcome = egraph.SaturateOutcome;
 const SaturateOptions = egraph.SaturateOptions;
 const Term = egraph.Term;

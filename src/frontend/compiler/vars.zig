@@ -1,6 +1,5 @@
 const std = @import("std");
 const TheoremContext = @import("../expr.zig").TheoremContext;
-const ExprId = @import("../expr.zig").ExprId;
 const Expr = @import("../parsed_expr.zig").Expr;
 const MM0Parser = @import("../parse_recovery.zig").MM0Parser;
 const MathReader = @import("../parse_recovery.zig").MathReader;

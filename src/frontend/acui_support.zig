@@ -1,7 +1,6 @@
 const std = @import("std");
 const ArenaAllocator = @import("./arena_allocator.zig").ArenaAllocator;
 const ExprId = @import("./expr.zig").ExprId;
-const ExprNode = @import("./expr.zig").ExprNode;
 const TheoremContext = @import("./expr.zig").TheoremContext;
 const GlobalEnv = @import("./env.zig").GlobalEnv;
 const RewriteRegistry = @import("./rewrite_registry.zig").RewriteRegistry;

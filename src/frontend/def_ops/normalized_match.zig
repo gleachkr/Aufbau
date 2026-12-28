@@ -3,7 +3,6 @@ const ExprId = @import("../expr.zig").ExprId;
 const ExprNode = @import("../expr.zig").ExprNode;
 const TheoremContext = @import("../expr.zig").TheoremContext;
 const TemplateExpr = @import("../rules.zig").TemplateExpr;
-const GlobalEnv = @import("../env.zig").GlobalEnv;
 const ArgInfo = @import("../parse_recovery.zig").ArgInfo;
 const MirrorSupport = @import("./mirror_support.zig");
 const Types = @import("./types.zig");

@@ -28,7 +28,6 @@ const Ref = ProofScript.Ref;
 const Span = ProofScript.Span;
 const CompilerDiag = @import("../diag.zig");
 const Check = @import("../compiler/check.zig");
-const CheckedIr = @import("../checked_ir.zig");
 const Holes = @import("../compiler/holes.zig");
 const OpenGoals = @import("../compiler/check/open_goals.zig");
 const CompilerContext = @import("../compiler/context.zig").CompilerContext;

@@ -2,7 +2,6 @@ const std = @import("std");
 const ArenaAllocator = @import("./arena_allocator.zig").ArenaAllocator;
 const GlobalEnv = @import("./env.zig").GlobalEnv;
 const RuleDecl = @import("./env.zig").RuleDecl;
-const Expr = @import("./parsed_expr.zig").Expr;
 const TemplateExpr = @import("./rules.zig").TemplateExpr;
 const ExprModule = @import("./expr.zig");
 const ExprId = @import("./expr.zig").ExprId;
@@ -32,10 +31,8 @@ const StructuralItems = @import("./inference_solver/items.zig");
 const types = @import("./inference_solver/types.zig");
 const BinderSpace = types.BinderSpace;
 const MatchConstraint = types.MatchConstraint;
-const StructuralJointObligation = types.StructuralJointObligation;
 const BranchState = types.BranchState;
 
-const SolutionPreference = Ambiguity.SolutionPreference;
 pub const AmbiguityReport = Ambiguity.AmbiguityReport;
 
 const ConclusionConstraint = union(enum) {

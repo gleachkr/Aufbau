@@ -2,14 +2,8 @@ const std = @import("std");
 const mm0 = @import("../lib.zig");
 
 const Compiler = mm0.Compiler;
-const FrontendEnv = mm0.Frontend.Env;
-const FrontendExpr = mm0.Frontend.Expr;
-const Expr = mm0.Expr;
-const CompilerInference = mm0.CompilerSupport.Inference;
-const MM0Parser = mm0.MM0Parser;
 const Mmb = mm0.Mmb;
 const Proof = mm0.Proof;
-const ProofScript = mm0.ProofScript;
 
 const NoopChecker = struct {
     pub fn checkSort(_: @This(), _: u32, _: mm0.Sort) !void {}

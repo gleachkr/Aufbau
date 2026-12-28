@@ -20,7 +20,6 @@ const SourceSpan = source.SourceSpan;
 const StatementIterator = source.StatementIterator;
 const MathTokenCursor = source.MathTokenCursor;
 const statementHeader = source.statementHeader;
-const firstMathStringIn = source.firstMathStringIn;
 const isMathWhitespace = source.isMathWhitespace;
 const startsLineComment = source.startsLineComment;
 const isIdentChar = source.isIdentChar;

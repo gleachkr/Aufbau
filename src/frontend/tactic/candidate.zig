@@ -7,7 +7,6 @@ const RuleApplication = ProofScript.RuleApplication;
 const CompilerContext = @import("../compiler/context.zig").CompilerContext;
 const CheckedIr = @import("../checked_ir.zig");
 const CheckedLine = CheckedIr.CheckedLine;
-const CheckedLines = CheckedIr.CheckedLines;
 const Check = @import("../compiler/check.zig");
 const Goal = types.Goal;
 const Context = types.Context;

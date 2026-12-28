@@ -4,7 +4,6 @@ const TheoremContext = @import("../../expr.zig").TheoremContext;
 const GlobalEnv = @import("../../env.zig").GlobalEnv;
 const RewriteRegistry = @import("../../rewrite_registry.zig").RewriteRegistry;
 const RuleDecl = @import("../../env.zig").RuleDecl;
-const TemplateExpr = @import("../../rules.zig").TemplateExpr;
 const DefOps = @import("../../def_ops.zig");
 const AssertionStmt = @import("../../parse_recovery.zig").AssertionStmt;
 const UnifyReplay = @import("../../../trusted/unify_replay.zig");

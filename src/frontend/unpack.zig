@@ -23,13 +23,10 @@ const ArenaAllocator = @import("./arena_allocator.zig").ArenaAllocator;
 const ProofScript = @import("./proof_script.zig");
 const Context = @import("./compiler/context.zig");
 const Analyze = @import("./compiler/pipeline/analyze.zig");
-const DiagnosticSink = @import("./compiler/diagnostic_sink.zig").DiagnosticSink;
 
-const CompilerContext = Context.CompilerContext;
 const TacticRegistry = Context.TacticRegistry;
 const InlineConclusionSink = Context.InlineConclusionSink;
 const Span = ProofScript.Span;
-const Ref = ProofScript.Ref;
 const RuleApplication = ProofScript.RuleApplication;
 const ProofLine = ProofScript.ProofLine;
 const ProofBlock = ProofScript.ProofBlock;

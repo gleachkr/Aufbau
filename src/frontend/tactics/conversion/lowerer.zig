@@ -13,7 +13,6 @@
 const std = @import("std");
 const egraph = @import("./egraph.zig");
 const types = @import("../../tactic/types.zig");
-const Refs = @import("../../tactic/refs.zig");
 const ProofScript = @import("../../proof_script.zig");
 const Ref = ProofScript.Ref;
 const tactic = @import("../../tactic/api.zig");

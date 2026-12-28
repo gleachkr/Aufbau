@@ -17,7 +17,6 @@ const UnifyReplay = @import("./unify_replay.zig");
 
 const Expr = @import("./expressions.zig").Expr;
 const Arg = @import("./args.zig").Arg;
-const HEAP_SIZE = @import("./constants.zig").HEAP_SIZE;
 const ARENA_SIZE = @import("./constants.zig").ARENA_SIZE;
 /// How many admitted statements are remembered by index for reporting.
 const max_sorry_report = 64;
