@@ -3,7 +3,7 @@
 This file records notable user-facing changes to Aufbau. The project follows
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.0.23] - 2026-12-28
 
 ### Added
 
@@ -26,13 +26,14 @@ This file records notable user-facing changes to Aufbau. The project follows
   read what the theory's rules state and how they are annotated, look up rules
   and facts, and try a proof, other tactics included, and go on when it does
   not hold. An annotation of its own, such as `--| @simp`, it declares with
-  `annotations "simp"` and reads with `annotation(rule, "simp")`. What a call may do is limited (`work:`, in
-  millions of Lua instructions, and `budget:`, in seconds, for all it tries),
-  so a script that never ends does not stop the editor. An error in a script is
-  reported with its line and the calls that led to it, and one in the proof it
-  returns with the line of that proof. What a tactic prints is shown when it
-  fails, or always with `abc --debug tactics`. After an edit the editor runs
-  again only the tactic calls, `auto!` among them, that the edit affects.
+  `annotations "simp"` and reads with `annotation(rule, "simp")`. What a call
+  may do is limited (`work:`, in millions of Lua instructions, and `budget:`,
+  in seconds, for all it tries), so a script that never ends does not stop the
+  editor. An error in a script is reported with its line and the calls that led
+  to it, and one in the proof it returns with the line of that proof. What a
+  tactic prints is shown when it fails, or always with `abc --debug tactics`.
+  After an edit the editor runs again only the tactic calls, `auto!` among
+  them, that the edit affects.
 
 ### Changed
 
@@ -68,14 +69,14 @@ This file records notable user-facing changes to Aufbau. The project follows
 - The compiler and the verifier no longer share an MM0 parser. The
   verifier's is two fifths smaller, with only what checking a file against
   its proof needs, and the compiler's reads what a proof repeats once.
-- Compiled proofs are smaller, the Lean0 library's by 14%. A context joined
+- Compiled proofs are smaller, the Lean0 library's by 13%. A context joined
   to a copy of itself is merged in one step rather than member by member,
   each use of a statement refers to its first proof even where a later proof
   goes through that one, and the index writes each name, and each list of
   names, once.
-- The npm packages' wasm files are about a fifth of their size or less: they no
-  longer carry debug information. `compiler.wasm` goes from 16.5 to 3.8 MB,
-  `lsp.wasm` from 20.2 to 4.7 MB and `verifier.wasm` from 1.3 to 0.1 MB.
+- The npm packages' wasm files are about a quarter of their size or less: they
+  no longer carry debug information. `compiler.wasm` goes from 16.5 to 4.0 MB,
+  `lsp.wasm` from 20.2 to 5.0 MB and `verifier.wasm` from 1.3 to 0.1 MB.
   Stack traces still name functions.
 
 ### Fixed
@@ -101,7 +102,9 @@ This file records notable user-facing changes to Aufbau. The project follows
   disk while no editor has it open, in editors that report such changes. Only
   the next edit of a proof showed it before.
 - In the editor component, the cells of an `<aufbau-theory>` that has left
-  the page still resolve the imports of its theory.
+  the page still resolve the imports of its theory. And a web page that a host
+  sends for a file it does not have counts as no file. It was read as the
+  `.auf` of an imported theory.
 - `exact?`, `auto?` and `ref?` offer only proofs that check in the whole
   proof when their line has a hole. They could offer one that gave a named
   unknown two values on one line or in explicit bindings, or one of another
@@ -3261,6 +3264,7 @@ This file records notable user-facing changes to Aufbau. The project follows
 
 See the [0.0.1 release notes](RELEASE_NOTES.md) for further details.
 
+[0.0.23]: https://github.com/gleachkr/Aufbau/compare/v0.0.22...v0.0.23
 [0.0.22]: https://github.com/gleachkr/Aufbau/compare/v0.0.21...v0.0.22
 [0.0.21]: https://github.com/gleachkr/Aufbau/compare/v0.0.20...v0.0.21
 [0.0.20]: https://github.com/gleachkr/Aufbau/compare/v0.0.19...v0.0.20

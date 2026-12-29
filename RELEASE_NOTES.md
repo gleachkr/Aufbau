@@ -1,3 +1,108 @@
+# Aufbau 0.0.23
+
+Aufbau 0.0.23 adds support for tactic execution during compilation. A search 
+with an `!`, for example `auto!`, can be compiled; the compiler runs it and 
+checks what it finds. A theory can also define tactics of its own, in Lua. 
+Also, large developments compile more than twice as fast, and the npm packages 
+are about a quarter of their size.
+
+## Highlights
+
+### Tactic calls
+
+Written with a `!`, a tactic is run by the compiler: `auto!`, `exact!`,
+`ref!` and `conversion!` go wherever their `?` forms go, on a line or in a
+reference slot (`mp [#1, auto!]`), and take the same parameters. The line
+is checked with the proof the tactic finds, as if you had written it. A
+call that doesn't find a proof returns an error, which gives its goal and says 
+how the search ended. After an edit, the editor reruns only the calls that the
+edit affects.
+
+### Tactics in Lua
+
+A theory `x.mm0` can define tactics of its own in a file `x.lua` beside
+it. Its proofs, and those of every theory that imports it, use them like
+the built-in ones: `rw! [l1]` in a proof, or `rw?` in the editor for a
+suggestion.
+
+```lua
+tactic("weaken", function(goal, fact)
+  if goal.head ~= "imp" or goal[2] ~= fact then
+    fail "cite a proof of the consequent"
+  end
+  return rule.mp { cited[1], rule.h1 { a = fact, b = goal[1] } }
+end)
+```
+
+A script can take terms apart and build them, match rules against a goal,
+look up rules and facts, read the annotations of rules, add lines, and try
+a proof or another tactic and go on if it fails. The proof it returns is
+checked like any other, and the verifier needs neither the script nor
+Lua, so a script does not have to be trusted. Scripts have no access to
+files or the clock, and each call has a limit on its work and memory. The
+manual has a new chapter, [Tactics in
+Lua](https://gleachkr.github.io/Aufbau/manual/tactics-in-lua.html), whose
+scripts can be edited in the page.
+
+`abc`, the language server and the browser packages all load scripts. In
+the editor component, `<aufbau-theory tactics="x.lua">` names one, and a
+cell that holds a `<script type="text/lua">` lets the reader edit it.
+
+Lua tactics are experimental: the functions a script can use may change.
+
+### Compiling
+
+Large developments compile much faster and in less memory. The Lean0
+library, 964,000 proof lines, compiles in about 50 s where 0.0.22 took
+more than two minutes, in 2.6 GB instead of 4.7 GB, and its proofs are
+13% smaller. Proofs with many inline steps check about twice as fast where
+their statements are long.
+
+The wasm files of the npm packages no longer carry debug information,
+which makes them about a quarter of their size or less.
+
+### Search
+
+`exact?` and `auto?` offer a proof for their slot alone wherever it checks
+in the line as written, where they often rewrote the whole line. They find
+proofs deep inside an inline proof that they missed or took seconds to
+miss, search the whole line also when it holds another marker or a `?`,
+and offer only proofs that check in the whole proof when a line has holes.
+
+### Open goals and unknowns
+
+An inline `?` offers the rules that fit its goal also where the line fixes
+only part of it, as in `and_r [?]` or `mp [?, ?]`, and what an inline
+proof states helps fix the goal of a `?` beside it. **Fill in available
+unknowns** also writes the parts of a named unknown that the proof has
+fixed: `?f` becomes `?f1 ∧ q`.
+
+### The verifier
+
+The compiler now has an MM0 parser of its own, and the verifier's is two
+fifths smaller. `mm0-zig` agrees with `mm0-c` in four more places, among
+them files with a damaged index, which it accepts, and files cut short,
+which it refuses.
+
+## Compatibility
+
+Every proof case of 0.0.22 compiles or fails as it did there, and all of
+Lean0's library still compiles. The search benchmark loses no proof, and
+`auto?` proves two more of its 706 theorems from scratch.
+
+In the browser, an inline proof may nest some 200 steps; deeper ones are
+an error. Where nothing says which of two formulas a step uses and they
+differ in a `@vars` variable, the checker takes the variable declared
+first in `@vars`, so a line that relied on the old choice may need an
+explicit binding. `abc compile` exits with status 3 for every proof with a
+line admitted by `sorry!`; after 32 other warnings it exited with 0.
+
+The MMB format is unchanged.
+
+Aufbau remains pre-1.0 software; APIs and proof syntax may still change.
+
+---
+
 # Aufbau 0.0.22
 
 Aufbau 0.0.22 is mostly about writing proofs in the editor. Named
